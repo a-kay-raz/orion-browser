@@ -1,10 +1,11 @@
-// Ember media watcher: tells the island when the page plays or pauses audio/video,
+// Orion media watcher: tells the island when the page plays or pauses audio/video,
 // and lets the island toggle playback. Top frame only (the island can only control that).
+// Runs inside the page-script wrapper (PageScripts.kt): `__emberMedia` is the private bridge,
+// `__emberToggleKey` the hidden name the app calls to play / pause.
 (function () {
   'use strict';
-  if (window.top !== window || window.__emberMediaRan) return;
-  window.__emberMediaRan = true;
-  var bridge = window.__emberMedia;
+  if (window.top !== window) return;
+  var bridge = __emberMedia;
   if (!bridge) return;
   var last = null;
 
@@ -37,9 +38,10 @@
   }
   ['play', 'playing', 'pause', 'ended'].forEach(function (t) { document.addEventListener(t, onEvent, true); });
 
-  window.__emberToggleMedia = function () {
+  function toggle() {
     var playing = all().filter(function (m) { return !m.paused && !m.ended; });
     if (playing.length) playing.forEach(function (m) { m.pause(); });
     else { var m = last || all()[0]; if (m) m.play(); }
-  };
+  }
+  try { Object.defineProperty(window, __emberToggleKey, { value: toggle }); } catch (e) {}
 })();

@@ -39,6 +39,14 @@ class Tab(
     var thumb: Bitmap? = null
     /** Estimated reading time of the current page, in minutes. */
     var readMinutes = 0
+    /** Back/forward history of a tab whose WebView was released to save memory (restored on open). */
+    var saved: android.os.Bundle? = null
+    /** When the tab was last shown (least recently used tabs are put to sleep first). */
+    var lastUsed = 0L
+    /** Host we just switched from http:// to https:// (falls back to http if that fails). */
+    var upgradedHost: String? = null
+    /** The page is in reader view. */
+    var reader = false
 
     val host: String? get() = runCatching { Uri.parse(url).host }.getOrNull()
     val isHome get() = url == HOME_URL || url.isEmpty()

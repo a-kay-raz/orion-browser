@@ -119,9 +119,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
     private val io = Executors.newSingleThreadExecutor()
     private lateinit var downloads: Downloads
     private lateinit var suggestions: Suggestions
-    private val abBridge = Adblock.Bridge()
     private var docStartScripts = false
-    private lateinit var mediaScript: String
+    /** Per-WebView document-start scripts carrying scriptlets for strict-CSP sites. */
+    private val scriptletHandles = HashMap<WebView, MutableList<androidx.webkit.ScriptHandler>>()
     private var mobileUA = ""
     private var desktopUA = ""
     private var sessionBlocked = 0L
@@ -168,9 +168,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         setupInsets()
 
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
-        Adblock.loadScripts(this)
-        mediaScript = assets.open("media.js").bufferedReader().use { it.readText() } + "\n" + SCROLL_JS
+        PageScripts.load(this)
         docStartScripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
+        Adblock.onEngineChanged = { refreshScriptlets() }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
         val chrome = Regex("Chrome/[\\d.]+").find(def)?.value ?: "Chrome/130.0.0.0"
@@ -264,6 +264,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         }
         // widgets may have been switched on/off in Settings
         current?.takeIf { it.isHome }?.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
+        // Settings may have changed dark pages / ad blocking
+        tabs.forEach { it.webView?.let { w -> applyDarkPages(w) } }
+        refreshScriptlets()
+    }
+
+    /** Android is short of memory: put every tab but the one on screen (and playing media) to sleep. */
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        @Suppress("DEPRECATION")
+        when (level) {
+            // in the background and Android is reclaiming memory
+            TRIM_MEMORY_BACKGROUND, TRIM_MEMORY_MODERATE, TRIM_MEMORY_COMPLETE -> sleepTabs(keep = 1)
+            // on screen, but the phone is short of memory (UI_HIDDEN = just left the screen: nothing to do)
+            TRIM_MEMORY_RUNNING_LOW, TRIM_MEMORY_RUNNING_CRITICAL -> sleepTabs(keep = 2)
+        }
     }
 
     override fun onPause() {
@@ -274,7 +289,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
     }
 
     override fun onDestroy() {
+        if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
         tabs.forEach { it.webView?.destroy() }
+        scriptletHandles.clear()
         super.onDestroy()
     }
 
@@ -367,6 +384,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             if (onPage) add("desktop" to if (t!!.desktop) "📱 Mobile site" else "🖥 Desktop site")
             if (onPage && (t!!.bottomBar > 0 || Prefs.liftFor(t.host) == false))
                 add("lift" to if (liftPx > 0) "⤓ Keep island down here" else "⤒ Move island above buttons")
+            if (onPage) add("reader" to if (t!!.reader) "📄 Original page" else "📖 Reader view")
+            if (onPage) add("translate" to "🌐 Translate")
+            if (onPage) add("textsize" to "Aa Text ${Prefs.textZoomFor(t!!.host)}%")
             if (onPage) add("reload" to "⟳ Reload")
             if (t?.webView?.canGoForward() == true) add("forward" to "→ Forward")
             add("newtab" to "＋ New tab")
@@ -439,7 +459,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
 
     override fun islandMediaToggle() {
         val m = mediaTab ?: return
-        m.webView?.evaluateJavascript("window.__emberToggleMedia&&window.__emberToggleMedia()", null)
+        m.webView?.evaluateJavascript(PageScripts.toggleMediaJs(), null)
     }
 
     override fun islandMediaTap() {
@@ -486,6 +506,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
                 island.flash(if (on) "⤒ Island sits above this site's buttons" else "⤓ Island stays down on this site")
             }
             "reload" -> t?.webView?.reload()
+            "reader" -> t?.let { toggleReader(it) }
+            "translate" -> t?.let { translate(it) }
+            "textsize" -> t?.let { cycleTextSize(it) }
             "forward" -> t?.webView?.goForward()
             "newtab" -> { openTab(HOME_URL, parent = null, incognito = false); main.postDelayed({ island.openAddress("") }, 120) }
             "incognito" -> { openTab(HOME_URL, parent = null, incognito = true); main.postDelayed({ island.openAddress("") }, 120) }
@@ -611,6 +634,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             }
         }
         current = t
+        t.lastUsed = System.currentTimeMillis()
         val w = ensureWebView(t, loadUrl = true)
         (w.parent as? ViewGroup)?.removeView(w)
         webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
@@ -620,6 +644,45 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         updateIsland()
         updateLift()
         if (t.isHome) w.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
+        main.post { sleepTabs(liveTabLimit) }
+    }
+
+    // ---- sleeping tabs: only a few WebViews stay alive; the rest keep their history in a Bundle
+
+    /** WebViews kept alive at once (each has its own renderer memory). */
+    private val liveTabLimit by lazy {
+        val am = getSystemService(android.app.ActivityManager::class.java)
+        when {
+            am.isLowRamDevice -> 2
+            am.memoryClass < 256 -> 3
+            else -> 5
+        }
+    }
+
+    private fun sleepTabs(keep: Int) {
+        var live = tabs.count { it.webView != null }
+        if (live <= keep) return
+        val candidates = tabs.filter { it.webView != null && it !== current && it !== mediaTab && it.progress !in 1..99 }
+            .sortedBy { it.lastUsed }
+        for (t in candidates) {
+            if (live <= keep) break
+            sleep(t); live--
+        }
+    }
+
+    private fun sleep(t: Tab) {
+        val w = t.webView ?: return
+        if (t.thumb == null) captureThumb(t)
+        if (!t.isHome) t.saved = Bundle().also { b -> runCatching { w.saveState(b) } }
+        destroyWebView(w)
+        t.webView = null
+    }
+
+    private fun destroyWebView(w: WebView) {
+        scriptletHandles.remove(w)
+        (w.parent as? ViewGroup)?.removeView(w)
+        w.stopLoading()
+        w.destroy()
     }
 
     private fun closeTab(t: Tab) {
@@ -627,8 +690,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         if (idx < 0) return
         tabs.removeAt(idx)
         if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
-        t.webView?.let { webContainer.removeView(it); it.stopLoading(); it.destroy() }
-        t.webView = null
+        t.webView?.let { destroyWebView(it) }
+        t.webView = null; t.saved = null
         if (t.incognito && tabs.none { it.incognito }) main.postDelayed({ deleteIncognitoProfile() }, 500)
         if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null); return }
         if (current === t) {
@@ -695,15 +758,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         if (passkeysAllowed && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_AUTHENTICATION)) {
             WebSettingsCompat.setWebAuthenticationSupport(w.settings, WebSettingsCompat.WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER)
         }
-        w.addJavascriptInterface(abBridge, "__emberAb")
-        w.addJavascriptInterface(downloads.Bridge(), "__emberDl")
-        w.addJavascriptInterface(MediaBridge(t), "__emberMedia")
-        w.addJavascriptInterface(ScrollBridge(t), "__emberScroll")
-        w.addJavascriptInterface(HomeBridge(t), "__emberHome")
+        // Random names, hidden from pages by PageScripts.main (see PageScripts.kt).
+        w.addJavascriptInterface(Adblock.Bridge(docStartScripts) { url -> runOnUiThread { onCspBlocked(t, url) } }, PageScripts.AB)
+        w.addJavascriptInterface(downloads.Bridge(), PageScripts.DL)
+        w.addJavascriptInterface(MediaBridge(t), PageScripts.MEDIA)
+        w.addJavascriptInterface(ScrollBridge(t), PageScripts.SCROLL)
+        w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         if (docStartScripts) {
-            WebViewCompat.addDocumentStartJavaScript(w, Adblock.cosmeticScript, setOf("*"))
-            WebViewCompat.addDocumentStartJavaScript(w, mediaScript, setOf("*"))
+            WebViewCompat.addDocumentStartJavaScript(w, PageScripts.main, setOf("*"))
+            attachScriptlets(w)
         }
+        applyDarkPages(w)
+        w.settings.textZoom = Prefs.textZoomFor(t.host)
         w.webViewClient = Client(t)
         w.webChromeClient = Chrome(t)
         w.setDownloadListener { url, ua, cd, mime, _ -> downloads.start(w, url, ua, cd, mime, t.incognito) }
@@ -713,8 +779,118 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
         w.setBackgroundColor(getColor(R.color.bg))
         t.webView = w
-        if (loadUrl) load(t, t.url)
+        val saved = t.saved
+        t.saved = null
+        if (loadUrl) {
+            // A tab that was put to sleep comes back with its history (and scroll position).
+            val restored = saved != null && runCatching { w.restoreState(saved) }.getOrNull() != null
+            if (!restored) load(t, t.url)
+        }
         return w
+    }
+
+    private fun applyDarkPages(w: WebView) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING))
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(w.settings, Prefs.darkPages)
+    }
+
+    // ---- scriptlets on strict-CSP sites (see Adblock.isCspOrigin)
+
+    private fun attachScriptlets(w: WebView) {
+        if (!docStartScripts) return
+        val list = ArrayList<androidx.webkit.ScriptHandler>()
+        for (o in Prefs.cspOrigins) {
+            val js = Adblock.scriptletsFor(o)
+            if (js.isNotEmpty()) runCatching { list += WebViewCompat.addDocumentStartJavaScript(w, js, setOf(o)) }
+        }
+        scriptletHandles[w] = list
+    }
+
+    /** New engine, or blocking switched on/off: re-register with the current scriptlets. */
+    private fun refreshScriptlets() {
+        if (!docStartScripts) return
+        tabs.forEach { t ->
+            val w = t.webView ?: return@forEach
+            scriptletHandles.remove(w)?.forEach { runCatching { it.remove() } }
+            attachScriptlets(w)
+        }
+    }
+
+    /** A page refused the scriptlet <script> (strict CSP / Trusted Types). Inject it ourselves. */
+    private fun onCspBlocked(t: Tab, url: String) {
+        val origin = Adblock.originOf(url) ?: return
+        if (!Adblock.isCspOrigin(origin)) {
+            Prefs.addCspOrigin(origin)
+            refreshScriptlets()
+        }
+        // This load already started without them: run them now (late, but most still work).
+        val w = t.webView ?: return
+        if (Adblock.originOf(t.pageUrl ?: "") == origin) {
+            val js = Adblock.scriptletsFor(origin)
+            if (js.isNotEmpty()) w.evaluateJavascript(js, null)
+        }
+    }
+
+    // ---- reader view, translate, text size
+
+    private fun toggleReader(t: Tab) {
+        val w = t.webView ?: return
+        if (t.reader) { t.reader = false; w.reload(); return }
+        val js = assets.open("reader.js").bufferedReader().use { it.readText() }
+        w.evaluateJavascript(js) { r ->
+            if (r == "true") { t.reader = true; island.flash("📖 Reader view") }
+            else island.flash("No article found on this page")
+        }
+    }
+
+    private fun translate(t: Tab) {
+        val lang = Prefs.translateTo.ifEmpty { java.util.Locale.getDefault().language }
+        load(t, "https://translate.google.com/translate?sl=auto&tl=$lang&u=" + Uri.encode(t.url))
+    }
+
+    private fun cycleTextSize(t: Tab) {
+        val host = t.host ?: return
+        val steps = listOf(100, 115, 130, 150, 85)
+        val next = steps[(steps.indexOf(Prefs.textZoomFor(host)).coerceAtLeast(0) + 1) % steps.size]
+        Prefs.setTextZoomFor(host, next)
+        t.webView?.settings?.textZoom = next
+        island.flash("Aa Text $next% on ${host.removePrefix("www.")}")
+    }
+
+    // ---- HTTPS first
+
+    private fun isIpOrLocal(host: String) = host == "localhost" || host.endsWith(".local") ||
+        android.util.Patterns.IP_ADDRESS.matcher(host).matches()
+
+    /** Hosts whose https timed out this session (not saved: could have been a slow network). */
+    private val sessionHttp = HashSet<String>()
+
+    /** http:// → https:// unless the site is known not to work over https. */
+    private fun upgrade(t: Tab, url: String): String {
+        if (!Prefs.httpsFirst || !url.startsWith("http://", ignoreCase = true)) return url
+        val host = Uri.parse(url).host ?: return url
+        if (isIpOrLocal(host) || Prefs.isHttpOnly(host) || host in sessionHttp) return url
+        t.upgradedHost = host
+        val https = "https://" + url.substring(7)
+        // Like Chrome: a secure version that hasn't shown anything after 5 s probably doesn't exist
+        // (port 443 silently dropped). Fall back, but don't remember it: it may be a slow network.
+        main.postDelayed({
+            if (t.upgradedHost == host && Uri.parse(t.pageUrl ?: "").host == host) t.webView?.let { httpsFailed(t, it, t.pageUrl!!, remember = false) }
+        }, 5000)
+        return https
+    }
+
+    /** The https:// version failed: remember the site and load it over http://. */
+    private fun httpsFailed(t: Tab, view: WebView, url: String, remember: Boolean = true): Boolean {
+        val u = Uri.parse(url)
+        val host = u.host ?: return false
+        if (u.scheme != "https" || t.upgradedHost != host) return false
+        t.upgradedHost = null
+        if (remember) Prefs.setHttpOnly(host) else sessionHttp += host
+        view.stopLoading()
+        view.loadUrl("http://" + url.substring(8))
+        if (t === current) island.flash("⚠ ${host.removePrefix("www.")} has no secure version")
+        return true
     }
 
     /** Shrink the island while reading (scrolling down), bring it back on scroll up. */
@@ -725,16 +901,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         val p = (y / max).coerceIn(0f, 1f)
         island.setReadProgress(p, if (t.readMinutes > 0) kotlin.math.ceil(t.readMinutes * (1 - p)).toInt() else 0)
         val dy = y - oldY
-        if (island.face.big) return
+        if (island.face.big || !Prefs.shrinkWhileReading) return
         if (dy > dp(6) && y > dp(120) && !island.isReading) island.setReading(true)
         else if (dy < -dp(10) && island.isReading) island.setReading(false)
     }
 
     private fun load(t: Tab, url: String) {
         val w = ensureWebView(t, loadUrl = false)
-        applyDesktop(t, Prefs.isDesktopFor(Uri.parse(url).host))
-        t.url = url; t.pageUrl = url
-        w.loadUrl(url)
+        val u = upgrade(t, url)
+        applyDesktop(t, Prefs.isDesktopFor(Uri.parse(u).host))
+        w.settings.textZoom = Prefs.textZoomFor(Uri.parse(u).host)
+        t.url = u; t.pageUrl = u
+        w.loadUrl(u)
         if (t === current) updateIsland()
     }
 
@@ -918,6 +1096,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
 
         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
             val uri = req.url
+            if (req.isForMainFrame && uri.scheme == "http" && req.method == "GET") {
+                // A site that redirects https back to http doesn't have a working secure version.
+                if (req.isRedirect && t.upgradedHost == uri.host) { uri.host?.let { Prefs.setHttpOnly(it) }; t.upgradedHost = null; return false }
+                val up = upgrade(t, uri.toString())
+                if (up != uri.toString()) { view.loadUrl(up); return true }
+            }
             return when (uri.scheme?.lowercase()) {
                 "http", "https", "file", "about", "data", "javascript", "blob" -> false
                 "intent" -> { openIntentUri(view, uri.toString()); true }
@@ -931,29 +1115,29 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             t.blocked.set(0)
             t.atTop = true
             t.art = null; t.artUrl = null
-            if (!sameHost) { t.favicon = favicon; t.color = Palette.forHost(t.host) }
+            if (!sameHost) { t.favicon = favicon; t.color = Palette.forHost(t.host); view.settings.textZoom = Prefs.textZoomFor(t.host) }
+            t.reader = false
             t.readMinutes = 0
             if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
             val wantDesktop = Prefs.isDesktopFor(t.host)
             if (wantDesktop != t.desktop && url.startsWith("http")) {
                 applyDesktop(t, wantDesktop); view.stopLoading(); view.loadUrl(url); return
             }
-            if (!docStartScripts) {
-                view.evaluateJavascript(Adblock.cosmeticScript, null)
-                view.evaluateJavascript(mediaScript, null)
-            }
+            if (!docStartScripts) view.evaluateJavascript(PageScripts.main, null)
             if (t === current) { island.setReading(false); updateIsland() }
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
-            if (!docStartScripts) {
-                view.evaluateJavascript(Adblock.cosmeticScript, null)
-                view.evaluateJavascript(mediaScript, null)
-            }
+            // Pages that don't paint a background are meant to be on white (like any browser);
+            // Orion's own home page uses the app colour. "Dark pages" darkens the white itself.
+            view.setBackgroundColor(if (url == HOME_URL) getColor(R.color.bg) else Color.WHITE)
+            if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
+            if (!docStartScripts) view.evaluateJavascript(PageScripts.main, null)
         }
 
         override fun onPageFinished(view: WebView, url: String) {
             t.title = view.title ?: ""
+            if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (url == HOME_URL && t.incognito) view.evaluateJavascript("document.documentElement.classList.add('incog')", null)
             if (t === current) { swipe.isRefreshing = false; updateIsland() }
             if (url.startsWith("http")) readPageInfo(t, view)
@@ -985,7 +1169,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             return r
         }
 
+        override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
+            if (!req.isForMainFrame) return
+            // Any failure of an upgraded page falls back to http://. Only errors that clearly mean
+            // "no https here" are remembered (not being offline or a slow network).
+            val noHttps = error.errorCode == ERROR_CONNECT || error.errorCode == ERROR_FAILED_SSL_HANDSHAKE
+            httpsFailed(t, view, req.url.toString(), remember = noHttps)
+        }
+
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            scriptletHandles.remove(view)
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
             if (t.webView === view) t.webView = null
@@ -996,6 +1189,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
+            if (error.url == t.pageUrl && httpsFailed(t, view, error.url)) return
             if (t === current) island.flash("⚠ Blocked: invalid certificate")
         }
 
@@ -1283,27 +1477,3 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         }
     }
 }
-
-/**
- * Tells the app whether the page is really at the top. Many sites scroll an inner element, so the
- * WebView's own scrollY stays 0 and pull-to-refresh fired while scrolling. On every touch we check
- * whether anything under the finger is scrolled.
- */
-private const val SCROLL_JS = """(function(){if(window.__orionScroll)return;window.__orionScroll=1;var last=null;
-function send(v){if(v!==last){last=v;try{__emberScroll.top(v)}catch(_){}}}
-function topOf(n){if((window.scrollY||0)>0)return false;while(n&&n.nodeType===1){if(n.scrollTop>0)return false;n=n.parentElement}
-var s=document.scrollingElement;return !(s&&s.scrollTop>0)}
-addEventListener('touchstart',function(e){send(topOf(e.target))},{capture:true,passive:true});
-addEventListener('scroll',function(e){var t=e.target;send(topOf(t&&t.nodeType===1?t:document.scrollingElement))},{capture:true,passive:true});
-var lb=-1,qt=0;
-function fixedAnc(n){while(n&&n.nodeType===1&&n!==document.body&&n!==document.documentElement){var cs=getComputedStyle(n);
-if(cs.position==='fixed'||(cs.position==='sticky'&&cs.bottom!=='auto'))return cs.visibility!=='hidden'&&cs.pointerEvents!=='none'&&+cs.opacity>0.05?n:null;n=n.parentElement}return null}
-function hasBar(){var H=innerHeight,W=innerWidth;if(!H||!W||!document.elementsFromPoint)return 0;
-var xs=[.3,.5,.7],ys=[8,28,48];for(var i=0;i<3;i++)for(var j=0;j<3;j++){var els=document.elementsFromPoint(W*xs[i],H-ys[j]);
-for(var k=0;k<els.length&&k<6;k++){var f=fixedAnc(els[k]);if(!f)continue;var r=f.getBoundingClientRect();
-if(r.bottom>=H-60&&r.height>16&&r.height<H*.45&&r.width>W*.3&&(f.matches('a,button,input,select,textarea,[role=button],[role=tab],[role=link]')||f.querySelector('a,button,input,select,textarea,[role=button],[role=tab],[role=link],[onclick],[tabindex]')))return Math.round(H-Math.max(r.top,0))}}return 0}
-function check(){qt=0;var v=hasBar();if(Math.abs(v-lb)>2){lb=v;try{__emberScroll.bar(v)}catch(_){}}}
-function soon(d){if(!qt)qt=setTimeout(check,d||600)}
-addEventListener('DOMContentLoaded',function(){soon(300);try{new MutationObserver(function(){soon()}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden']})}catch(_){}});
-addEventListener('load',function(){soon(200)});addEventListener('resize',function(){soon(300)});addEventListener('scroll',function(){soon(500)},{passive:true,capture:true});
-})();"""

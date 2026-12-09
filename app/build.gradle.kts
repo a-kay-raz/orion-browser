@@ -11,16 +11,34 @@ android {
         applicationId = "app.ember.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 16
-        versionName = "0.9.5"
+        versionCode = 17
+        versionName = "0.9.6"
+    }
+
+    // Releases are signed with the Orion key (the phone's debug keystore). Where that file lives is set
+    // outside the repo: `orionKeystore=/path/to/keystore` in ~/.gradle/gradle.properties. Without it
+    // (on the phone, where it is the default debug keystore) the debug key is used, as before.
+    val orionKeystore = (findProperty("orionKeystore") as String?)?.let { file(it) }?.takeIf { it.exists() }
+    signingConfigs {
+        if (orionKeystore != null) create("orion") {
+            storeFile = orionKeystore
+            storePassword = "android"
+            keyAlias = "androiddebugkey"
+            keyPassword = "android"
+        }
     }
 
     buildTypes {
+        // Debug installs next to the real Orion (own package, own data), for testing.
+        debug {
+            applicationIdSuffix = ".dev"
+            versionNameSuffix = "-dev"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("orion") ?: signingConfigs.getByName("debug")
         }
     }
     compileOptions {

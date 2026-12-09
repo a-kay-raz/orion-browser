@@ -54,6 +54,8 @@ class SettingsActivity : Activity() {
 
         header("Appearance")
         row("Island style", Prefs.islandStyle.label) { pickStyle() }
+        toggle("Shrink while reading", "The pill gets small as you scroll down a page", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
+        toggle("Dark pages", "Darken bright sites when the phone is in dark mode", Prefs.darkPages) { Prefs.darkPages = it }
         row("Accent colour", ACCENTS.firstOrNull { it.second == Prefs.accent }?.first ?: "Custom") { pickAccent() }
 
         header("Search")
@@ -65,6 +67,10 @@ class SettingsActivity : Activity() {
         row("Filter lists", Adblock.status + "\nTap to update now") {
             Adblock.update(); Toast.makeText(this, "Updating filter lists…", Toast.LENGTH_SHORT).show()
         }
+        toggle("Hide cookie banners", "Adds the uBlock and EasyList cookie-notice lists", Prefs.hideCookieBanners) {
+            Prefs.hideCookieBanners = it; Adblock.update()
+        }
+        toggle("HTTPS first", "Try the secure version of sites that link with http://", Prefs.httpsFirst) { Prefs.httpsFirst = it }
         toggle("Block third-party cookies", "Applies to newly opened tabs", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
         row("Clear browsing data", "History, cookies, cache, site storage") { clearData() }
 

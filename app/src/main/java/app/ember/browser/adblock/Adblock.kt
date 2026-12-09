@@ -4,11 +4,13 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
 import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import app.ember.browser.data.Prefs
+import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.net.HttpURLConnection
@@ -18,7 +20,11 @@ import java.util.concurrent.locks.ReentrantReadWriteLock
 import kotlin.concurrent.read
 import kotlin.concurrent.write
 
-data class FilterList(val id: String, val name: String, val url: String)
+/**
+ * A filter list. [trusted] = published by uBlock Origin itself, so its rules may use uBO's
+ * "trusted-*" scriptlets (as in uBO). [cookies] = only used while "Hide cookie banners" is on.
+ */
+data class FilterList(val id: String, val name: String, val url: String, val trusted: Boolean = false, val cookies: Boolean = false)
 
 /**
  * Owns the native adblock engine: loading the cached engine at startup, downloading and
@@ -26,18 +32,30 @@ data class FilterList(val id: String, val name: String, val url: String)
  */
 object Adblock {
     private const val TAG = "EmberAdblock"
-    private const val ENGINE_FORMAT = 1 // bump when the Rust side changes the serialized format
+    /** Bump when the Rust side changes the serialized format or how lists are parsed. */
+    private const val ENGINE_FORMAT = 2
     private const val UPDATE_EVERY_MS = 4L * 24 * 3600 * 1000
+    private const val UBO = "https://ublockorigin.github.io/uAssets/filters"
 
-    val defaultLists = listOf(
+    val allLists = listOf(
         FilterList("easylist", "EasyList", "https://easylist.to/easylist/easylist.txt"),
         FilterList("easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"),
-        FilterList("ubo-filters", "uBlock filters", "https://ublockorigin.github.io/uAssets/filters/filters.txt"),
-        FilterList("ubo-privacy", "uBlock filters – Privacy", "https://ublockorigin.github.io/uAssets/filters/privacy.txt"),
-        FilterList("ubo-unbreak", "uBlock filters – Unbreak", "https://ublockorigin.github.io/uAssets/filters/unbreak.txt"),
+        FilterList("ubo-filters", "uBlock filters", "$UBO/filters.txt", trusted = true),
+        FilterList("ubo-privacy", "uBlock filters – Privacy", "$UBO/privacy.txt", trusted = true),
+        FilterList("ubo-unbreak", "uBlock filters – Unbreak", "$UBO/unbreak.txt", trusted = true),
+        FilterList("ubo-quick", "uBlock filters – Quick fixes", "$UBO/quick-fixes.txt", trusted = true),
+        FilterList("ubo-badware", "uBlock filters – Badware risks", "$UBO/badware.txt", trusted = true),
+        FilterList("pgl", "Peter Lowe's list", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext"),
+        FilterList("ubo-cookies", "uBlock filters – Cookie notices", "$UBO/annoyances-cookies.txt", trusted = true, cookies = true),
+        FilterList("easylist-cookies", "EasyList Cookie", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt", cookies = true),
     )
 
+    /** The lists in use with the current settings. */
+    val activeLists get() = allLists.filter { !it.cookies || Prefs.hideCookieBanners }
+    private fun listsKey() = activeLists.joinToString(",") { it.id }
+
     private lateinit var dir: File
+    private lateinit var app: Context
     private val lock = ReentrantReadWriteLock()
     @Volatile private var handle = 0L
     private val io = Executors.newSingleThreadExecutor()
@@ -47,6 +65,8 @@ object Adblock {
         private set
     val ready get() = handle != 0L
     private val listeners = mutableListOf<() -> Unit>()
+    /** Called (main thread) after a new engine is in use, e.g. to refresh injected scriptlets. */
+    @Volatile var onEngineChanged: (() -> Unit)? = null
 
     fun onStatusChange(l: () -> Unit) { listeners += l }
     private fun setStatus(s: String) {
@@ -56,6 +76,7 @@ object Adblock {
     }
 
     fun init(c: Context) {
+        app = c.applicationContext
         dir = File(c.filesDir, "adblock").apply { mkdirs() }
         io.execute {
             val dat = File(dir, "engine-v$ENGINE_FORMAT.dat")
@@ -63,11 +84,12 @@ object Adblock {
                 val t = System.nanoTime()
                 val h = runCatching { AdblockNative.deserialize(dat.readBytes()) }.getOrDefault(0L)
                 if (h != 0L) {
+                    addResources(h)
                     swap(h)
                     setStatus("Ready (loaded in ${(System.nanoTime() - t) / 1_000_000} ms)")
                 }
             }
-            if (handle == 0L || System.currentTimeMillis() - Prefs.listsUpdatedAt > UPDATE_EVERY_MS) {
+            if (handle == 0L || System.currentTimeMillis() - Prefs.listsUpdatedAt > UPDATE_EVERY_MS || Prefs.listsKey != listsKey()) {
                 updateNow()
             }
         }
@@ -78,51 +100,84 @@ object Adblock {
 
     private fun updateNow() {
         setStatus("Updating filter lists…")
+        val lists = activeLists
         val texts = ArrayList<String>()
+        val trusted = ArrayList<Boolean>()
         var failed = 0
-        for (l in defaultLists) {
+        val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrDefault(JSONObject())
+        for (l in lists) {
             val f = File(dir, "${l.id}.txt")
-            val txt = runCatching { download(l.url) }.getOrNull()
-            if (txt != null && txt.length > 100) {
-                f.writeText(txt); texts += txt
-            } else {
+            val txt = runCatching { download(l, f, meta) }.getOrNull()
+            if (txt != null) { texts += txt; trusted += l.trusted }
+            else {
                 failed++
-                if (f.exists()) texts += f.readText()
+                if (f.exists()) { texts += f.readText(); trusted += l.trusted }
             }
         }
+        runCatching { File(dir, "meta.json").writeText(meta.toString()) }
         if (texts.isEmpty()) {
             setStatus(if (ready) "Update failed, using saved lists" else "No filter lists yet (offline?)")
             return
         }
         val t = System.nanoTime()
-        val h = AdblockNative.createFromLists(texts.toTypedArray())
+        val h = AdblockNative.createFromLists(texts.toTypedArray(), trusted.toBooleanArray())
+        texts.clear()
         val ms = (System.nanoTime() - t) / 1_000_000
         runCatching {
             dir.listFiles { f -> f.name.endsWith(".dat") }?.forEach { it.delete() }
             File(dir, "engine-v$ENGINE_FORMAT.dat").writeBytes(AdblockNative.serialize(h))
         }
+        addResources(h)
         swap(h)
+        Prefs.listsKey = listsKey()
         if (failed == 0) Prefs.listsUpdatedAt = System.currentTimeMillis()
-        setStatus("Ready · ${defaultLists.size - failed}/${defaultLists.size} lists updated · built in $ms ms")
+        setStatus("Ready · ${lists.size - failed}/${lists.size} lists updated · built in $ms ms")
     }
 
-    private fun download(url: String): String {
-        val c = URL(url).openConnection() as HttpURLConnection
-        c.connectTimeout = 15000; c.readTimeout = 30000
-        c.setRequestProperty("User-Agent", "Orion")
-        return c.inputStream.bufferedReader().use { it.readText() }.also { c.disconnect() }
+    /**
+     * Fetches a list, or returns the saved copy when the server says it hasn't changed
+     * (ETag / Last-Modified), so a routine update downloads almost nothing.
+     */
+    private fun download(l: FilterList, saved: File, meta: JSONObject): String? {
+        val c = URL(l.url).openConnection() as HttpURLConnection
+        try {
+            c.connectTimeout = 15000; c.readTimeout = 30000
+            c.setRequestProperty("User-Agent", "Orion")
+            val m = meta.optJSONObject(l.id)
+            if (saved.exists() && m != null) {
+                m.optString("etag").takeIf { it.isNotEmpty() }?.let { c.setRequestProperty("If-None-Match", it) }
+                m.optString("lm").takeIf { it.isNotEmpty() }?.let { c.setRequestProperty("If-Modified-Since", it) }
+            }
+            if (c.responseCode == HttpURLConnection.HTTP_NOT_MODIFIED && saved.exists()) return saved.readText()
+            if (c.responseCode != 200) return null
+            val txt = c.inputStream.bufferedReader().use { it.readText() }
+            if (txt.length < 100) return null
+            saved.writeText(txt)
+            meta.put(l.id, JSONObject().put("etag", c.getHeaderField("ETag") ?: "").put("lm", c.getHeaderField("Last-Modified") ?: ""))
+            return txt
+        } finally {
+            c.disconnect()
+        }
+    }
+
+    /** uBO's scriptlets and redirect stubs (assets/adblock-resources.json, see tools/gen-resources.mjs). */
+    private fun addResources(h: Long) {
+        val json = runCatching { app.assets.open("adblock-resources.json").bufferedReader().use { it.readText() } }.getOrNull() ?: return
+        val n = AdblockNative.useResources(h, json)
+        Log.i(TAG, "resources: $n")
     }
 
     private fun swap(h: Long) {
         val old = lock.write { val o = handle; handle = h; o }
         if (old != 0L) AdblockNative.destroy(old)
+        main.post { onEngineChanged?.invoke() }
     }
 
     // ------------------------------------------------------------------ network blocking
 
     private val EMPTY = ByteArray(0)
 
-    /** Returns an empty response if the request should be blocked, else null. */
+    /** Returns an empty response (or a harmless stub) if the request should be blocked, else null. */
     fun intercept(req: WebResourceRequest, pageUrl: String?): WebResourceResponse? {
         if (!Prefs.adblockEnabled || req.isForMainFrame || handle == 0L) return null
         val url = req.url.toString()
@@ -130,9 +185,22 @@ object Adblock {
         val source = pageUrl?.takeIf { it.startsWith("http") } ?: url
         if (Prefs.isAdblockDisabledFor(Uri.parse(source).host)) return null
         val type = requestType(req)
-        val blocked = lock.read { handle != 0L && AdblockNative.check(handle, url, source, type) == 1 }
-        return if (blocked) WebResourceResponse("text/plain", "utf-8", 200, "OK", emptyMap(), ByteArrayInputStream(EMPTY)) else null
+        val r = lock.read { if (handle != 0L) AdblockNative.check(handle, url, source, type) else null } ?: return null
+        if (r.startsWith("data:")) dataResponse(r)?.let { return it }
+        return WebResourceResponse("text/plain", "utf-8", 200, "OK", CORS, ByteArrayInputStream(EMPTY))
     }
+
+    /** Stubs are fetched cross-origin by the page, so let it read them. */
+    private val CORS = mapOf("Access-Control-Allow-Origin" to "*")
+
+    private fun dataResponse(dataUrl: String): WebResourceResponse? = runCatching {
+        val header = dataUrl.substring(5, dataUrl.indexOf(','))
+        val body = dataUrl.substring(dataUrl.indexOf(',') + 1)
+        val mime = header.substringBefore(';').ifEmpty { "text/plain" }
+        val bytes = if (header.endsWith(";base64")) Base64.decode(body, Base64.DEFAULT) else Uri.decode(body).toByteArray()
+        WebResourceResponse(mime, if (mime.startsWith("text/") || mime.endsWith("javascript") || mime.endsWith("json")) "utf-8" else null,
+            200, "OK", CORS, ByteArrayInputStream(bytes))
+    }.getOrNull()
 
     /** WebView doesn't report resource types, so infer them from headers and file extension. */
     private fun requestType(req: WebResourceRequest): String {
@@ -156,15 +224,54 @@ object Adblock {
     private val FONT = setOf("woff", "woff2", "ttf", "otf", "eot")
     private val MEDIA = setOf("mp4", "webm", "m3u8", "mp3", "m4a", "ogg", "ts", "mpd")
 
+    // ------------------------------------------------------------------ scriptlets under strict CSP
+
+    /**
+     * Origins whose Content-Security-Policy (or Trusted Types) refused the inline <script> that
+     * carries scriptlets. For these the app registers the scriptlets as its own document-start
+     * script, which CSP doesn't apply to. Remembered across restarts.
+     */
+    fun isCspOrigin(origin: String) = origin in Prefs.cspOrigins
+
+    fun originOf(url: String): String? = runCatching {
+        val u = Uri.parse(url)
+        val scheme = u.scheme ?: return null
+        if (scheme != "http" && scheme != "https") return null
+        val host = u.host ?: return null
+        if (u.port != -1) "$scheme://$host:${u.port}" else "$scheme://$host"
+    }.getOrNull()
+
+    /** The scriptlet code for a site ("" if none, or blocking is off there). */
+    fun scriptletsFor(origin: String): String {
+        if (!Prefs.adblockEnabled || handle == 0L) return ""
+        if (Prefs.isAdblockDisabledFor(Uri.parse(origin).host)) return ""
+        val json = lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, "$origin/") else "{}" }
+        return runCatching { JSONObject(json).optString("script") }.getOrDefault("")
+    }
+
     // ------------------------------------------------------------------ cosmetic filtering
 
-    /** Exposed to pages as window.__emberAb (read only; returns CSS selectors). */
-    class Bridge {
+    /**
+     * Page side of the engine (cosmetic.js). One per WebView; [onCsp] is told when a page
+     * refused the scriptlet <script> (called on a WebView thread).
+     */
+    class Bridge(private val docStart: Boolean, private val onCsp: (String) -> Unit) {
         @JavascriptInterface
         fun cosmetic(url: String): String {
             if (!Prefs.adblockEnabled || handle == 0L) return "{}"
             if (Prefs.isAdblockDisabledFor(runCatching { Uri.parse(url).host }.getOrNull())) return "{}"
-            return lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, url) else "{}" }
+            val json = lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, url) else "{}" }
+            // The app already injects this site's scriptlets itself (strict CSP).
+            val origin = originOf(url)
+            if (docStart && origin != null && isCspOrigin(origin)) {
+                return runCatching { JSONObject(json).put("script", "").toString() }.getOrDefault(json)
+            }
+            return json
+        }
+
+        @JavascriptInterface
+        fun cspBlocked(url: String) {
+            if (docStart) onCsp(url)
         }
 
         @JavascriptInterface
@@ -177,14 +284,5 @@ object Adblock {
         private fun jsonArray(s: String): Array<String> = runCatching {
             val a = org.json.JSONArray(s); Array(a.length()) { a.getString(it) }
         }.getOrDefault(emptyArray())
-    }
-
-    lateinit var cosmeticScript: String
-        private set
-
-    fun loadScripts(c: Context) {
-        if (!::cosmeticScript.isInitialized) {
-            cosmeticScript = c.assets.open("cosmetic.js").bufferedReader().use { it.readText() }
-        }
     }
 }

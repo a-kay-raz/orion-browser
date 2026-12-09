@@ -6,11 +6,15 @@
 use std::collections::HashSet;
 
 use adblock::lists::{FilterSet, ParseOptions};
+use adblock::resources::{PermissionMask, Resource};
 use adblock::request::Request;
 use adblock::Engine;
-use jni::objects::{JByteArray, JClass, JObjectArray, JString};
+use jni::objects::{JBooleanArray, JByteArray, JClass, JObjectArray, JString};
 use jni::sys::{jint, jlong, jstring};
 use jni::JNIEnv;
+
+/// PermissionMask bit for uBlock Origin's own lists (matches tools/gen-resources.mjs).
+const TRUSTED: u8 = 1;
 
 // The engine is used from several threads at once (read only), so it must be Sync.
 const _: fn() = || {
@@ -53,19 +57,51 @@ fn new_jstring(env: &mut JNIEnv, s: &str) -> jstring {
     env.new_string(s).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
 }
 
-/// Build an engine from the text of several filter lists.
+/// Build an engine from the text of several filter lists. `trusted[i]` marks lists from uBlock
+/// Origin itself, which may use uBO's "trusted-*" scriptlets (as in uBO).
 #[no_mangle]
 pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_createFromLists(
     mut env: JNIEnv,
     _c: JClass,
     lists: JObjectArray,
+    trusted: JBooleanArray,
 ) -> jlong {
     let lists = jstr_array(&mut env, &lists);
+    let mut flags = vec![0u8; lists.len()];
+    if !trusted.is_null() {
+        let _ = env.get_boolean_array_region(&trusted, 0, &mut flags);
+    }
     let mut fs = FilterSet::new(false);
-    for l in lists {
-        fs.add_filter_list(l, ParseOptions::default());
+    for (i, l) in lists.into_iter().enumerate() {
+        let mut opts = ParseOptions::default();
+        if flags.get(i).copied().unwrap_or(0) != 0 {
+            opts.permissions = PermissionMask::from_bits(TRUSTED);
+        }
+        fs.add_filter_list(l, opts);
     }
     Box::into_raw(Box::new(Engine::new_with_filter_set(fs))) as jlong
+}
+
+/// Load scriptlet / redirect resources (JSON array of adblock `Resource`s). Must be called before
+/// the engine is shared with other threads: it mutates the engine. Returns the resource count.
+#[no_mangle]
+pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_useResources(
+    mut env: JNIEnv,
+    _c: JClass,
+    h: jlong,
+    json: JString,
+) -> jint {
+    if h == 0 {
+        return -1;
+    }
+    let json = jstr(&mut env, &json);
+    let Ok(res) = serde_json::from_str::<Vec<Resource>>(&json) else {
+        return -1;
+    };
+    let n = res.len() as jint;
+    let e = unsafe { &mut *(h as *mut Engine) };
+    e.use_resources(res);
+    n
 }
 
 /// Load an engine from bytes produced by `serialize`. Returns 0 on failure.
@@ -108,7 +144,8 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_destroy(
     }
 }
 
-/// Returns 0 = allow, 1 = block, 2 = block but "important"/redirect not supported yet (treated as block).
+/// Network check. Returns null = allow, "" = block, or a `data:` URL to serve instead
+/// (a `$redirect=` stub such as noop.js, so pages that expect the script don't break).
 #[no_mangle]
 pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_check(
     mut env: JNIEnv,
@@ -117,20 +154,22 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_check(
     url: JString,
     source: JString,
     rtype: JString,
-) -> jint {
-    let Some(e) = engine(h) else { return 0 };
+) -> jstring {
+    let Some(e) = engine(h) else { return std::ptr::null_mut() };
     let url = jstr(&mut env, &url);
     let source = jstr(&mut env, &source);
     let rtype = jstr(&mut env, &rtype);
     let Ok(req) = Request::new(&url, &source, &rtype, "GET") else {
-        return 0;
+        return std::ptr::null_mut();
     };
     let r = e.check_network_request(&req);
-    if r.filter.is_some() && r.exception.is_none() {
-        1
-    } else {
-        0
+    if let Some(redirect) = r.redirect {
+        return new_jstring(&mut env, &redirect);
     }
+    if r.filter.is_some() && r.exception.is_none() {
+        return new_jstring(&mut env, "");
+    }
+    std::ptr::null_mut()
 }
 
 /// Cosmetic resources for a page URL as JSON:
@@ -152,6 +191,7 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_cosmetic(
         "exceptions": r.exceptions,
         "generichide": r.generichide,
         "script": r.injected_script,
+        "procedural": r.procedural_actions,
     });
     new_jstring(&mut env, &json.to_string())
 }
@@ -174,4 +214,51 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_hiddenClassI
     let exceptions: HashSet<String> = jstr_array(&mut env, &exceptions).into_iter().collect();
     let sel = e.hidden_class_id_selectors(&classes, &ids, &exceptions);
     new_jstring(&mut env, &serde_json::to_string(&sel).unwrap_or_else(|_| "[]".into()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn engine_with(lists: &[(&str, bool)]) -> Engine {
+        let mut fs = FilterSet::new(false);
+        for (l, trusted) in lists {
+            let mut o = ParseOptions::default();
+            if *trusted {
+                o.permissions = PermissionMask::from_bits(TRUSTED);
+            }
+            fs.add_filter_list(l.to_string(), o);
+        }
+        let mut e = Engine::new_with_filter_set(fs);
+        let json = std::fs::read_to_string("../../app/src/main/assets/adblock-resources.json").unwrap();
+        e.use_resources(serde_json::from_str::<Vec<Resource>>(&json).unwrap());
+        e
+    }
+
+    #[test]
+    fn scriptlets_and_redirects() {
+        let e = engine_with(&[
+            ("example.com##+js(set-constant, adsAllowed, true)\n||ads.example^$script,redirect=noop.js", false),
+            ("trusted.com##+js(trusted-set-constant, a, '{\"b\":1}')", true),
+            ("untrusted.com##+js(trusted-set-constant, a, 1)", false),
+        ]);
+        let s = e.url_cosmetic_resources("https://example.com/").injected_script;
+        assert!(s.contains("adsAllowed"), "set-constant missing: {}", &s[..s.len().min(200)]);
+        assert!(s.contains("function safeSelf"), "dependencies missing");
+        assert!(e.url_cosmetic_resources("https://trusted.com/").injected_script.contains("trustedSetConstant"));
+        assert!(e.url_cosmetic_resources("https://untrusted.com/").injected_script.is_empty());
+        let req = Request::new("https://ads.example/x.js", "https://example.com/", "script", "GET").unwrap();
+        let r = e.check_network_request(&req);
+        assert!(r.redirect.unwrap().starts_with("data:application/javascript;base64,"));
+    }
+
+    #[test]
+    fn engine_roundtrip_keeps_working_after_resources() {
+        let e = engine_with(&[("||tracker.test^", false)]);
+        let bytes = e.serialize();
+        let mut e2 = Engine::new_with_filter_set(FilterSet::new(false));
+        e2.deserialize(&bytes).unwrap();
+        let req = Request::new("https://tracker.test/a.js", "https://site.test/", "script", "GET").unwrap();
+        assert!(e2.check_network_request(&req).filter.is_some());
+    }
 }

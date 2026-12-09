@@ -1,19 +1,23 @@
-// Ember cosmetic filtering. Injected at document start in every frame.
-// Asks the native adblock engine (window.__emberAb) for hide rules for this page,
-// then watches the DOM for new class / id names and asks for matching generic rules.
+// Orion cosmetic filtering. Runs at document start in every frame, inside the page-script
+// wrapper (PageScripts.kt), which hands it the native bridge as `__emberAb` and removes the
+// bridge from `window` so pages can't see or call it.
+//
+// 1. Hide rules for this page (CSS, one rule per selector).
+// 2. Scriptlets (`##+js(...)`): injected as an inline <script>. If the page's CSP or Trusted
+//    Types refuse that, the app is told and injects them itself from then on.
+// 3. Procedural rules (`:has-text()`, `:upward()`, `:xpath()`, `:remove()`, ...).
+// 4. Generic class / id rules for names that appear in the DOM, asked for in batches.
 (function () {
   'use strict';
-  if (window.__emberCosmeticRan) return;
-  window.__emberCosmeticRan = true;
-  var ab = window.__emberAb;
+  var ab = __emberAb;
   if (!ab || !/^https?:/.test(location.href)) return;
 
   var res;
   try { res = JSON.parse(ab.cosmetic(location.href)); } catch (e) { return; }
   if (!res || !res.hide) return;
 
+  // ---------------------------------------------------------------- 1. hide rules
   var style = document.createElement('style');
-  style.setAttribute('data-ember', '');
   var sheet = null;
   var pending = [];
   var added = Object.create(null);
@@ -47,21 +51,141 @@
 
   hide(res.hide);
 
+  // ---------------------------------------------------------------- 2. scriptlets
   if (res.script) {
+    var key = '_' + Math.random().toString(36).slice(2);
+    var ran = false;
     try {
       var sc = document.createElement('script');
-      sc.textContent = res.script;
+      sc.textContent = 'window["' + key + '"]=1;' + res.script;
       (document.head || document.documentElement).appendChild(sc);
       sc.remove();
+      ran = window[key] === 1;
+      delete window[key];
     } catch (e) {}
+    if (!ran) { try { ab.cspBlocked(location.href); } catch (e) {} }
   }
 
-  if (res.generichide) return;
+  // ---------------------------------------------------------------- 3. procedural rules
+  var procedural = [];
+  (res.procedural || []).forEach(function (j) { try { procedural.push(JSON.parse(j)); } catch (e) {} });
 
-  // ---- generic class / id rules ----
+  function pattern(arg) {
+    var m = /^\/(.*)\/([imsu]*)$/.exec(arg);
+    if (m) { try { var re = new RegExp(m[1], m[2]); return function (s) { return re.test(s); }; } catch (e) { return function () { return false; }; } }
+    return function (s) { return s.indexOf(arg) !== -1; };
+  }
+
+  function nameValue(arg) { // `"name"="value"`, `name=value`, either side may be /regex/
+    var m = /^\s*"?([^"=]+?)"?\s*(?:=\s*"?(.*?)"?\s*)?$/.exec(arg) || [];
+    return [pattern(m[1] || ''), m[2] === undefined ? null : pattern(m[2])];
+  }
+
+  function relative(nodes, sel) {
+    var out = [];
+    var mark = 'data-o' + Math.random().toString(36).slice(2, 8);
+    var s = /^\s*[>+~]/.test(sel) ? sel : ' ' + sel;
+    nodes.forEach(function (n) {
+      var root = n.parentElement || document;
+      n.setAttribute(mark, '');
+      try { out.push.apply(out, root.querySelectorAll('[' + mark + ']' + s)); } catch (e) {}
+      n.removeAttribute(mark);
+    });
+    return out;
+  }
+
+  var OPS = {
+    'has-text': function (n, a) { var p = a.p || (a.p = pattern(a.arg)); return p(n.textContent || ''); },
+    'min-text-length': function (n, a) { return (n.textContent || '').length >= +a.arg; },
+    'matches-attr': function (n, a) {
+      var nv = a.nv || (a.nv = nameValue(a.arg));
+      for (var i = 0; i < n.attributes.length; i++) {
+        var at = n.attributes[i];
+        if (nv[0](at.name) && (nv[1] === null || nv[1](at.value))) return true;
+      }
+      return false;
+    },
+  };
+
+  function matchesCss(pseudo) {
+    return function (n, a) {
+      var nv = a.cv || (a.cv = (function () {
+        var i = a.arg.indexOf(':');
+        return [a.arg.slice(0, i).trim(), pattern(a.arg.slice(i + 1).trim())];
+      })());
+      return nv[1](getComputedStyle(n, pseudo).getPropertyValue(nv[0]));
+    };
+  }
+  OPS['matches-css'] = matchesCss(null);
+  OPS['matches-css-before'] = matchesCss('::before');
+  OPS['matches-css-after'] = matchesCss('::after');
+
+  function select(ops) {
+    var nodes = null;
+    for (var i = 0; i < ops.length; i++) {
+      var op = ops[i], t = op.type;
+      if (t === 'matches-path') {
+        if (!pattern(op.arg)(location.pathname + location.search)) return [];
+        continue;
+      }
+      if (t === 'css-selector') {
+        try { nodes = nodes === null ? Array.prototype.slice.call(document.querySelectorAll(op.arg)) : relative(nodes, op.arg); }
+        catch (e) { return []; }
+      } else if (t === 'upward') {
+        if (nodes === null) return [];
+        var levels = /^\d+$/.test(op.arg) ? +op.arg : 0;
+        nodes = nodes.map(function (n) {
+          if (levels) { for (var k = 0; n && k < levels; k++) n = n.parentElement; return n; }
+          try { return n.parentElement && n.parentElement.closest(op.arg); } catch (e) { return null; }
+        }).filter(Boolean);
+      } else if (t === 'xpath') {
+        var out = [];
+        (nodes === null ? [document] : nodes).forEach(function (ctx) {
+          try {
+            var r = document.evaluate(op.arg, ctx, null, XPathResult.ORDERED_NODE_SNAPSHOT_TYPE, null);
+            for (var k = 0; k < r.snapshotLength; k++) if (r.snapshotItem(k).nodeType === 1) out.push(r.snapshotItem(k));
+          } catch (e) {}
+        });
+        nodes = out;
+      } else if (OPS[t]) {
+        if (nodes === null) nodes = Array.prototype.slice.call(document.querySelectorAll('body *'));
+        nodes = nodes.filter(function (n) { return OPS[t](n, op); });
+      } else {
+        return []; // unknown operator: do nothing rather than guess
+      }
+      if (!nodes.length) return nodes;
+    }
+    return nodes || [];
+  }
+
+  function act(n, action) {
+    var t = action && action.type;
+    if (!t) n.style.setProperty('display', 'none', 'important');
+    else if (t === 'remove') n.remove();
+    else if (t === 'style') n.style.cssText += ';' + action.arg;
+    else if (t === 'remove-attr') action.arg.split('|').forEach(function (a) { n.removeAttribute(a.trim()); });
+    else if (t === 'remove-class') action.arg.split('|').forEach(function (c) { n.classList.remove(c.trim()); });
+  }
+
+  var procTimer = 0, procLast = 0;
+  function runProcedural() {
+    procTimer = 0; procLast = Date.now();
+    for (var i = 0; i < procedural.length; i++) {
+      var f = procedural[i];
+      try { select(f.selector).forEach(function (n) { act(n, f.action); }); } catch (e) {}
+    }
+  }
+  function scheduleProcedural() {
+    // at most every 250 ms while the page keeps changing
+    if (procedural.length && !procTimer) procTimer = setTimeout(runProcedural, Math.max(30, 250 - (Date.now() - procLast)));
+  }
+
+  // ---------------------------------------------------------------- 4. generic class / id rules
+  var generic = !res.generichide;
   var exceptions = JSON.stringify(res.exceptions || []);
   var seenC = Object.create(null), seenI = Object.create(null);
   var newC = [], newI = [];
+  var queue = [];
   var timer = 0;
 
   function collect(el) {
@@ -75,40 +199,55 @@
   }
 
   function scan(root) {
+    if (root.nodeType !== 1) return;
     collect(root);
-    if (root.querySelectorAll) {
-      var all = root.querySelectorAll('[id],[class]');
-      for (var i = 0; i < all.length; i++) collect(all[i]);
-    }
+    var all = root.querySelectorAll('[id],[class]');
+    for (var i = 0; i < all.length; i++) collect(all[i]);
   }
 
   function ask() {
     timer = 0;
+    // Scan added subtrees here, in one batch, not inside the observer callback.
+    var q = queue; queue = [];
+    for (var i = 0; i < q.length; i++) if (q[i].isConnected) scan(q[i]);
     if (!newC.length && !newI.length) return;
-    var c = newC, i = newI; newC = []; newI = [];
-    try { hide(JSON.parse(ab.generic(JSON.stringify(c), JSON.stringify(i), exceptions))); } catch (e) {}
+    var c = newC, d = newI; newC = []; newI = [];
+    try { hide(JSON.parse(ab.generic(JSON.stringify(c), JSON.stringify(d), exceptions))); } catch (e) {}
   }
 
-  function schedule() { if (!timer) timer = setTimeout(ask, 50); }
+  function schedule() { if (generic && !timer) timer = setTimeout(ask, 80); }
 
   var mo = new MutationObserver(function (muts) {
     for (var m = 0; m < muts.length; m++) {
       var mu = muts[m];
-      if (mu.type === 'attributes') collect(mu.target);
-      else for (var n = 0; n < mu.addedNodes.length; n++) scan(mu.addedNodes[n]);
+      if (mu.type === 'attributes') { if (generic) collect(mu.target); }
+      else if (generic) for (var n = 0; n < mu.addedNodes.length; n++) {
+        var node = mu.addedNodes[n];
+        if (node.nodeType === 1) queue.push(node);
+      }
     }
     if (!style.isConnected) attach();
     flush();
     schedule();
+    scheduleProcedural();
   });
 
   function start() {
     attach(); flush();
-    if (document.documentElement) scan(document.documentElement);
+    if (generic && document.documentElement) queue.push(document.documentElement);
     schedule();
-    mo.observe(document.documentElement, { childList: true, subtree: true, attributes: true, attributeFilter: ['class', 'id'] });
+    scheduleProcedural();
+    if (!generic && !procedural.length) {
+      // only the stylesheet to keep alive
+      mo.observe(document.documentElement, { childList: true });
+      return;
+    }
+    var opts = { childList: true, subtree: true };
+    if (generic) { opts.attributes = true; opts.attributeFilter = ['class', 'id']; }
+    mo.observe(document.documentElement, opts);
   }
 
   if (document.documentElement) start();
   else document.addEventListener('readystatechange', start, { once: true });
+  if (procedural.length) document.addEventListener('DOMContentLoaded', runProcedural, { once: true });
 })();

@@ -121,8 +121,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     private fun fetchBlob(web: WebView, url: String, name: String, mime: String?) {
         val js = """
             (function(){fetch(${q(url)}).then(r=>r.blob()).then(b=>{var f=new FileReader();
-            f.onloadend=function(){window.__emberDl.save(f.result, ${q(name)}, b.type||${q(mime ?: "")});};
-            f.readAsDataURL(b);}).catch(e=>window.__emberDl.fail(String(e)));})();
+            f.onloadend=function(){window['${PageScripts.DL}'].save(f.result, ${q(name)}, b.type||${q(mime ?: "")});};
+            f.readAsDataURL(b);}).catch(e=>window['${PageScripts.DL}'].fail(String(e)));})();
         """.trimIndent()
         web.evaluateJavascript(js, null)
     }

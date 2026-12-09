@@ -104,6 +104,40 @@ object Prefs {
         get() = p.getLong("listsUpdatedAt", 0)
         set(v) = p.edit().putLong("listsUpdatedAt", v).apply()
 
+    /** Which lists the saved engine was built from (rebuild when the set changes). */
+    var listsKey: String
+        get() = p.getString("listsKey", "") ?: ""
+        set(v) = p.edit().putString("listsKey", v).apply()
+
+    /** Cookie-notice filter lists (uBO + EasyList Cookie). */
+    var hideCookieBanners: Boolean
+        get() = p.getBoolean("hideCookies", true)
+        set(v) = p.edit().putBoolean("hideCookies", v).apply()
+
+    /** Sites whose CSP refused the scriptlet <script>: the app injects scriptlets there itself. */
+    val cspOrigins: Set<String> get() = p.getStringSet("cspOrigins", emptySet())!!
+    fun addCspOrigin(o: String) { if (o !in cspOrigins) p.edit().putStringSet("cspOrigins", HashSet(cspOrigins) + o).apply() }
+
+    /** Darken light pages when the phone is in dark mode. */
+    var darkPages: Boolean
+        get() = p.getBoolean("darkPages", false)
+        set(v) = p.edit().putBoolean("darkPages", v).apply()
+
+    /** Try https:// first for links and addresses that say http://. */
+    var httpsFirst: Boolean
+        get() = p.getBoolean("httpsFirst", true)
+        set(v) = p.edit().putBoolean("httpsFirst", v).apply()
+
+    /** The pill shrinks out of the way while you scroll down a page. */
+    var shrinkWhileReading: Boolean
+        get() = p.getBoolean("shrinkReading", true)
+        set(v) = p.edit().putBoolean("shrinkReading", v).apply()
+
+    /** Translate target language (ISO code); empty = the phone's language. */
+    var translateTo: String
+        get() = p.getString("translateTo", "") ?: ""
+        set(v) = p.edit().putString("translateTo", v).apply()
+
     var totalBlocked: Long
         get() = p.getLong("totalBlocked", 0)
         set(v) = p.edit().putLong("totalBlocked", v).apply()
@@ -130,6 +164,15 @@ object Prefs {
         else -> null
     }
     fun setLiftFor(host: String, v: Boolean) { toggleHost("lift", host, v); toggleHost("nolift", host, !v) }
+
+    /** Text size per site, in percent (100 = the site's own). */
+    fun textZoomFor(host: String?): Int = if (host == null) 100 else p.getInt("zoom_$host", 100)
+    fun setTextZoomFor(host: String, pct: Int) =
+        if (pct == 100) p.edit().remove("zoom_$host").apply() else p.edit().putInt("zoom_$host", pct).apply()
+
+    /** Hosts where https:// didn't work, so Orion stays on http:// there. */
+    fun isHttpOnly(host: String?) = host != null && host in hostSet("httpOnly")
+    fun setHttpOnly(host: String) = toggleHost("httpOnly", host, true)
 
     fun searchUrl(query: String): String {
         val enc = java.net.URLEncoder.encode(query, "UTF-8")

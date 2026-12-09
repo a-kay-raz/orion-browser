@@ -6,15 +6,19 @@ object AdblockNative {
         System.loadLibrary("ember_adblock")
     }
 
-    @JvmStatic external fun createFromLists(lists: Array<String>): Long
+    /** trusted[i] = list i comes from uBlock Origin and may use its "trusted-*" scriptlets. */
+    @JvmStatic external fun createFromLists(lists: Array<String>, trusted: BooleanArray): Long
     @JvmStatic external fun deserialize(data: ByteArray): Long
     @JvmStatic external fun serialize(handle: Long): ByteArray
     @JvmStatic external fun destroy(handle: Long)
 
-    /** 0 = allow, 1 = block */
-    @JvmStatic external fun check(handle: Long, url: String, sourceUrl: String, type: String): Int
+    /** Scriptlet + redirect resources (JSON). Only before the engine is shared. Returns the count, -1 on error. */
+    @JvmStatic external fun useResources(handle: Long, json: String): Int
 
-    /** JSON: {"hide":[], "exceptions":[], "generichide":bool, "script":""} */
+    /** null = allow, "" = block, else a data: URL to serve instead (redirect stub). */
+    @JvmStatic external fun check(handle: Long, url: String, sourceUrl: String, type: String): String?
+
+    /** JSON: {"hide":[], "exceptions":[], "generichide":bool, "script":"", "procedural":[]} */
     @JvmStatic external fun cosmetic(handle: Long, url: String): String
 
     /** JSON array of selectors */

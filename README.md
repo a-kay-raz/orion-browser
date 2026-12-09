@@ -29,7 +29,12 @@ In the tab view, tap a card to open it, swipe it sideways to close it, or hold a
 
 ## Features
 
-- Ad and tracker blocking with [adblock-rust](https://github.com/brave/adblock-rust), using EasyList, EasyPrivacy and uBlock Origin's filter lists
+- Ad and tracker blocking with [adblock-rust](https://github.com/brave/adblock-rust), using EasyList, EasyPrivacy, Peter Lowe's list and uBlock Origin's filter lists, including uBlock's scriptlets (`##+js(...)`), redirect stubs and procedural rules (`:has-text()`, `:upward()`, `:remove()`…)
+- Cookie banners hidden with the uBlock and EasyList cookie lists (can be switched off)
+- Reader view, translate (through Google Translate) and text size per site, from the quick actions
+- HTTPS first: sites that link with http:// open securely when they can
+- Dark pages: bright sites are darkened when the phone is in dark mode (optional)
+- Tabs you haven't used lately are put to sleep to save memory, and wake with their history
 - Incognito tabs that keep their cookies and storage separate and clear them when the last one closes
 - A plain home screen, with optional widgets in Settings → Home screen widgets (clock and sky, your most visited sites, open tabs, blocking stats, moon phase, a note)
 - Bookmarks and history, with import and export in the format Chrome and Firefox use
@@ -39,6 +44,8 @@ In the tab view, tap a card to open it, swipe it sideways to close it, or hold a
 - Passkeys, where Android allows them for third-party browsers
 
 There are no accounts and no sync.
+
+uBlock Origin's scriptlets and redirect resources (`app/src/main/assets/adblock-resources.json`) are © Raymond Hill and contributors, GPLv3, generated from [uBlock Origin](https://github.com/gorhill/uBlock) by `tools/gen-resources.mjs`.
 
 ## Install
 
@@ -72,7 +79,9 @@ app/src/main/java/app/ember/browser/
   data/                history, bookmarks, settings
 app/src/main/assets/
   home.html            home screen and widgets
-  cosmetic.js          hides ad elements the network filter didn't catch
+  cosmetic.js          hides ad elements, runs scriptlets and procedural rules
+  reader.js            reader view
+tools/gen-resources.mjs  builds uBlock's scriptlets into adblock-resources.json
 rust/adblock-jni/      adblock-rust exposed through JNI
 ```
 

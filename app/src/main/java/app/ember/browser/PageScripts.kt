@@ -1,0 +1,55 @@
+package app.ember.browser
+
+import android.content.Context
+import java.security.SecureRandom
+
+/**
+ * The scripts Orion runs in every page, and the names of its JavaScript bridges.
+ *
+ * Bridge objects added with addJavascriptInterface are visible to every script in every frame.
+ * With fixed names, any site (or ad iframe) could detect Orion, or call the bridges: fake
+ * "now playing" in the island, pop download prompts. So:
+ *  - each bridge gets a random name, new every time the app starts;
+ *  - one document-start script runs before the page's own scripts, keeps the bridges in a
+ *    closure and deletes them from `window`. The page never sees them.
+ * The home bridge keeps its fixed name on Orion's own home page (it only answers there).
+ * Only the download bridge stays on `window` (under its random name), because the blob download
+ * script is injected later with evaluateJavascript; it can only ask the user to save a file.
+ */
+object PageScripts {
+    private val rnd = SecureRandom()
+    private fun name(): String {
+        val b = ByteArray(8).also { rnd.nextBytes(it) }
+        return "_" + b.joinToString("") { "%02x".format(it) }
+    }
+
+    val AB = name()
+    val MEDIA = name()
+    val SCROLL = name()
+    /** Fixed name: home.html is ours and reads it directly; removed from every other page. */
+    const val HOME = "__emberHome"
+    val DL = name()
+    /** Hidden window property holding the play/pause function (see media.js). */
+    val TOGGLE = name()
+    private val RAN = name()
+
+    /** Runs at document start in every frame. */
+    lateinit var main: String
+        private set
+
+    fun load(c: Context) {
+        if (::main.isInitialized) return
+        fun asset(n: String) = c.assets.open(n).bufferedReader().use { it.readText() }
+        main = """(function(){var w=window;if(w['$RAN'])return;try{Object.defineProperty(w,'$RAN',{value:1})}catch(e){}
+var __emberAb=w['$AB'],__emberMedia=w['$MEDIA'],__emberScroll=w['$SCROLL'],__emberToggleKey='$TOGGLE';
+try{delete w['$AB'];delete w['$MEDIA'];delete w['$SCROLL'];
+if(location.href.indexOf('file:///android_asset/')!==0)delete w['$HOME']}catch(e){}
+${asset("cosmetic.js")}
+${asset("media.js")}
+${asset("scroll.js")}
+})();"""
+    }
+
+    const val TOGGLE_MEDIA_JS_FMT = "window['%s']&&window['%s']()"
+    fun toggleMediaJs() = TOGGLE_MEDIA_JS_FMT.format(TOGGLE, TOGGLE)
+}
