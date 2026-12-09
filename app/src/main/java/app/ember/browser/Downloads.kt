@@ -107,7 +107,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     /** Island tapped on a finished download. */
     fun openLast() {
         val id = lastDoneId
-        if (id < 0) { runCatching { activity.startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }; return }
+        if (id < 0) { (activity as? BrowserActivity)?.openInternal("downloads"); return }
         val uri = dm.getUriForDownloadedFile(id) ?: return
         val mime = dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
         runCatching {

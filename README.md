@@ -19,7 +19,7 @@ The pill shows the site you're on. Gestures on it:
 | Swipe down | Search |
 | Swipe left / right | Previous / next tab |
 | Swipe up | All tabs, as a stack of cards |
-| Hold | Quick actions (copy link, share, find, bookmark, desktop site, settings…) |
+| Hold | Quick actions: a grid of buttons (bookmark, share, reader, translate, text size, settings…) |
 
 The `( )` arcs next to the pill appear when there is another tab to swipe to. Each one takes the colour of that tab.
 
@@ -44,6 +44,8 @@ In the tab view, tap a card to open it, swipe it sideways to close it, or hold a
 - Passkeys, where Android allows them for third-party browsers
 
 There are no accounts and no sync.
+
+Icons are from [Lucide](https://lucide.dev) (ISC). The home clock uses Unbounded, Fredoka and Bricolage Grotesque (SIL Open Font License, licences in `app/src/main/assets/fonts/`).
 
 uBlock Origin's scriptlets and redirect resources (`app/src/main/assets/adblock-resources.json`) are © Raymond Hill and contributors, GPLv3, generated from [uBlock Origin](https://github.com/gorhill/uBlock) by `tools/gen-resources.mjs`.
 

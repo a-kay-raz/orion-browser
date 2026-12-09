@@ -1,0 +1,100 @@
+package app.ember.browser.ui
+
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.ColorFilter
+import android.graphics.LinearGradient
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PixelFormat
+import android.graphics.RadialGradient
+import android.graphics.RectF
+import android.graphics.Shader
+import android.graphics.drawable.Drawable
+
+/**
+ * Samsung Wallet-style card artwork, made from one colour: a rich diagonal gradient (the colour,
+ * a hue-shifted partner, and a deep shade), a soft light bloom, and one big translucent shape —
+ * a swoosh, chevrons or rings, picked by [seed] so every site keeps its own card.
+ */
+class CardArt(base: Int, private val seed: Int, private val radius: Float, private val kind: Kind = Kind.SITE) : Drawable() {
+    enum class Kind { SITE, HOME, INCOGNITO }
+
+    private val c1: Int; private val c2: Int; private val c3: Int
+    init {
+        when (kind) {
+            Kind.HOME -> { c1 = 0xFF3B4BD8.toInt(); c2 = 0xFF8E5CF0.toInt(); c3 = 0xFF120F2E.toInt() }
+            Kind.INCOGNITO -> { c1 = 0xFF4A3A7A.toInt(); c2 = 0xFF2A1F4A.toInt(); c3 = 0xFF0B0814.toInt() }
+            Kind.SITE -> {
+                val hsv = FloatArray(3); Color.colorToHSV(base, hsv)
+                // greys (no real hue) get a cool slate instead of a dead grey
+                if (hsv[1] < 0.15f) { hsv[0] = 225f; hsv[1] = 0.25f }
+                hsv[1] = hsv[1].coerceIn(0.45f, 0.9f)
+                c1 = Color.HSVToColor(floatArrayOf((hsv[0] - 14f + 360f) % 360f, hsv[1], 0.95f))
+                c2 = Color.HSVToColor(floatArrayOf((hsv[0] + 38f) % 360f, (hsv[1] * 0.95f), 0.78f))
+                c3 = Color.HSVToColor(floatArrayOf((hsv[0] + 70f) % 360f, hsv[1], 0.32f))
+            }
+        }
+    }
+
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val bloom = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val shape = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val stars = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
+    private val r = RectF()
+    private val p = Path()
+
+    override fun draw(c: Canvas) {
+        val b = bounds
+        val w = b.width().toFloat(); val h = b.height().toFloat()
+        if (w <= 0f || h <= 0f) return
+        r.set(b)
+        c.save()
+        p.reset(); p.addRoundRect(r, radius, radius, Path.Direction.CW); c.clipPath(p)
+        c.translate(b.left.toFloat(), b.top.toFloat())
+
+        // minimal: a graphite card lit by the site's colour from the top-left corner,
+        // with a fainter echo of its partner hue at the far end
+        fill.shader = null; fill.color = Palette.CARD
+        c.drawRect(0f, 0f, w, h, fill)
+        bloom.shader = RadialGradient(w * 0.05f, 0f, w * 0.95f,
+            intArrayOf((c1 and 0x00FFFFFF) or 0x8C000000.toInt(), (c1 and 0x00FFFFFF) or 0x26000000, 0x00000000), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, h, bloom)
+        bloom.shader = RadialGradient(w, h, w * 0.7f, intArrayOf((c2 and 0x00FFFFFF) or 0x33000000, 0x00000000), null, Shader.TileMode.CLAMP)
+        c.drawRect(0f, 0f, w, h, bloom)
+        if (kind != Kind.SITE) { // home & incognito: a few quiet stars
+            var s = 7919 + seed
+            for (k in 0 until 14) {
+                s = (s * 1103515245 + 12345) and 0x7FFFFFFF
+                val x = (s % 1000) / 1000f * w
+                s = (s * 1103515245 + 12345) and 0x7FFFFFFF
+                val y = (s % 1000) / 1000f * h
+                stars.alpha = 40 + (s % 90)
+                c.drawCircle(x, y, (1 + s % 2) * 0.9f, stars)
+            }
+        }
+        c.restore()
+    }
+
+    companion object {
+        /** The most vivid colour in an icon (YouTube → red), or null for grey/empty icons. */
+        fun vivid(b: android.graphics.Bitmap?): Int? {
+            if (b == null) return null
+            val hsv = FloatArray(3)
+            var best = 0f; var pick: Int? = null
+            val step = (b.width / 16).coerceAtLeast(1)
+            for (y in 0 until b.height step step) for (x in 0 until b.width step step) {
+                val px = b.getPixel(x, y)
+                if (Color.alpha(px) < 200) continue
+                Color.colorToHSV(px, hsv)
+                val score = hsv[1] * hsv[2]
+                if (score > best) { best = score; pick = px }
+            }
+            return if (best > 0.35f) pick else null
+        }
+    }
+
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(cf: ColorFilter?) {}
+    @Deprecated("Deprecated in Java") override fun getOpacity() = PixelFormat.TRANSLUCENT
+}

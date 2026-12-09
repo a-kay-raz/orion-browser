@@ -8,6 +8,9 @@ import app.ember.browser.data.Prefs
 import java.util.concurrent.atomic.AtomicInteger
 
 const val HOME_URL = "file:///android_asset/home.html"
+/** Orion's own pages live at orion://settings, orion://history… */
+const val ORION_SCHEME = "orion://"
+val INTERNAL_PAGES = mapOf("settings" to "Settings", "history" to "History", "bookmarks" to "Bookmarks", "downloads" to "Downloads")
 
 class Tab(
     val id: Long,
@@ -18,6 +21,14 @@ class Tab(
     val parentId: Long? = null,
 ) {
     var webView: WebView? = null
+
+    // ---- history tree: where the current page was reached from ----
+    /** The last page recorded in this tab (the parent of the next link you follow). */
+    var trail: String? = null
+    /** The next page was typed / picked (a new root), not clicked from [trail]. */
+    var fresh = false
+    /** The next page is back/forward: it already has its place in the tree. */
+    var jump = false
 
     /** Current top-level page URL, read from WebView IO threads for adblock decisions. */
     @Volatile var pageUrl: String? = url
@@ -50,7 +61,15 @@ class Tab(
 
     val host: String? get() = runCatching { Uri.parse(url).host }.getOrNull()
     val isHome get() = url == HOME_URL || url.isEmpty()
-    val letter get() = (host?.removePrefix("www.")?.firstOrNull()?.uppercaseChar() ?: '•').toString()
+    /** Orion's own page shown in this tab ("settings", "history", "bookmarks", "downloads"), or null. */
+    val internal: String? get() = if (url.startsWith(ORION_SCHEME)) url.removePrefix(ORION_SCHEME) else null
+    /** The view of an [internal] page, built when the tab is first shown. */
+    var screen: app.ember.browser.ui.Screen? = null
+    /** The site's initial: "en.wikipedia.org" → W, "m.youtube.com" → Y (skips www/m/language prefixes). */
+    val letter get() = (host?.split('.')?.let { p ->
+        val skip = p.size > 2 && (p[0] == "www" || p[0] == "m" || p[0] == "mobile" || p[0].length == 2)
+        (if (skip) p[1] else p[0]).firstOrNull()?.uppercaseChar()
+    } ?: '•').toString()
     val displayTitle get() = when {
         isHome -> "New tab"
         title.isNotBlank() -> title

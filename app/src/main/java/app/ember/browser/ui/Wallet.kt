@@ -27,6 +27,7 @@ import kotlin.math.roundToInt
 data class CardInfo(
     val id: Long, val title: String, val host: String, val color: Int, val letter: String,
     val icon: Bitmap?, val thumb: Bitmap?, val incognito: Boolean, val playing: Boolean = false,
+    val home: Boolean = false,
 )
 
 interface WalletHost {
@@ -70,14 +71,14 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     private var cardW = 0f
     private var cardH = 0f
-    private val peek = dp(72f)
+    private val peek = dp(54f)
     private val padTop = dp(10f)
     private val side = dp(16f)
 
     var showing = false; private set
 
     init {
-        setBackgroundColor(Palette.WALLET_BG)
+        background = if (Palette.theme == Theme.PAPER) Paper(Palette.WALLET_BG) else android.graphics.drawable.ColorDrawable(Palette.WALLET_BG)
         visibility = GONE
         isClickable = true
 
@@ -85,41 +86,53 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         header.gravity = Gravity.CENTER_VERTICAL
         header.setPadding(dpi(22f), dpi(16f), dpi(16f), dpi(8f))
         val texts = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
-        title.textSize = 28f; title.setTextColor(Palette.WALLET_INK)
-        title.typeface = Typeface.create("sans-serif-medium", Typeface.BOLD); title.letterSpacing = -0.02f
-        subtitle.textSize = 13f; subtitle.setTextColor(Palette.SOFT)
+        title.textSize = 26f; title.setTextColor(Palette.WALLET_INK)
+        title.typeface = Kit.FUNKY; title.letterSpacing = -0.01f
+        subtitle.textSize = 13f; subtitle.setTextColor(Palette.SOFT); subtitle.typeface = Kit.MEDIUM
         texts.addView(title); texts.addView(subtitle, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(2f) })
         header.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        header.addView(pill("Done", false, small = true) { dismiss() })
 
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         col.addView(header)
         col.addView(area, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(col, LayoutParams(-1, -1))
 
+        // the same pill as the browser's: [incognito tile]  New tab  ✓  (all in thumb reach)
         bottom.orientation = LinearLayout.HORIZONTAL
         bottom.gravity = Gravity.CENTER
-        bottom.addView(pill("🕶  Incognito", false) { host.walletNew(true) })
-        bottom.addView(View(ctx), LinearLayout.LayoutParams(dpi(10f), 1))
-        bottom.addView(pill("＋  New tab", true) { host.walletNew(false) })
+        val light = Palette.walletLight
+        val pillInk = if (Palette.theme == Theme.WHITE) Color.WHITE else Palette.INK
+        val pill = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL; elevation = dp(8f)
+            background = GradientDrawable().apply {
+                setColor(if (Palette.theme == Theme.WHITE) 0xFF111113.toInt() else Palette.SOLID); cornerRadius = dp(26f)
+                setStroke(1, if (light) 0 else 0x2EFFFFFF)
+            }
+            setPadding(dpi(6f), 0, dpi(6f), 0)
+            addView(Kit.tile(ctx, app.ember.browser.R.drawable.ic_incognito, 0xFF3A2D5C.toInt(), 38f, 10f).apply {
+                contentDescription = "New incognito tab"; setOnTouchListener(squish)
+                setOnClickListener { Haptics.tap(it); host.walletNew(true) }
+            }, LinearLayout.LayoutParams(dpi(66f), dpi(38f)))
+            addView(Kit.text(ctx, "New tab", 14.5f, pillInk, Kit.FUNKY).apply {
+                gravity = Gravity.CENTER; setPadding(dpi(22f), 0, dpi(22f), 0); setOnTouchListener(squish)
+                setOnClickListener { Haptics.tap(it); host.walletNew(false) }
+            }, LinearLayout.LayoutParams(-2, -1))
+            addView(FrameLayout(ctx).apply {
+                contentDescription = "Done"; setOnTouchListener(squish)
+                addView(Kit.icon(ctx, app.ember.browser.R.drawable.ic_done_chunky, pillInk, 20f), LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
+                setOnClickListener { Haptics.tap(it); dismiss() }
+            }, LinearLayout.LayoutParams(dpi(50f), -1))
+        }
+        bottom.addView(pill, LinearLayout.LayoutParams(-2, dpi(52f)))
         addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(20f) })
     }
 
-    private fun pill(text: String, primary: Boolean, small: Boolean = false, click: () -> Unit) = TextView(context).apply {
-        this.text = text; textSize = if (small) 13f else 14f; typeface = Typeface.DEFAULT_BOLD; gravity = Gravity.CENTER
-        setTextColor(if (primary) Palette.ON_ACCENT else Palette.INK)
-        background = rounded(if (primary) Palette.ACCENT else Palette.SOLID, dp(23f)).apply { setStroke(1, Palette.BORDER) }
-        elevation = dp(if (small) 1f else 4f)
-        setPadding(dpi(if (small) 16f else 22f), 0, dpi(if (small) 16f else 22f), 0)
-        layoutParams = LinearLayout.LayoutParams(-2, dpi(if (small) 36f else 46f))
-        setOnTouchListener { v, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { v.spring(Spring.SCALE_X, 0.94f); v.spring(Spring.SCALE_Y, 0.94f) }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f) }
-            }
-            false
+    private val squish get() = OnTouchListener { v, e ->
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> { v.spring(Spring.SCALE_X, 0.94f); v.spring(Spring.SCALE_Y, 0.94f) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f) }
         }
-        setOnClickListener { Haptics.tap(it); click() }
+        false
     }
 
     fun setInsets(top: Int, bottomInset: Int) {
@@ -131,12 +144,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private fun updateTitles() {
         val n = cards.size
         title.text = "Tabs"
-        subtitle.text = when {
-            mode == Mode.FOCUS -> "Tap the card to open · swipe down for all"
-            n > 1 -> "$n open tabs · tap to open · hold to reorder"
-            n == 1 -> "1 open tab"
-            else -> "$n open tabs · hold a card to reorder"
-        }
+        subtitle.text = if (n == 1) "1 open" else "$n open · swipe a card away to close"
     }
 
     // ================================================================== geometry
@@ -295,54 +303,80 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     // ================================================================== card design
 
+    /**
+     * A tab as a Samsung Wallet card: artwork made from the site's colour, the site's logo and name
+     * top-left (Unbounded), the page title and tab number top-right. Swipe a card away to close it.
+     */
     private fun makeCard(c: CardInfo, current: Boolean): View {
+        // Paper cards are light parchment written in black; the others are dark with white text
+        val ink = if (Palette.theme == Theme.PAPER) 0xFF111111.toInt() else Color.WHITE
         val card = FrameLayout(context)
-        card.background = GradientDrawable().apply {
-            setColor(c.color); cornerRadius = dp(22f); setStroke(1, 0x26FFFFFF)
+        val r = dp(18f)
+        val kind = when { c.incognito -> CardArt.Kind.INCOGNITO; c.home -> CardArt.Kind.HOME; else -> CardArt.Kind.SITE }
+        // the card's colour: the site's theme colour if it has one, else the brightest colour in its icon
+        val hsv = FloatArray(3).also { Color.colorToHSV(c.color, it) }
+        val base = if (hsv[1] > 0.3f && hsv[2] > 0.25f) c.color else CardArt.vivid(c.icon) ?: c.color
+        card.background = CardArt(base, c.host.hashCode(), r, kind)
+        card.foreground = GradientDrawable().apply {
+            cornerRadius = r; setStroke(if (current) dpi(1.6f) else 1, if (current) (ink and 0x00FFFFFF) or 0xB3000000.toInt() else (ink and 0x00FFFFFF) or 0x1F000000)
         }
         card.clipToOutline = true
-        card.elevation = dp(6f)
+        card.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, r)
+        }
+        card.elevation = dp(4f)
         card.tag = c.id
 
         val top = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(14f), 0, dpi(12f), 0)
+            setPadding(dpi(16f), 0, dpi(16f), 0)
         }
-        val tile = FrameLayout(context).apply { background = rounded(0xFFFFFFFF.toInt(), dp(11f)) }
-        tile.addView(FavView(context, 28f, 8f, 13f).apply { set(c.color, if (c.incognito) "🕶" else c.letter, c.icon) },
-            LayoutParams(dpi(28f), dpi(28f), Gravity.CENTER))
-        top.addView(tile, LinearLayout.LayoutParams(dpi(38f), dpi(38f)))
-
-        val texts = LinearLayout(context).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(12f), 0, dpi(8f), 0) }
-        texts.addView(TextView(context).apply {
-            text = c.title; textSize = 15f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
-            setSingleLine(); ellipsize = TextUtils.TruncateAt.END
-        })
-        texts.addView(TextView(context).apply {
-            text = buildString { if (current) append("Current · "); if (c.incognito) append("Incognito · "); append(c.host) }
-            textSize = 12f; setTextColor(0xD9FFFFFF.toInt()); setSingleLine(); ellipsize = TextUtils.TruncateAt.END
-        }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(1f) })
-        top.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-
-        if (c.playing) top.addView(TextView(context).apply {
-            text = "♪ Playing"; textSize = 11f; setTextColor(Color.WHITE); typeface = Typeface.DEFAULT_BOLD
-            gravity = Gravity.CENTER; setPadding(dpi(9f), 0, dpi(9f), 0); background = rounded(0x33000000, dp(12f))
-        }, LinearLayout.LayoutParams(-2, dpi(24f)).apply { marginEnd = dpi(8f) })
-
-        val x = TextView(context).apply {
-            text = "✕"; gravity = Gravity.CENTER; setTextColor(Color.WHITE); textSize = 12f
-            background = rounded(0x2E000000, dp(16f)); tag = "close"
+        // logo: the favicon on a small white plate, like a brand mark on a card
+        val logo: View = when {
+            c.incognito -> Kit.icon(context, app.ember.browser.R.drawable.ic_incognito, ink, 22f)
+            c.home -> Kit.icon(context, app.ember.browser.R.drawable.ic_sparkles, ink, 22f)
+            else -> FavView(context, 24f, 7f, 12f).apply { set(if (c.icon != null) Color.WHITE else 0x33FFFFFF, c.letter, c.icon) }
         }
-        top.addView(x, LinearLayout.LayoutParams(dpi(32f), dpi(32f)))
+        top.addView(logo, LinearLayout.LayoutParams(dpi(24f), dpi(24f)))
+        val brand = when { c.incognito -> "Incognito"; c.home -> "Orion"; else -> c.host.removeSuffix(".com").removeSuffix(".org").substringAfterLast('.', c.host).let { _ ->
+            c.host.split('.').let { p -> if (p.size > 2 && (p[0].length == 2 || p[0] == "m" || p[0] == "www")) p[1] else p[0] } } }
+        top.addView(TextView(context).apply {
+            text = brand.replaceFirstChar { it.uppercase() }; textSize = 13.5f; setTextColor(ink); typeface = Kit.FUNKY
+            setSingleLine(); ellipsize = TextUtils.TruncateAt.END; includeFontPadding = false
+            setPadding(dpi(9f), 0, dpi(10f), 0)
+        }, LinearLayout.LayoutParams(0, -2, 1f))
+        top.addView(TextView(context).apply {
+            text = if (c.playing) "♪ ${c.title}" else c.title
+            textSize = 12.5f; setTextColor((ink and 0x00FFFFFF) or 0xA6000000.toInt()); typeface = Kit.MEDIUM; gravity = Gravity.END
+            setSingleLine(); ellipsize = TextUtils.TruncateAt.END; includeFontPadding = false
+        }, LinearLayout.LayoutParams((cardW * 0.46f).toInt(), -2))
         card.addView(top, LayoutParams(-1, peek.toInt()))
 
-        val prev = FrameLayout(context).apply { background = rounded(0xFFFFFFFF.toInt(), dp(15f)); clipToOutline = true }
-        if (c.thumb != null) prev.addView(TopCropImageView(context).apply { setImageBitmap(c.thumb) }, LayoutParams(-1, -1))
-        else prev.addView(TextView(context).apply {
-            text = if (c.incognito) "🕶" else c.letter; textSize = 54f; gravity = Gravity.CENTER
-            setTextColor(c.color); alpha = 0.2f; typeface = Typeface.DEFAULT_BOLD
-        }, LayoutParams(-1, -1))
-        card.addView(prev, LayoutParams(-1, -1).apply { setMargins(dpi(8f), peek.toInt(), dpi(8f), dpi(8f)) })
+        // the card's body: the page's name written big in Unbounded, the page in a little window
+        val body = FrameLayout(context)
+        val hasThumb = c.thumb != null
+        if (hasThumb) body.addView(FrameLayout(context).apply {
+            background = rounded(Color.WHITE, dp(12f)); clipToOutline = true; elevation = dp(2f)
+            addView(TopCropImageView(context).apply { setImageBitmap(c.thumb) }, LayoutParams(-1, -1))
+        }, LayoutParams((cardW * 0.36f).toInt(), -1, Gravity.END))
+        val big = FunkyText(context).apply {
+            textSize = 26f; setTextColor(ink); typeface = Kit.FUNKY; letterSpacing = -0.01f
+            maxLines = 3; ellipsize = TextUtils.TruncateAt.END; includeFontPadding = false
+            setLineSpacing(0f, 1.05f)
+            text = when { c.home -> "Where to?"; c.incognito -> "Nothing is saved"; else -> c.title }
+        }
+        val words = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL; gravity = Gravity.BOTTOM
+            addView(big)
+            addView(TextView(context).apply {
+                text = if (c.home || c.incognito) "Orion" else c.host; textSize = 12f; setTextColor((ink and 0x00FFFFFF) or 0x99000000.toInt()); typeface = Kit.MEDIUM
+                setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+            }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(6f) })
+        }
+        body.addView(words, LayoutParams(if (hasThumb) (cardW * 0.56f).toInt() else -1, -1, Gravity.START or Gravity.BOTTOM))
+        card.addView(body, LayoutParams(-1, -1).apply { setMargins(dpi(18f), peek.toInt() + dpi(4f), dpi(12f), dpi(16f)) })
+        // the front card writes its name in as the deck opens
+        if (current) big.postDelayed({ val t = big.text; big.show(""); big.show(t) }, 380)
         return card
     }
 
@@ -395,7 +429,12 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                     val dx = e.x - sx; val dy = e.y - sy
                     if (gesture == 0 && (abs(dx) > slop || abs(dy) > slop)) {
                         main.removeCallbacks(hold)
-                        gesture = if (abs(dx) > abs(dy) && hit != null) 1 else 2
+                        gesture = when {
+                            abs(dx) > abs(dy) && hit != null -> 1
+                            // pulling the front card down puts the deck away (back to where you were)
+                            mode == Mode.LIST && dy > 0 && hit != null && hit === cards.lastOrNull() -> 4
+                            else -> 2
+                        }
                         settlePress()
                     }
                     when (gesture) {
@@ -410,6 +449,10 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                             if (dy > 0) f.translationY = focusY + dy * 0.5f
                         }
                         3 -> dragReorder(e.y)
+                        4 -> hit?.let { f ->
+                            f.translationY = target(f).y + max(0f, dy) * 0.6f
+                            this@Wallet.alpha = 1f - (max(0f, dy) / (height * 0.8f)).coerceAtMost(0.35f)
+                        }
                     }
                     lastY = e.y
                 }
@@ -435,6 +478,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                             if (dy > dp(70f) || vy > dp(900f)) toList() else layoutCards(true)
                         }
                         3 -> endReorder()
+                        4 -> if (dy > dp(90f) || vy > dp(900f)) { Haptics.tick(this); dismiss() }
+                             else { this@Wallet.animate().alpha(1f).setDuration(150).start(); layoutCards(true) }
                         else -> {
                             settlePress()
                             if (e.actionMasked == MotionEvent.ACTION_UP) tap(h, e)

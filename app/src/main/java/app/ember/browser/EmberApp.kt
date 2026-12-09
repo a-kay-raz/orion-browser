@@ -11,6 +11,7 @@ import app.ember.browser.ui.Palette
 class EmberApp : Application() {
     override fun onCreate() {
         super.onCreate()
+        app.ember.browser.ui.Kit.loadFonts(this)
         Prefs.init(this)
         Db.init(this)
         Adblock.init(this)
@@ -18,10 +19,12 @@ class EmberApp : Application() {
     }
 
     companion object {
+        /** False until the browser screen is first created in this process (see BrowserActivity.onCreate). */
+        var browserCreated = false
+
         /** Load island colours from settings (+ system dark mode for "Follow system"). */
         fun applyTheme(c: Context) {
-            val night = (c.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
-            Palette.load(Prefs.islandStyle, Prefs.accent, night)
+            Palette.load(Prefs.theme)
         }
     }
 }

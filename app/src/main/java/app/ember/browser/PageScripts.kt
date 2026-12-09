@@ -40,6 +40,7 @@ object PageScripts {
     fun load(c: Context) {
         if (::main.isInitialized) return
         fun asset(n: String) = c.assets.open(n).bufferedReader().use { it.readText() }
+        paper = asset("paper.js")
         main = """(function(){var w=window;if(w['$RAN'])return;try{Object.defineProperty(w,'$RAN',{value:1})}catch(e){}
 var __emberAb=w['$AB'],__emberMedia=w['$MEDIA'],__emberScroll=w['$SCROLL'],__emberToggleKey='$TOGGLE';
 try{delete w['$AB'];delete w['$MEDIA'];delete w['$SCROLL'];
@@ -51,5 +52,8 @@ ${asset("scroll.js")}
     }
 
     const val TOGGLE_MEDIA_JS_FMT = "window['%s']&&window['%s']()"
+    /** Websites in the Paper theme: cream paper, black ink (assets/paper.js). */
+    lateinit var paper: String; private set
+
     fun toggleMediaJs() = TOGGLE_MEDIA_JS_FMT.format(TOGGLE, TOGGLE)
 }

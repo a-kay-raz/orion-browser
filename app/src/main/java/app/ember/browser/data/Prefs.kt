@@ -2,7 +2,7 @@ package app.ember.browser.data
 
 import android.content.Context
 import android.content.SharedPreferences
-import app.ember.browser.ui.IslandStyle
+import app.ember.browser.ui.Theme
 
 /** Search engines: name to (search URL template, suggestion URL template). %s = query. */
 enum class SearchEngine(
@@ -38,17 +38,15 @@ object Prefs {
         get() = p.getString("customSearch", "") ?: ""
         set(v) = p.edit().putString("customSearch", v).apply()
 
-    var islandStyle: IslandStyle
-        get() = runCatching { IslandStyle.valueOf(p.getString("islandStyle2", "ONEUI")!!) }.getOrDefault(IslandStyle.ONEUI)
-        set(v) = p.edit().putString("islandStyle2", v.name).apply()
+    /** Black (default), White or Paper. Older installs with the white pill style start on White. */
+    var theme: Theme
+        get() = runCatching { Theme.valueOf(p.getString("theme", null) ?: if (p.getString("islandStyle2", "") == "WHITE") "WHITE" else "BLACK") }
+            .getOrDefault(Theme.BLACK)
+        set(v) = p.edit().putString("theme", v.name).apply()
 
     /** How often each quick action was used, so favourites come first. */
     fun cmdUses(id: String) = p.getInt("cmd_$id", 0)
     fun useCmd(id: String) = p.edit().putInt("cmd_$id", cmdUses(id) + 1).apply()
-
-    var accent: Int
-        get() = p.getInt("accent", 0xFF2C2C2E.toInt())
-        set(v) = p.edit().putInt("accent", v).apply()
 
     var searchSuggestions: Boolean
         get() = p.getBoolean("suggest", true)
@@ -62,13 +60,30 @@ object Prefs {
         get() = p.getBoolean("block3pc", true)
         set(v) = p.edit().putBoolean("block3pc", v).apply()
 
-    /** Home screen widgets that are switched on (all off by default: a clean home). */
+    /** Home screen widgets (all off by default: a clean home). They live in one swipeable stack. */
     val WIDGETS = listOf(
-        "sky" to "Clock & sky", "search" to "Search bar", "sites" to "Your sites", "tabs" to "Jump back in",
-        "shield" to "Shield stats", "moon" to "Moon phase", "day" to "Your day", "note" to "Quick note",
+        "crushed" to "Ads crushed", "moon" to "Moon tonight", "note" to "Sticky note", "back" to "Jump back in",
     )
     fun widgetOn(id: String) = p.getBoolean("w_$id", false)
     fun setWidget(id: String, on: Boolean) = p.edit().putBoolean("w_$id", on).apply()
+
+    /** Favourite sites pinned to the home screen: JSON [{u, t}], at most [MAX_FAVS]. */
+    const val MAX_FAVS = 6
+    var favs: List<Pair<String, String>>
+        get() = runCatching {
+            val a = org.json.JSONArray(p.getString("favs", "[]"))
+            (0 until a.length()).map { a.getJSONObject(it).let { o -> o.getString("u") to o.optString("t") } }
+        }.getOrDefault(emptyList())
+        set(v) = p.edit().putString("favs", org.json.JSONArray(v.map { org.json.JSONObject().put("u", it.first).put("t", it.second) }).toString()).apply()
+    private fun hostOf(u: String) = runCatching { android.net.Uri.parse(u).host?.removePrefix("www.") }.getOrNull() ?: u
+    fun isFav(url: String) = favs.any { hostOf(it.first) == hostOf(url) }
+    /** Pin or unpin a site (one tile per site). Returns false when the home is already full. */
+    fun setFav(url: String, title: String, on: Boolean): Boolean {
+        val now = favs.filter { hostOf(it.first) != hostOf(url) }
+        if (on && now.size >= MAX_FAVS) return false
+        favs = if (on) now + (url to title) else now
+        return true
+    }
 
     // ---- updates (GitHub releases) ----
     var updateNotify: Boolean
@@ -137,6 +152,11 @@ object Prefs {
     var translateTo: String
         get() = p.getString("translateTo", "") ?: ""
         set(v) = p.edit().putString("translateTo", v).apply()
+
+    /** The last link another app opened in Orion (to tell a replayed launch link from a new one). */
+    var lastLink: String
+        get() = p.getString("lastLink", "") ?: ""
+        set(v) = p.edit().putString("lastLink", v).apply()
 
     var totalBlocked: Long
         get() = p.getLong("totalBlocked", 0)

@@ -64,9 +64,10 @@ import app.ember.browser.ui.Face
 import app.ember.browser.ui.Haptics
 import app.ember.browser.ui.Island
 import app.ember.browser.ui.IslandHost
-import app.ember.browser.ui.ListActivity
+import app.ember.browser.ui.Action
+import app.ember.browser.ui.Kit
+import app.ember.browser.ui.Sheet
 import app.ember.browser.ui.Palette
-import app.ember.browser.ui.SettingsActivity
 import app.ember.browser.ui.Spring
 import app.ember.browser.ui.spring
 import app.ember.browser.ui.Wallet
@@ -83,7 +84,7 @@ import kotlin.math.min
  * Android's edge swipe is "back".
  */
 @SuppressLint("SetJavaScriptEnabled")
-class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
+class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.ember.browser.ui.ScreenHost {
 
     companion object {
         private const val REQ_FILE = 1
@@ -146,6 +147,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
         root = findViewById(R.id.root)
+        EmberApp.applyTheme(this)
+        root.background = Kit.Colors(this).background()   // behind the status bar too: black, white or paper
         webContainer = findViewById(R.id.webContainer)
         swipe = findViewById(R.id.swipe)
         scrim = findViewById(R.id.scrim)
@@ -189,10 +192,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         }
         deleteIncognitoProfile()
 
-        // Opened fresh (not recreated by the system): start on the home screen, keeping the tabs.
-        val fresh = savedInstanceState == null && Prefs.homeOnStart
+        // Opened fresh: start on the home screen, keeping the tabs. "Fresh" also covers Android
+        // bringing back a closed Orion (after an update, or when it was cleared from memory),
+        // unless the user came back through the recent-apps screen. A rotation / theme change
+        // in the same process keeps the current tab.
+        val newProcess = !EmberApp.browserCreated
+        EmberApp.browserCreated = true
+        val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
+        val fresh = Prefs.homeOnStart && (savedInstanceState == null || (newProcess && !fromRecents))
         restoreTabs(select = !fresh)
-        if (!handleIntent(intent)) {
+        // A link is opened once. When Android re-creates Orion (after an update, or from recent
+        // apps) it hands back the intent that first started it; opening that again would bring an
+        // old link back every time.
+        val handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent, coldStart = true) else false
+        if (!handled) {
             if (fresh) tabs.lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
             else if (tabs.isEmpty()) openTab(HOME_URL)
         }
@@ -333,22 +346,28 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
 
     // =================================================================== island <-> browser
 
+    private fun pillTitle(raw: String) = app.ember.browser.ui.Kit.cleanTitle(raw)
+
     private fun updateIsland() {
         val t = current ?: return
         if (t.color == 0) t.color = Palette.forHost(t.host)
-        // One UI pill: one short bold label. The page title lives in the tab cards.
+        // One UI pill: the page's title (without the " - Site name" tail), else the site
         val line: CharSequence = when {
             t.isHome -> if (t.incognito) "Incognito" else "Search"
-            else -> (t.host?.removePrefix("www.")?.removePrefix("m.") ?: t.url)
+            t.internal != null -> INTERNAL_PAGES[t.internal] ?: "Orion"
+            else -> pillTitle(t.title) ?: (t.host?.removePrefix("www.")?.removePrefix("m.") ?: t.url)
         }
         val e = Prefs.searchEngine
         val logo = EngineIcons.get(this, e) { updateIsland() }
         island.setEngine(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo)
         island.engineOnIdle = t.isHome
-        swipe.isEnabled = !t.isHome
+        updateNav()
+        island.setTabCount(tabs.size)
+        swipe.isEnabled = !t.isHome && t.internal == null
         if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
+        else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
         else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
-        suggestions.ink = island.ink; suggestions.soft = island.soft
+        suggestions.ink = island.ink; suggestions.soft = island.soft; suggestions.raised = island.raised
         if (tabs.size > 1) {
             val i = tabs.indexOf(t)
             fun col(x: Tab) = if (x.isHome) Prefs.searchEngine.color else if (x.color != 0) x.color else Palette.forHost(x.host)
@@ -372,32 +391,45 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         load(t, UrlUtil.fromInput(input))
     }
 
-    private fun commands(): List<Pair<String, String>> {
+    /** Quick actions for the current page, most used first. */
+    private fun actions(): List<Action> {
         val t = current
         val onPage = t != null && !t.isHome
         val all = buildList {
-            if (onPage) add("copy" to "⧉ Copy link")
-            if (onPage) add("shield" to "🛡 Shield")
-            if (onPage) add("find" to "🔍 Find")
-            if (onPage) add("bookmark" to if (Db.isBookmarked(t!!.url)) "★ Bookmarked" else "☆ Bookmark")
-            if (onPage) add("share" to "↗ Share")
-            if (onPage) add("desktop" to if (t!!.desktop) "📱 Mobile site" else "🖥 Desktop site")
-            if (onPage && (t!!.bottomBar > 0 || Prefs.liftFor(t.host) == false))
-                add("lift" to if (liftPx > 0) "⤓ Keep island down here" else "⤒ Move island above buttons")
-            if (onPage) add("reader" to if (t!!.reader) "📄 Original page" else "📖 Reader view")
-            if (onPage) add("translate" to "🌐 Translate")
-            if (onPage) add("textsize" to "Aa Text ${Prefs.textZoomFor(t!!.host)}%")
-            if (onPage) add("reload" to "⟳ Reload")
-            if (t?.webView?.canGoForward() == true) add("forward" to "→ Forward")
-            add("newtab" to "＋ New tab")
-            add("incognito" to "🕶 Incognito")
-            add("bookmarks" to "📚 Bookmarks")
-            add("history" to "🕘 History")
-            add("downloads" to "⬇ Downloads")
-            add("settings" to "⚙ Settings")
+            if (onPage) {
+                val marked = Db.isBookmarked(t!!.url)
+                add(Action("bookmark", if (marked) "Saved" else "Bookmark", R.drawable.ic_star, on = marked))
+                add(Action("share", "Share", R.drawable.ic_share))
+                add(Action("copy", "Copy link", R.drawable.ic_link))
+                add(Action("find", "Find", R.drawable.ic_find))
+                add(Action("reader", if (t.reader) "Original" else "Reader", R.drawable.ic_reader, on = t.reader))
+                add(Action("translate", "Translate", R.drawable.ic_translate))
+                add(Action("textsize", "Text ${Prefs.textZoomFor(t.host)}%", R.drawable.ic_text_size, on = Prefs.textZoomFor(t.host) != 100))
+                add(Action("shield", "Shield", if (Prefs.isAdblockDisabledFor(t.host)) R.drawable.ic_shield_off else R.drawable.ic_shield))
+                add(Action("desktop", "Desktop", R.drawable.ic_desktop, on = t.desktop))
+                if (t.bottomBar > 0 || Prefs.liftFor(t.host) == false)
+                    add(Action("lift", if (liftPx > 0) "Pill down" else "Pill up", if (liftPx > 0) R.drawable.ic_lift_down else R.drawable.ic_lift_up))
+                add(Action("reload", "Reload", R.drawable.ic_reload))
+            }
+            if (t?.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
+            add(Action("newtab", "New tab", R.drawable.ic_plus))
+            add(Action("incognito", "Incognito", R.drawable.ic_incognito))
+            add(Action("bookmarks", "Bookmarks", R.drawable.ic_bookmark))
+            add(Action("history", "History", R.drawable.ic_history))
+            add(Action("downloads", "Downloads", R.drawable.ic_download))
+            add(Action("settings", "Settings", R.drawable.ic_settings))
         }
         // Most-used actions first (stable sort keeps the default order for ties).
-        return all.sortedByDescending { Prefs.cmdUses(it.first) }
+        return all.sortedByDescending { Prefs.cmdUses(it.id) }
+    }
+
+    /** For typing ">" in the address bar. */
+    private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label }
+
+    override fun islandOpenActions() {
+        val t = current
+        val title = if (t == null || t.isHome) "Quick actions" else (t.host?.removePrefix("www.") ?: "Quick actions")
+        island.openActions(title, actions())
     }
 
     override fun islandFaceChanged(face: Face) {
@@ -407,11 +439,42 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         } else if (!dim && scrim.visibility == View.VISIBLE) {
             scrim.animate().alpha(0f).setDuration(180).withEndAction { scrim.visibility = View.GONE }.start()
         }
-        if (face == Face.ADDRESS) {
-            val list = commands()
-            island.setCommands(list)
-            suggestions.commands = list
+        if (face == Face.ADDRESS) suggestions.commands = commands()
+        blurPage(dim)
+    }
+
+    /** One UI blurs what's behind an open panel. Android 12+ only; older phones just dim. */
+    private var blurred = false
+    private fun blurPage(on: Boolean) {
+        if (Build.VERSION.SDK_INT < 31 || on == blurred) return
+        blurred = on
+        android.animation.ValueAnimator.ofFloat(if (on) 0f else 1f, if (on) 1f else 0f).apply {
+            duration = if (on) 260 else 180
+            addUpdateListener {
+                val r = dp(22) * (it.animatedValue as Float)
+                webContainer.setRenderEffect(if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP))
+            }
+            start()
         }
+    }
+
+    /** The pill's arrows. Back does what the edge swipe does for a page: previous page, else the tab
+     *  that opened this one, else home. */
+    override fun islandNav(dir: Int) {
+        val t = current ?: return
+        val w = t.webView
+        if (dir > 0) { if (w?.canGoForward() == true) { t.jump = true; w.goForward() }; return }
+        when {
+            t.internal != null -> closeTab(t)
+            w != null && w.canGoBack() -> { t.jump = true; w.goBack() }
+            t.parentId != null && tabs.any { it.id == t.parentId } -> closeTab(t)
+            !t.isHome -> load(t, HOME_URL)
+        }
+    }
+
+    private fun updateNav() {
+        val t = current ?: return
+        island.setNav(!t.isHome, t.webView?.canGoForward() == true)
     }
 
     /** Engine chips replace the command chips; picking one switches the search engine. */
@@ -454,6 +517,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
     override fun islandOpenTabs() {
         current?.let { captureThumb(it) }
         island.rest()
+        Kit.lightBars(this, Palette.walletLight)
         wallet.show(tabs.map { cardInfo(it) }, current?.id ?: -1)
     }
 
@@ -468,7 +532,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
     }
 
     override fun islandDownloadTap() {
-        if (downloads.isActive) runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
+        if (downloads.isActive) openInternal("downloads")
         else downloads.openLast()
     }
 
@@ -477,7 +541,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         if (id.startsWith("engine:")) {
             runCatching { SearchEngine.valueOf(id.removePrefix("engine:")) }.getOrNull()?.let { Prefs.searchEngine = it }
             updateIsland()
-            island.setCommands(commands())
+            island.setCommands(emptyList())
             islandAddressChanged(island.addressInput.text.toString())
             return
         }
@@ -509,13 +573,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             "reader" -> t?.let { toggleReader(it) }
             "translate" -> t?.let { translate(it) }
             "textsize" -> t?.let { cycleTextSize(it) }
-            "forward" -> t?.webView?.goForward()
+            "forward" -> { t?.jump = true; t?.webView?.goForward() }
             "newtab" -> { openTab(HOME_URL, parent = null, incognito = false); main.postDelayed({ island.openAddress("") }, 120) }
             "incognito" -> { openTab(HOME_URL, parent = null, incognito = true); main.postDelayed({ island.openAddress("") }, 120) }
-            "bookmarks" -> startActivityForResult(Intent(this, ListActivity::class.java).putExtra("mode", "bookmarks"), REQ_LIST)
-            "history" -> startActivityForResult(Intent(this, ListActivity::class.java).putExtra("mode", "history"), REQ_LIST)
-            "downloads" -> runCatching { startActivity(Intent(DownloadManager.ACTION_VIEW_DOWNLOADS)) }
-            "settings" -> startActivity(Intent(this, SettingsActivity::class.java))
+            "bookmarks", "history", "downloads", "settings" -> openInternal(id)
+
         }
     }
 
@@ -571,11 +633,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
 
     // =================================================================== wallet
 
-    private fun cardInfo(t: Tab) = CardInfo(
-        t.id, t.displayTitle, if (t.isHome) "New tab" else (t.host?.removePrefix("www.") ?: t.url),
+    private fun cardInfo(t: Tab) = if (t.internal != null) CardInfo(
+        t.id, INTERNAL_PAGES[t.internal] ?: "Orion", "Orion", Kit.sky()[1], "O", internalIcon(t.internal!!), t.thumb, false,
+    ) else CardInfo(
+        t.id, if (t.isHome) "New tab" else pillTitle(t.title) ?: (t.host?.removePrefix("www.") ?: t.displayTitle), if (t.isHome) (if (t.incognito) "Nothing is saved" else "Home") else (t.host?.removePrefix("www.") ?: t.url),
         if (t.isHome) Palette.ACCENT else (if (t.color != 0) t.color else Palette.forHost(t.host)),
-        if (t.isHome) "✦" else t.letter, t.favicon, t.thumb, t.incognito,
-        playing = t === mediaTab && mediaPlaying,
+        if (t.isHome) "✦" else t.letter, if (t.isHome) null else t.favicon, if (t.isHome) null else t.thumb, t.incognito,
+        playing = t === mediaTab && mediaPlaying, home = t.isHome,
     )
 
     override fun walletPick(id: Long) { tabs.firstOrNull { it.id == id }?.let { select(it) } }
@@ -586,7 +650,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             main.postDelayed({ island.openAddress("") }, 120)
         }
     }
-    override fun walletDismissed() { updateIsland() }
+    override fun walletDismissed() { Kit.lightBars(this, !Kit.night(this)); updateIsland() }
 
     /** Cards were rearranged: tabs (and island swipe order) follow. */
     override fun walletReorder(ids: List<Long>) {
@@ -597,14 +661,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
 
     /** A small screenshot of the page for its tab card. */
     private fun captureThumb(t: Tab) {
-        val w = t.webView ?: return
+        val w: View = t.webView ?: t.screen?.root ?: return
         if (w.width == 0 || w.height == 0) return
         runCatching {
             val s = 0.3f
             val bmp = Bitmap.createBitmap((w.width * s).toInt(), (w.height * s).toInt(), Bitmap.Config.RGB_565)
             val c = Canvas(bmp)
             c.scale(s, s)
-            c.translate(-w.scrollX.toFloat(), -w.scrollY.toFloat())
+            if (w is WebView) c.translate(-w.scrollX.toFloat(), -w.scrollY.toFloat())
+            else c.drawColor(Kit.Colors(this).bg)
             w.draw(c)
             t.thumb = bmp
         }
@@ -615,6 +680,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
     private fun openTab(url: String, parent: Tab? = current, incognito: Boolean = parent?.incognito == true,
                         select: Boolean = true, load: Boolean = true): Tab {
         val t = Tab(nextId++, url, incognito = incognito, parentId = parent?.id)
+        // a link opened in a new tab still grows from the page it was on
+        t.trail = parent?.webView?.url?.takeIf { it.startsWith("http") && url.startsWith("http") }
         val idx = parent?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
         if (idx != null) tabs.add(idx + 1, t) else tabs.add(t)
         if (!load) ensureWebView(t, loadUrl = false)
@@ -627,6 +694,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         if (prev === t && t.webView?.parent != null) return
         prev?.let { p ->
             captureThumb(p)
+            p.screen?.let { sc -> if (p !== t) { sc.onHide(); webContainer.removeView(sc.root) } }
             p.webView?.let { w ->
                 // Keep a tab that is playing media running in the background.
                 if (p !== mediaTab) w.onPause()
@@ -635,6 +703,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         }
         current = t
         t.lastUsed = System.currentTimeMillis()
+        if (t.internal != null) { showScreen(t); return }
         val w = ensureWebView(t, loadUrl = true)
         (w.parent as? ViewGroup)?.removeView(w)
         webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
@@ -692,6 +761,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
         t.webView?.let { destroyWebView(it) }
         t.webView = null; t.saved = null
+        t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root) }; t.screen = null
         if (t.incognito && tabs.none { it.incognito }) main.postDelayed({ deleteIncognitoProfile() }, 500)
         if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null); return }
         if (current === t) {
@@ -766,6 +836,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         if (docStartScripts) {
             WebViewCompat.addDocumentStartJavaScript(w, PageScripts.main, setOf("*"))
+            if (Palette.theme == app.ember.browser.ui.Theme.PAPER) WebViewCompat.addDocumentStartJavaScript(w, PageScripts.paper, setOf("*"))
             attachScriptlets(w)
         }
         applyDarkPages(w)
@@ -777,7 +848,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         w.setFindListener { active, count, done -> if (done) island.setFindCount(if (count == 0) "0/0" else "${active + 1}/$count") }
         w.setOnScrollChangeListener { _, _, y, _, oldY -> onPageScroll(t, w, y, oldY) }
         CookieManager.getInstance().setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
-        w.setBackgroundColor(getColor(R.color.bg))
+        w.setBackgroundColor(Kit.Colors(this).bg)
         t.webView = w
         val saved = t.saved
         t.saved = null
@@ -785,6 +856,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             // A tab that was put to sleep comes back with its history (and scroll position).
             val restored = saved != null && runCatching { w.restoreState(saved) }.getOrNull() != null
             if (!restored) load(t, t.url)
+            // waking a tab up isn't a new visit path: keep the page's place in the history tree
+            t.fresh = false; t.jump = true
         }
         return w
     }
@@ -907,11 +980,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
     }
 
     private fun load(t: Tab, url: String) {
+        if (url.startsWith(ORION_SCHEME)) { t.url = url; t.title = INTERNAL_PAGES[t.internal] ?: ""; if (t === current) showScreen(t); return }
+        // an Orion page turning into a website: its screen makes way for a WebView
+        t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); t.screen = null }
         val w = ensureWebView(t, loadUrl = false)
+        if (t === current && w.parent == null) { webContainer.addView(w, FrameLayout.LayoutParams(-1, -1)); w.onResume() }
         val u = upgrade(t, url)
         applyDesktop(t, Prefs.isDesktopFor(Uri.parse(u).host))
         w.settings.textZoom = Prefs.textZoomFor(Uri.parse(u).host)
         t.url = u; t.pageUrl = u
+        t.fresh = true
         w.loadUrl(u)
         if (t === current) updateIsland()
     }
@@ -943,8 +1021,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
                 val c = parseCssColor(o.optString("c"))
                 t.color = if (c != null && Palette.usable(c)) c else Palette.forHost(t.host)
                 if (t === current) updateIsland()
-                val g = videoThumb(t.url) ?: o.optString("g")
-                if (!t.incognito && g.startsWith("http") && g != t.artUrl) loadArt(t, g)
+                // Only videos get a picture in the pill (a page's share image reads as a blur there).
+                val g = videoThumb(t.url)
+                if (!t.incognito && g != null && g != t.artUrl) loadArt(t, g)
             }
         }
     }
@@ -989,6 +1068,109 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
     }
 
     /** Feeds the home screen widgets. Answers only while this tab shows the home page. */
+    /** A favourite is a site, named after it: "en.wikipedia.org" → Wikipedia, "m.youtube.com" → Youtube. */
+    private fun favName(u: String, title: String): String {
+        if (title.isNotBlank()) return title
+        val h = Uri.parse(u).host?.removePrefix("www.") ?: u
+        return h.split('.').let { p -> if (p.size > 2 && (p[0].length <= 2 || p[0] == "mobile")) p[1] else p[0] }.replaceFirstChar { it.uppercase() }
+    }
+    /** The site's front page (favourites open the site, not the article you happened to be on). */
+    private fun siteRoot(u: String) = Uri.parse(u).let { "${it.scheme}://${it.host}/" }
+
+    private fun favJson(u: String, title: String): JSONObject {
+        val h = Uri.parse(u).host?.removePrefix("www.") ?: u
+        val name = favName(u, title)
+        return JSONObject().put("u", u).put("n", name).put("c", String.format("#%06X", Palette.forHost(h) and 0xFFFFFF))
+            .put("l", name.first().uppercase())
+    }
+
+    private fun refreshHome(t: Tab) { t.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null) }
+
+    /** The home's edit sheet: your favourite sites (add by name + address) and the widget stack. */
+    private fun editHomeSheet(t: Tab) {
+        t.webView?.let { Haptics.long(it) }
+        val c = Kit.Colors(this)
+        val s = Sheet(this, "Your home", "Tap to add or remove")
+        fun head(txt: String) = Kit.text(this, txt, 11f, c.soft, Kit.FUNKY).apply { letterSpacing = 0.18f; setPadding(dp(20), dp(14), 0, dp(10)) }
+        fun bounce(v: View) { v.spring(Spring.SCALE_X, 1f, from = 0.82f, damping = 0.35f); v.spring(Spring.SCALE_Y, 1f, from = 0.82f, damping = 0.35f) }
+
+        // favourites: the same tiles as on the home screen, plus a dashed "+" tile
+        s.add(head("FAVOURITES"))
+        val favRow = LinearLayout(this).apply { setPadding(dp(16), 0, dp(16), dp(4)) }
+        Prefs.favs.forEach { (u, name) ->
+            val h = Uri.parse(u).host?.removePrefix("www.") ?: u
+            favRow.addView(LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+                addView(Kit.text(context, favName(u, name).first().uppercase(), 16f, Color.WHITE, Kit.FUNKY).apply {
+                    gravity = Gravity.CENTER; background = app.ember.browser.ui.rounded(Palette.forHost(h), dp(12).toFloat())
+                }, LinearLayout.LayoutParams(dp(52), dp(38)))
+                addView(Kit.text(context, favName(u, name), 10f, c.soft), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(5) })
+                setOnClickListener { bounce(it); Prefs.setFav(u, name, false); it.animate().alpha(0f).scaleX(0.3f).scaleY(0.3f).setDuration(220).withEndAction { favRow.removeView(it) }.start() }
+            }, LinearLayout.LayoutParams(dp(60), -2).apply { marginEnd = dp(6) })
+        }
+        if (Prefs.favs.size < Prefs.MAX_FAVS) favRow.addView(FrameLayout(this).apply {
+            background = android.graphics.drawable.GradientDrawable().apply { cornerRadius = dp(12).toFloat(); setStroke(dp(2), c.soft, dp(5).toFloat(), dp(4).toFloat()) }
+            addView(Kit.icon(context, R.drawable.ic_plus, c.ink, 20f), FrameLayout.LayoutParams(dp(20), dp(20), Gravity.CENTER))
+            setOnClickListener { bounce(it); s.dismiss(); addFavSheet(t) }
+        }, LinearLayout.LayoutParams(dp(52), dp(38)))
+        s.add(android.widget.HorizontalScrollView(this).apply { isHorizontalScrollBarEnabled = false; addView(favRow) })
+
+        // widgets: chunky tiles, glowing in the sky's colours when on
+        s.add(head("WIDGETS"))
+        val icons = mapOf("crushed" to R.drawable.ic_shield, "moon" to R.drawable.ic_moon, "note" to R.drawable.ic_file, "back" to R.drawable.ic_history)
+        val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(6)) }
+        Prefs.WIDGETS.chunked(2).forEach { pair ->
+            val row = LinearLayout(this)
+            pair.forEach { (id, label) ->
+                val sky = Kit.sky()
+                val tile = LinearLayout(this).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(14), dp(14))
+                    val glyph = Kit.icon(context, icons[id] ?: R.drawable.ic_sparkles, c.ink, 24f)
+                    val name = Kit.text(context, label, 14f, c.ink, Kit.FUNKY, lines = 2)
+                    addView(glyph, LinearLayout.LayoutParams(dp(24), dp(24)))
+                    addView(View(context), LinearLayout.LayoutParams(1, 0, 1f))
+                    addView(name)
+                    fun paint(on: Boolean) {
+                        background = if (on) android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(sky[0], sky[1])).apply { cornerRadius = dp(22).toFloat() }
+                            else app.ember.browser.ui.rounded(c.raised, dp(22).toFloat())
+                        val ink = if (on) Color.WHITE else c.ink
+                        name.setTextColor(ink); glyph.imageTintList = android.content.res.ColorStateList.valueOf(ink)
+                    }
+                    paint(Prefs.widgetOn(id))
+                    setOnClickListener { val on = !Prefs.widgetOn(id); Prefs.setWidget(id, on); paint(on); bounce(it); Haptics.tap(it) }
+                }
+                row.addView(tile, LinearLayout.LayoutParams(0, dp(108), 1f).apply { setMargins(dp(4), dp(4), dp(4), dp(4)) })
+            }
+            grid.addView(row)
+        }
+        s.add(grid)
+        s.onClose { refreshHome(t) }.show()
+    }
+
+    /** Two fields, nothing else: what to call it, and where it goes. */
+    private fun addFavSheet(t: Tab) {
+        val c = Kit.Colors(this)
+        fun field(hint: String, type: Int) = android.widget.EditText(this).apply {
+            this.hint = hint; setSingleLine(); textSize = 15f; inputType = type
+            setTextColor(c.ink); setHintTextColor(c.soft); typeface = Kit.MEDIUM
+            background = app.ember.browser.ui.rounded(c.raised, resources.displayMetrics.density * 18); setPadding(dp(16), 0, dp(16), 0)
+        }
+        val name = field("Name", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_FLAG_CAP_WORDS)
+        val url = field("Address, like youtube.com", android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_URI)
+        val lp = { LinearLayout.LayoutParams(-1, dp(52)).apply { setMargins(dp(16), dp(8), dp(16), 0) } }
+        Sheet(this, "Add a site").add(name, lp()).add(url, lp()).buttons("Cancel", "Add") {
+            var u = url.text.toString().trim()
+            if (u.isEmpty()) return@buttons
+            if (!u.contains("://")) u = "https://$u"
+            val n = name.text.toString().trim().ifEmpty { favName(u, "") }
+            if (!Prefs.setFav(u, n, true)) toast("Your home holds ${Prefs.MAX_FAVS} sites")
+            refreshHome(t)
+        }.show()
+        name.requestFocus()
+    }
+
+    private fun toast(msg: String) = island.flash(msg)
+
     private inner class HomeBridge(val t: Tab) {
         private fun ok() = t.pageUrl == HOME_URL || t.url == HOME_URL
 
@@ -999,20 +1181,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             if (!ok()) return "{}"
             val o = JSONObject()
             o.put("incognito", t.incognito)
+            o.put("theme", Palette.theme.name.lowercase())
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
             o.put("accent", hex(Palette.ACCENT))
             o.put("blocked", Prefs.totalBlocked + sessionBlocked)
             val e = Prefs.searchEngine
             o.put("engine", JSONObject().put("label", e.label).put("letter", e.letter).put("color", hex(e.color)).put("icon", e.icon))
-            val sites = JSONArray()
-            if (!t.incognito) Db.topSites(8).forEach {
-                val h = Uri.parse(it.url).host?.removePrefix("www.") ?: return@forEach
-                val name = it.title.substringBefore(" - ").substringBefore(" | ").substringBefore(" – ").trim()
-                    .takeIf { n -> n.isNotEmpty() && n.length <= 18 } ?: h.substringBefore('.').replaceFirstChar { c -> c.uppercase() }
-                sites.put(JSONObject().put("u", it.url).put("h", h).put("n", name)
-                    .put("c", hex(Palette.forHost(h))).put("l", h.first().uppercase()))
-            }
-            o.put("sites", sites)
+            val favs = JSONArray()
+            if (!t.incognito) Prefs.favs.forEach { (u, title) -> favs.put(favJson(u, title)) }
+            o.put("favs", favs)
             // other open tabs, newest first (collected on the main thread)
             val latch = java.util.concurrent.CountDownLatch(1)
             val arr = JSONArray()
@@ -1033,6 +1210,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
 
         @JavascriptInterface
         fun tick() { if (ok()) runOnUiThread { t.webView?.let { Haptics.threshold(it) } } }
+
+        /** Hold on the home screen: pick favourite sites and widgets. */
+        @JavascriptInterface
+        fun editHome() { if (ok()) runOnUiThread { editHomeSheet(t) } }
+
+        /** Hold on a favourite: open it, or take it off the home screen. */
+        @JavascriptInterface
+        fun favMenu(url: String) {
+            if (!ok()) return
+            runOnUiThread {
+                t.webView?.let { Haptics.long(it) }
+                val name = Prefs.favs.firstOrNull { it.first == url }?.second ?: url
+                Sheet(this@BrowserActivity, favName(url, name), Uri.parse(url).host?.removePrefix("www."))
+                    .option("Open in new tab", null, R.drawable.ic_plus) { openTab(url) }
+                    .option("Remove from home", null, R.drawable.ic_trash) { Prefs.setFav(url, name, false); refreshHome(t) }
+                    .show()
+            }
+        }
 
         @JavascriptInterface
         fun tab(id: Long) { if (ok()) runOnUiThread { tabs.firstOrNull { it.id == id }?.let { select(it) } } }
@@ -1118,21 +1313,25 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             if (!sameHost) { t.favicon = favicon; t.color = Palette.forHost(t.host); view.settings.textZoom = Prefs.textZoomFor(t.host) }
             t.reader = false
             t.readMinutes = 0
+            // a new page starts with no bottom bar: the last page's bar must not keep the pill up
+            if (t.bottomBar > 0) { t.bottomBar = 0; if (barOffTab === t) main.removeCallbacks(barOff); if (t === current) updateLift() }
             if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
             val wantDesktop = Prefs.isDesktopFor(t.host)
             if (wantDesktop != t.desktop && url.startsWith("http")) {
                 applyDesktop(t, wantDesktop); view.stopLoading(); view.loadUrl(url); return
             }
-            if (!docStartScripts) view.evaluateJavascript(PageScripts.main, null)
+            if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
+                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null) }
             if (t === current) { island.setReading(false); updateIsland() }
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             // Pages that don't paint a background are meant to be on white (like any browser);
             // Orion's own home page uses the app colour. "Dark pages" darkens the white itself.
-            view.setBackgroundColor(if (url == HOME_URL) getColor(R.color.bg) else Color.WHITE)
+            view.setBackgroundColor(if (url == HOME_URL || Palette.theme == app.ember.browser.ui.Theme.PAPER) Kit.Colors(this@BrowserActivity).bg else Color.WHITE)
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
-            if (!docStartScripts) view.evaluateJavascript(PageScripts.main, null)
+            if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
+                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null) }
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -1143,11 +1342,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             if (url.startsWith("http")) readPageInfo(t, view)
             if (!t.incognito && url.startsWith("http")) {
                 val title = t.title
-                io.execute { Db.addVisit(url, title) }
+                // the history tree: a followed link hangs off the page it came from
+                val jump = t.jump
+                val parent = if (t.fresh) null else t.trail
+                if (url != t.trail) {
+                    io.execute { Db.addVisit(url, title, parent, setParent = !jump) }
+                    t.trail = url
+                } else io.execute { Db.addVisit(url, title) }
+                t.fresh = false; t.jump = false
             }
         }
 
         override fun doUpdateVisitedHistory(view: WebView, url: String, isReload: Boolean) {
+            if (t === current) view.post { updateNav() }
             val changed = url != t.url
             t.url = url; t.pageUrl = url
             // Single-page sites (YouTube…) change videos without a new page load: refresh the tile.
@@ -1323,7 +1530,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         }
     }
 
-    private fun handleIntent(intent: Intent?): Boolean {
+    /**
+     * coldStart: Orion was just started. Android may be handing back the link that first opened
+     * this task (after an update or after Orion was cleared from memory); that link was already
+     * opened once, so it isn't opened again.
+     */
+    private fun handleIntent(intent: Intent?, coldStart: Boolean = false): Boolean {
         intent ?: return false
         if (intent.action == Updater.ACTION_UPDATE) {
             intent.action = null
@@ -1338,6 +1550,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             else -> null
         } ?: return false
         intent.action = null
+        if (coldStart && target == Prefs.lastLink) return false
+        Prefs.lastLink = target
         if (wallet.showing) wallet.dismiss()
         val cur = current
         if (cur != null && cur.isHome) load(cur, target) else openTab(target, parent = null)
@@ -1437,9 +1651,70 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
         }
     }
 
+    // =================================================================== Orion's own pages, as tabs
+
+    /** Settings / History / Bookmarks / Downloads: the tab that already shows it, or a new one next to this. */
+    fun openInternal(name: String) {
+        tabs.firstOrNull { it.internal == name }?.let { if (wallet.showing) wallet.dismiss { select(it) } else select(it); return }
+        val t = openTab(ORION_SCHEME + name, parent = current, incognito = false, select = false, load = false)
+        t.title = INTERNAL_PAGES[name] ?: name
+        select(t)
+    }
+
+    private fun buildScreen(t: Tab): app.ember.browser.ui.Screen = when (t.internal) {
+        "settings" -> app.ember.browser.ui.SettingsScreen(this, this)
+        "downloads" -> app.ember.browser.ui.DownloadsScreen(this, this)
+        "bookmarks" -> app.ember.browser.ui.ListScreen(this, this, "bookmarks")
+        else -> app.ember.browser.ui.ListScreen(this, this, "history")
+    }.also { it.create() }
+
+    private fun showScreen(t: Tab) {
+        val sc = t.screen ?: buildScreen(t).also { t.screen = it }
+        (sc.root.parent as? ViewGroup)?.removeView(sc.root)
+        webContainer.addView(sc.root, FrameLayout.LayoutParams(-1, -1))
+        sc.onShow()
+        island.setReading(false)
+        if (island.face == Face.FIND) island.rest()
+        updateIsland()
+        updateLift()
+        main.post { sleepTabs(liveTabLimit) }
+    }
+
+    private fun tabOf(s: app.ember.browser.ui.Screen) = tabs.firstOrNull { it.screen === s }
+
+    override fun screenClose(s: app.ember.browser.ui.Screen) { tabOf(s)?.let { closeTab(it) } }
+    override fun screenOpen(s: app.ember.browser.ui.Screen, url: String) {
+        val t = tabOf(s) ?: return
+        // the page you picked opens right here, in the Orion page's tab (back closes it)
+        t.fresh = true
+        load(t, url)
+        updateIsland()
+    }
+    private val screenRequests = HashMap<Int, app.ember.browser.ui.Screen>()
+    @Suppress("DEPRECATION")
+    override fun screenForResult(s: app.ember.browser.ui.Screen, i: Intent, req: Int) {
+        val code = 4000 + req
+        screenRequests[code] = s
+        runCatching { startActivityForResult(i, code) }
+    }
+    override fun screenThemeChanged() { saveTabs(); recreate() }
+
+    /** An Orion page's icon, as a bitmap for the pill and the tab cards. */
+    private val internalIcons = HashMap<String, Bitmap>()
+    private fun internalIcon(name: String): Bitmap = internalIcons.getOrPut(name) {
+        val res = when (name) { "settings" -> R.drawable.ic_settings; "downloads" -> R.drawable.ic_download
+            "bookmarks" -> R.drawable.ic_bookmark; else -> R.drawable.ic_history }
+        val d = getDrawable(res)!!.mutate().apply { setTint(Color.WHITE) }
+        val px = dp(40); val pad = dp(9)
+        Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { b ->
+            val c = Canvas(b); c.drawColor(0xFF2C2C2E.toInt()); d.setBounds(pad, pad, px - pad, px - pad); d.draw(c)
+        }
+    }
+
     @Deprecated("Activity result API needs AndroidX Activity; plain Activity keeps the app small")
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
+        screenRequests.remove(requestCode)?.let { it.onActivityResult(requestCode - 4000, resultCode, data); return }
         when (requestCode) {
             REQ_FILE -> {
                 val cb = fileCallback ?: return
@@ -1470,7 +1745,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui {
             customView != null -> exitFullscreen()
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()
-            w != null && w.canGoBack() -> w.goBack()
+            t?.internal != null -> closeTab(t)
+            w != null && w.canGoBack() -> { t?.jump = true; w.goBack() }
             t != null && t.parentId != null && tabs.any { it.id == t.parentId } -> closeTab(t)
             t != null && !t.isHome -> load(t, HOME_URL)
             else -> moveTaskToBack(true)

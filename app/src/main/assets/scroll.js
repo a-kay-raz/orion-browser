@@ -10,7 +10,7 @@ function topOf(n){if((window.scrollY||0)>0)return false;while(n&&n.nodeType===1)
 var s=document.scrollingElement;return !(s&&s.scrollTop>0)}
 addEventListener('touchstart',function(e){send(topOf(e.target))},{capture:true,passive:true});
 addEventListener('scroll',function(e){var t=e.target;send(topOf(t&&t.nodeType===1?t:document.scrollingElement))},{capture:true,passive:true});
-var lb=-1,qt=0;
+var lb=-99,qt=0; // -99: the first check always reports, even "no bar" (0)
 function fixedAnc(n){while(n&&n.nodeType===1&&n!==document.body&&n!==document.documentElement){var cs=getComputedStyle(n);
 if(cs.position==='fixed'||(cs.position==='sticky'&&cs.bottom!=='auto'))return cs.visibility!=='hidden'&&cs.pointerEvents!=='none'&&+cs.opacity>0.05?n:null;n=n.parentElement}return null}
 function hasBar(){var H=innerHeight,W=innerWidth;if(!H||!W||!document.elementsFromPoint)return 0;

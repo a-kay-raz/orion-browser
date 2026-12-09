@@ -16,14 +16,12 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 
-/** Island looks, chosen in Settings → Appearance. */
-enum class IslandStyle(val label: String) { ONEUI("One UI · black pill"), SYSTEM("Follow system"), WHITE("Minimal white"), MIDNIGHT("Midnight"), WARM("Warm ember") }
-
-/** Accent colours offered in Settings. */
-val ACCENTS = listOf(
-    "Graphite" to 0xFF2C2C2E.toInt(), "Ember" to 0xFFF08A4B.toInt(), "Ocean" to 0xFF0A84FF.toInt(),
-    "Mint" to 0xFF30B158.toInt(), "Violet" to 0xFF8E6CEF.toInt(), "Rose" to 0xFFFF375F.toInt(),
-)
+/** Orion's three looks (Settings → Theme). Everything follows it: pill, tabs, pages, home. */
+enum class Theme(val label: String, val sub: String) {
+    BLACK("Black", "The pill on pure black"),
+    WHITE("White", "Clean and bright"),
+    PAPER("Paper", "Warm pages, like a book"),
+}
 
 /**
  * Colours for all of Ember's own UI. Loaded from Prefs by [load]; the browser recreates itself
@@ -43,41 +41,48 @@ object Palette {
     var WALLET_INK = 0; private set
     var BRACKET = 0; private set
     var light = true; private set       // island is light (dark text)
+    var RIM = true; private set         // glass rim (dark styles) instead of a hairline border
     var version = 0; private set
+    /** The tab cards screen is light (dark status bar icons over it). */
+    val walletLight get() = Kit.luminance(WALLET_BG) > 0.5
 
     private var key = ""
 
-    fun load(style: IslandStyle, accent: Int, systemNight: Boolean) {
-        val k = "$style/$accent/$systemNight"
+    /** The theme the app is in (read by Kit.Colors, the cards, home.html). */
+    var theme = Theme.BLACK; private set
+    /** Base colour of the tab cards (their glow sits on it). */
+    var CARD = 0xFF151517.toInt(); private set
+
+    fun load(t: Theme) {
+        val k = t.name
         if (k == key) return
         key = k
-        val s = if (style == IslandStyle.SYSTEM) (if (systemNight) IslandStyle.MIDNIGHT else IslandStyle.WHITE) else style
-        when (s) {
-            IslandStyle.ONEUI -> {
-                // One UI 9.5 live notification pill: pure black, hairline edge, white text; light wallet.
-                SOLID = 0xFF000000.toInt(); BORDER = 0x24FFFFFF; RAISED = 0x1FFFFFFF
+        theme = t
+        when (t) {
+            Theme.BLACK -> {
+                // One UI 9.5 Now Bar: a slim pure-black pill, wide art tile flush left, bold white title.
+                SOLID = 0xFF000000.toInt(); BORDER = 0x17FFFFFF; RAISED = 0x1FFFFFFF
                 INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFA1A1A6.toInt()
-                WALLET_BG = 0xFFF2F2F4.toInt(); WALLET_INK = 0xFF1C1C1E.toInt(); BRACKET = 0x8C8E8E93.toInt(); light = false
+                WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFF5F5F7.toInt()
+                BRACKET = 0x8C8E8E93.toInt(); light = false
+                SOLID_BIG = 0xFF1C1C1E.toInt(); CARD = 0xFF151517.toInt(); ACCENT = 0xFF2C2C2E.toInt()
             }
-            IslandStyle.WHITE -> {
-                SOLID = 0xFFFFFFFF.toInt(); BORDER = 0x14000000; RAISED = 0x0D000000
-                INK = 0xFF1C1C1E.toInt(); SOFT = 0xFF8E8E93.toInt()
-                WALLET_BG = 0xFFF2F2F4.toInt(); WALLET_INK = 0xFF1C1C1E.toInt(); BRACKET = 0x59000000; light = true
+            Theme.WHITE -> {
+                SOLID = 0xFFFFFFFF.toInt(); BORDER = 0x17000000; RAISED = 0x0F000000
+                INK = 0xFF111113.toInt(); SOFT = 0xFF8E8E93.toInt()
+                WALLET_BG = 0xFFF2F2F4.toInt(); WALLET_INK = 0xFF111113.toInt(); BRACKET = 0x59000000; light = true
+                SOLID_BIG = 0xFFFFFFFF.toInt(); CARD = 0xFF1C1C1E.toInt(); ACCENT = 0xFF2C2C2E.toInt()
             }
-            IslandStyle.MIDNIGHT -> {
-                SOLID = 0xFF1C1C1E.toInt(); BORDER = 0x1AFFFFFF; RAISED = 0x17FFFFFF
-                INK = 0xFFF5F5F7.toInt(); SOFT = 0xFF98989F.toInt()
-                WALLET_BG = 0xFF0E0E10.toInt(); WALLET_INK = 0xFFF5F5F7.toInt(); BRACKET = 0x70FFFFFF; light = false
-            }
-            else -> {
-                SOLID = 0xFF1F1814.toInt(); BORDER = 0x14FFFFFF; RAISED = 0x17FFFFFF
-                INK = 0xFFFFF6EC.toInt(); SOFT = 0xFFB5A79B.toInt()
-                WALLET_BG = 0xFF16110E.toInt(); WALLET_INK = 0xFFFFF6EC.toInt(); BRACKET = 0x70FFF6EC; light = false
+            Theme.PAPER -> {
+                // a page of a book: parchment pill, everything written in black ink
+                SOLID = 0xFFE2D2AE.toInt(); BORDER = 0x1F000000; RAISED = 0x14000000
+                INK = 0xFF111111.toInt(); SOFT = 0xFF5C5346.toInt()
+                WALLET_BG = 0xFFEFE4CA.toInt(); WALLET_INK = 0xFF111111.toInt(); BRACKET = 0x66000000; light = true
+                SOLID_BIG = 0xFFF1E6CC.toInt(); CARD = 0xFFF7EEDA.toInt(); ACCENT = 0xFF111111.toInt()
             }
         }
-        SOLID_BIG = if (s == IslandStyle.ONEUI) 0xFF1C1C1E.toInt() else SOLID
-        ACCENT = accent
-        ON_ACCENT = if (usable(accent)) 0xFFFFFFFF.toInt() else 0xFF1C1C1E.toInt()
+        RIM = false
+        ON_ACCENT = 0xFFFFFFFF.toInt()
         version++
     }
 
@@ -102,6 +107,35 @@ fun View.dpi(v: Float) = context.dp(v).toInt()
 
 fun rounded(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
 
+/**
+ * One UI 9.5 glass: a solid fill with a light rim that is bright along the top edge and fades
+ * away down the sides (light catching the top of the bar). Light styles get a plain hairline.
+ */
+class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, border: Int = Palette.BORDER) : GradientDrawable() {
+    private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
+    }
+    private val rf = android.graphics.RectF()
+    private var key = -1
+
+    init { if (!rim) setStroke(rimPx.toInt().coerceAtLeast(1), border) }
+
+    override fun draw(c: android.graphics.Canvas) {
+        super.draw(c)
+        if (!rim) return
+        val b = bounds
+        if (b.top * 100000 + b.height() != key) {
+            key = b.top * 100000 + b.height()
+            p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
+                intArrayOf(0xB8FFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+                android.graphics.Shader.TileMode.CLAMP)
+        }
+        rf.set(b); rf.inset(rimPx / 2, rimPx / 2)
+        val r = (cornerRadius - rimPx / 2).coerceAtLeast(0f)
+        c.drawRoundRect(rf, r, r, p)
+    }
+}
+
 /** Site icon: favicon if we have one, else the first letter on the site color. */
 class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, widthDp: Float = sizeDp) : FrameLayout(ctx) {
     private val letter = TextView(ctx).apply {
@@ -112,6 +146,11 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     private val art = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = GONE }
     private var lastIcon: Bitmap? = null
     private val bg = rounded(Palette.ACCENT, ctx.dp(radiusDp))
+    /**
+     * false = keep the tile colour given to [set] even when the icon has its own solid background
+     * (One UI's grey "selected tab" tile); such icons get softly rounded corners instead.
+     */
+    var melt = true
 
     init {
         background = bg
@@ -137,13 +176,33 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     fun set(color: Int, text: String, icon: Bitmap?) {
         // An icon with its own solid background (e.g. Wikipedia's white square) gets a tile of that
         // colour, so the icon melts into the tile instead of sitting in it as a box.
-        bg.setColor(icon?.let { edgeColor(it) } ?: color)
+        val edge = icon?.let { edgeColor(it) }
+        var tile = if (melt) edge ?: color else color
+        // a white tile glares on a black pill: use a soft graphite one, the icon keeps its own white square
+        val glare = !Palette.light && Kit.luminance(tile) > 0.8
+        if (glare) tile = 0xFF2C2C2E.toInt()
+        bg.setColor(tile)
+        img.imageTintList = null; img.scaleX = 1f; img.scaleY = 1f
+        img.clipToOutline = (!melt || glare) && edge != null
+        if (img.clipToOutline) img.outlineProvider = object : android.view.ViewOutlineProvider() {
+            override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, v.width * 0.24f)
+        }
         letter.text = text
         img.setImageBitmap(icon)
         img.visibility = if (icon != null) VISIBLE else GONE
         letter.visibility = if (icon != null) GONE else VISIBLE
         lastIcon = icon
         art.visibility = GONE
+    }
+
+    /** A white line icon on [color] (downloads, done, prompts). */
+    fun setIcon(color: Int, res: Int) {
+        bg.setColor(color)
+        img.setImageResource(res)
+        img.imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+        img.scaleX = 0.8f; img.scaleY = 0.8f
+        img.visibility = VISIBLE; letter.visibility = GONE; art.visibility = GONE
+        lastIcon = null
     }
 
     /**
@@ -256,7 +315,7 @@ class FillView(ctx: Context) : View(ctx) {
         val h = height.toFloat()
         if (p <= 0f) return
         paint.color = color
-        rr.set(0f, 0f, (width * p).coerceAtLeast(h), h)
-        c.drawRoundRect(rr, h / 2, h / 2, paint)
+        // a plain edge: the pill's own rounded outline clips the start, no blob at 0%
+        c.drawRect(0f, 0f, width * p, h, paint)
     }
 }

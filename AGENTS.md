@@ -4,8 +4,11 @@ Lightweight Android browser: System WebView + Brave's adblock-rust (via JNI). Ko
 Views (no AppCompat/Compose) to keep the APK small (~2.7 MB arm64). minSdk 26, targetSdk 35.
 
 ## Status
-- UI is a **deliberate placeholder**. The owner has their own UI plans (warm & friendly, gesture-only
-  "command pill", widget-style home screen). Don't polish the current UI; keep logic separate from views.
+- UI language (2026-12, owner-approved): **One UI 9.5 live pill** — pure black capsule, rounded-square colour tile
+  (a little wider than tall, `Island.TILE_W`), bold white text, thin ( ) brackets. Every other surface follows it:
+  black/grey grouped cards, line icons (never emoji), springy presses, blur behind open panels (API 31+).
+  Shared pieces live in `ui/Kit.kt` (icons, OSwitch, Sheet bottom sheets, `Kit.glyph` maps old emoji messages to icons).
+  The home screen stays **minimal**: big clock (3 styles, tap to switch) + date; anything else is an opt-in widget.
 - Done: tabs (restore on restart), address bar + suggestions, search engines, downloads (DownloadManager,
   blob:/data:), history/bookmarks (HTML import/export), incognito (WebView MULTI_PROFILE when available),
   site permissions, file upload, fullscreen video + PiP, long-press menu, find in page, desktop mode per
@@ -42,6 +45,10 @@ Views (no AppCompat/Compose) to keep the APK small (~2.7 MB arm64). minSdk 26, t
   - `ui/Island.kt` – the Ember Island (faces: IDLE, MINI, MEDIA, DOWNLOAD, FLASH, ASK, FIND, ADDRESS, SHIELD),
     gestures, ( ) brackets, loading border. All prompts/toasts go through `island.ask` / `island.flash`.
   - `ui/Wallet.kt` – Samsung-Wallet-style tab cards; `ui/Motion.kt` – `View.spring()` + `Haptics`
+  - `ui/Kit.kt` – shared UI kit; `ui/SettingsActivity.kt`, `ui/ListActivity.kt` – One UI style screens
+  - Quick actions = `Face.ACTIONS` grid (hold the pill), built from `BrowserActivity.actions()`.
+  - Icons: `res/drawable/ic_*.xml` from Lucide via `tools/lucide2vd.py` (add names to its ICONS map, rerun).
+  - Home clock fonts: `assets/fonts/` (Unbounded, Fredoka, Bricolage Grotesque — OFL, licences alongside).
   - `Downloads.kt`, `Suggestions.kt`, `Tab.kt` (Tab + UrlUtil), `data/Db.kt`, `data/Prefs.kt`, `ui/*`
 
 ## Build (on the phone, see ~/android-sdk/BUILD-NOTES.md)

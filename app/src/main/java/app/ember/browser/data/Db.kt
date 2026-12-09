@@ -5,7 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-data class Entry(val id: Long, val url: String, val title: String, val time: Long)
+data class Entry(val id: Long, val url: String, val title: String, val time: Long, val parent: String? = null)
 
 /** History and bookmarks in one small SQLite database. */
 object Db {
@@ -15,23 +15,28 @@ object Db {
         h = Helper(c)
     }
 
-    private class Helper(c: Context) : SQLiteOpenHelper(c, "ember.db", null, 1) {
+    private class Helper(c: Context) : SQLiteOpenHelper(c, "ember.db", null, 2) {
         override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT, visits INTEGER DEFAULT 1, last INTEGER)")
+            db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT, visits INTEGER DEFAULT 1, last INTEGER, parent TEXT)")
             db.execSQL("CREATE INDEX history_last ON history(last)")
             db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT, folder TEXT DEFAULT '', created INTEGER)")
         }
 
-        override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {}
+        override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
+            // v2: the page each visit was reached from (History's tree)
+            if (o < 2) db.execSQL("ALTER TABLE history ADD COLUMN parent TEXT")
+        }
     }
 
     // ---------- history ----------
-    fun addVisit(url: String, title: String?) {
+    /** [setParent] false = keep the page's place in the tree (back/forward); [parent] null = a new root. */
+    fun addVisit(url: String, title: String?, parent: String? = null, setParent: Boolean = false) {
         if (!url.startsWith("http")) return
         val now = System.currentTimeMillis()
         val db = h.writableDatabase
         val cv = ContentValues().apply {
             put("title", title ?: url); put("last", now)
+            if (setParent) { if (parent != null && parent != url) put("parent", parent) else putNull("parent") }
         }
         val n = db.update("history", cv, "url=?", arrayOf(url))
         if (n == 0) {
@@ -47,7 +52,7 @@ object Db {
     }
 
     fun history(filter: String = "", limit: Int = 500): List<Entry> = query(
-        "SELECT id,url,title,last FROM history WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY last DESC LIMIT $limit",
+        "SELECT id,url,title,last,parent FROM history WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY last DESC LIMIT $limit",
         "%$filter%",
     )
 
@@ -121,7 +126,8 @@ object Db {
     private fun query(sql: String, arg: String): List<Entry> =
         h.readableDatabase.rawQuery(sql, arrayOf(arg)).use { c ->
             val out = ArrayList<Entry>(c.count)
-            while (c.moveToNext()) out.add(Entry(c.getLong(0), c.getString(1), c.getString(2) ?: "", c.getLong(3)))
+            while (c.moveToNext()) out.add(Entry(c.getLong(0), c.getString(1), c.getString(2) ?: "", c.getLong(3),
+                if (c.columnCount > 4) c.getString(4) else null))
             out
         }
 }

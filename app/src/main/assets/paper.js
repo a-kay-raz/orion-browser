@@ -1,0 +1,28 @@
+// Paper theme for websites: every page printed on cream paper in black ink (like an e-reader's
+// paper mode). Pictures and videos keep their colours. Uses a constructed stylesheet, which a
+// site's Content-Security-Policy can't refuse.
+(function(){
+  if (location.protocol === 'file:') return;
+  var CSS = 'html{background:#F1E6CC!important}' +
+    '*,*::before,*::after{color:#111!important;background-color:#F1E6CC!important;text-shadow:none!important;box-shadow:none!important}' +
+    // icons drawn as a colour through a mask (Wikipedia, many design systems) stay as black ink
+    '[class*="icon" i]:empty,[class*="icon" i]:empty::before,[class*="icon" i]::before,i:empty,span:empty[style*="mask"]{background-color:#111!important}' +
+    // a book's typeface for reading text (icon fonts and code are left alone)
+    'body,p,li,dd,dt,td,th,blockquote,figcaption,article,section,main,h1,h2,h3,h4,h5,h6,label,input,textarea,' +
+    'a:not([class*="icon" i]),span:not([class*="icon" i]):not([class*="symbol" i]):not([class*="material" i]),div:not([class*="icon" i])' +
+    '{font-family:"Noto Serif",Georgia,"Droid Serif",serif!important}' +
+    'h1,h2,h3,h4{letter-spacing:-.01em!important}' +
+    'p,li,dd{line-height:1.6!important}' +
+    'code,pre,kbd,samp,tt,code *,pre *{font-family:ui-monospace,"Roboto Mono",monospace!important}' +
+    'p a,li a,td a,dd a{text-decoration:underline!important;text-decoration-color:rgba(0,0,0,.35)!important}' +
+    'img,video,canvas,picture,iframe,embed,object{background-color:transparent!important}' +
+    'svg,svg *{background-color:transparent!important}' +
+    'input,textarea,select,button{background-color:#E9DCC0!important}' +
+    '::selection{background:#D8C39A!important;color:#000!important}';
+  function add(){
+    try { var s = new CSSStyleSheet(); s.replaceSync(CSS);
+      document.adoptedStyleSheets = document.adoptedStyleSheets.concat([s]); }
+    catch(e){ var st = document.createElement('style'); st.textContent = CSS; (document.head || document.documentElement).appendChild(st); }
+  }
+  if (document.documentElement) add(); else document.addEventListener('readystatechange', add, {once: true});
+})();

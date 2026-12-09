@@ -30,7 +30,10 @@ import android.view.animation.LinearInterpolator
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.HorizontalScrollView
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
+import app.ember.browser.R
 import android.widget.ListView
 import android.widget.TextView
 import kotlin.math.abs
@@ -38,9 +41,12 @@ import kotlin.math.hypot
 import kotlin.math.min
 
 enum class Face {
-    IDLE, MINI, MEDIA, DOWNLOAD, FLASH, ASK, FIND, ADDRESS, SHIELD;
-    val big get() = this == ASK || this == FIND || this == ADDRESS || this == SHIELD
+    IDLE, MINI, MEDIA, DOWNLOAD, FLASH, ASK, FIND, ADDRESS, SHIELD, ACTIONS;
+    val big get() = this == ASK || this == FIND || this == ADDRESS || this == SHIELD || this == ACTIONS
 }
+
+/** One button in the quick-actions grid. [on] = the action is active (bookmarked, desktop site…). */
+data class Action(val id: String, val label: String, val icon: Int, val on: Boolean = false)
 
 interface IslandHost {
     fun islandAddressChanged(text: String)
@@ -58,6 +64,10 @@ interface IslandHost {
     fun islandShieldUpdate()
     fun islandFaceChanged(face: Face)
     fun islandEngineTap()
+    /** Hold on the pill: the host answers with [Island.openActions]. */
+    fun islandOpenActions()
+    /** The pill's back (-1) / forward (+1) arrows. */
+    fun islandNav(dir: Int)
 }
 
 /**
@@ -85,7 +95,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // ------------------------------------------------------------------ the capsule
     inner class Card(c: Context) : FrameLayout(c) {
         var curW = 0f; var curH = 0f
-        val bg = GradientDrawable().apply { setColor(Palette.SOLID); setStroke(c.dp(1f).toInt().coerceAtLeast(1), Palette.BORDER) }
+        val bg = Glass(c.dp(1f)).apply { setColor(Palette.SOLID) }
         var loading = false
             set(v) {
                 if (field == v) return
@@ -163,29 +173,71 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     // idle
     // One UI 9.5: a wide rounded tile that almost fills the pill's height
-    private val idleFav = FavView(ctx, 30f, 10f, 14f, widthDp = 54f)
-    private val idleText = label(15f, Palette.INK, true).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+    private val idleFav = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
+    // the Now Bar's title runs off the end and fades instead of "…"
+    // funky title: Unbounded (the clock's font), centred on the whole pill; the logo stays left
+    private val idleText = FunkyText(ctx).apply {
+        textSize = 13.5f; setTextColor(Palette.INK); setSingleLine(); includeFontPadding = false
+        fade(); gravity = Gravity.CENTER; typeface = Kit.FUNKY; letterSpacing = 0.02f
+    }
+    // The live slot on the right: usually a chunky back arrow; for a few seconds it morphs into
+    // whatever just happened (a download starting with its progress ring, then ✓), then back.
+    private val navBack = icon(R.drawable.ic_nav_chevron, 19f).apply { rotation = 180f; scaleType = ImageView.ScaleType.FIT_CENTER }
+    private val slotRing = RingView(ctx).apply { glyph = "" }
+    private val slotIcon = icon(R.drawable.ic_download, 13f)
+    private val slotExtra = FrameLayout(ctx).apply {
+        addView(slotRing, FrameLayout.LayoutParams(dpi(26f), dpi(26f), Gravity.CENTER))
+        addView(slotIcon, FrameLayout.LayoutParams(dpi(13f), dpi(13f), Gravity.CENTER))
+        visibility = INVISIBLE
+    }
+    private val navTile = FrameLayout(ctx).apply {
+        addView(navBack, FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
+        addView(slotExtra, FrameLayout.LayoutParams(-1, -1))
+    }
+    /** 0 = back arrow, 1 = downloading, 2 = download done. */
+    private var slot = 0
+    private val slotHome = Runnable { morphSlot(0) }
+    /** Download progress: the whole idle pill fills from the left. */
+    private val idleFill = FillView(ctx)
+    private val idleFillOut = Runnable {
+        idleFill.animate().alpha(0f).setDuration(500).withEndAction { idleFill.p = 0f; idleFill.alpha = 1f }.start()
+    }
+    private var canBack = false; private var canFwd = false
     // mini
     // mini (while reading): the same One UI pill, just smaller — small wide tile + bold label
-    private val miniFav = FavView(ctx, 22f, 7f, 10f, widthDp = 38f)
-    private val miniText = label(12.5f, Palette.INK, true).apply { gravity = Gravity.END or Gravity.CENTER_VERTICAL }
+    private val miniFav = FavView(ctx, 20f, 6f, 10f, widthDp = 40f)
+    private val miniText = label(11f, Palette.INK, true).apply { fade(); typeface = Kit.FUNKY }
     /** Reading progress: the mini pill fills with the site's colour from left to right. */
     private val miniFill = FillView(ctx)
+    /** Open tabs, in a little outlined square on the right of the mini pill (Chrome's tab button). */
+    private val miniTabs = TextView(ctx).apply {
+        textSize = 9.5f; setTextColor(Palette.INK); typeface = Kit.FUNKY; gravity = Gravity.CENTER; includeFontPadding = false
+        background = GradientDrawable().apply { cornerRadius = dp(6f); setStroke(dpi(1.6f), Palette.INK) }
+        layoutParams = LayoutParams(dpi(20f), dpi(20f))
+    }
     // media
-    private val mediaThumb = FavView(ctx, 32f, 10f, 15f, widthDp = 60f)
-    private val mediaTitle = label(13.5f, Palette.INK, true)
+    private val mediaThumb = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
+    private val mediaTitle = label(14f, Palette.INK, true)
     private val mediaSub = label(11f, Palette.SOFT, true)
-    private val playBtn = roundButton("❚❚", 32f)
+    private val playIcon = icon(R.drawable.ic_pause, 18f)
+    private val playBtn = FrameLayout(ctx).apply {
+        background = rounded(Palette.RAISED, dp(15f))
+        addView(playIcon, FrameLayout.LayoutParams(dpi(15f), dpi(15f), Gravity.CENTER))
+        layoutParams = LayoutParams(dpi(30f), dpi(30f))
+    }
     // download
     // download: same filling pill as reading — tile, file name, percentage
     private val dlFill = FillView(ctx)
-    private val dlTile = FavView(ctx, 30f, 10f, 15f, widthDp = 54f)
+    private val dlTile = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
     private val dlTitle = label(13.5f, Palette.SOFT, true)
     private val dlPct = label(15f, Palette.INK, true)
     // flash
     private val flashText = label(13.5f, Palette.INK, true).apply { gravity = Gravity.CENTER }
+    private val flashIcon = icon(R.drawable.ic_check, 17f)
     // ask
-    private val askIcon = roundButton("", 38f)
+    private val askIcon = FrameLayout(ctx)
+    private val askGlyph = icon(R.drawable.ic_bell, 20f)
+    private val askText = label(16f, Color.WHITE, true).apply { gravity = Gravity.CENTER }
     private val askTitle = label(15f, Palette.INK, true)
     private val askSub = label(12.5f, Palette.SOFT, true)
     private val askNo = pillButton("Block", false)
@@ -203,6 +255,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val chips = LinearLayout(ctx)
     // shield
     private val shTitle = label(12f, Palette.SOFT, true)
+    private val shIcon = icon(R.drawable.ic_shield, 15f)
+    // quick actions
+    private val actionGrid = LinearLayout(ctx).apply { orientation = VERTICAL }
+    private val actionHead = label(12f, Palette.SOFT, true)
+    private var actionRows = 0
+    private var chipScroll: HorizontalScrollView? = null
     private val shStats = Array(3) { label(20f, Palette.ACCENT, true).apply { gravity = Gravity.CENTER } }
     private val shLabels = Array(3) { label(11f, Palette.SOFT, true).apply { gravity = Gravity.CENTER } }
     private val shToggle = pillButton("Turn off here", false)
@@ -213,14 +271,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         gravity = Gravity.CENTER
         clipChildren = false; clipToPadding = false
 
-        addView(brL, LayoutParams(dpi(7f), dpi(26f)).apply { marginEnd = dpi(4f) })
-        addView(card, LayoutParams(dpi(280f), dpi(38f)))
-        bubble.background = rounded(Palette.SOLID, dp(19f)).apply { setStroke(1, Palette.BORDER) }; bubble.elevation = dp(8f)
-        bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(28f), dpi(28f), Gravity.CENTER))
+        addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
+        addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
+        bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f)
+        bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
         bubble.visibility = GONE
         bubble.setOnClickListener { Haptics.tap(it); host.islandDownloadTap() }
-        addView(bubble, LayoutParams(dpi(38f), dpi(38f)).apply { marginStart = dpi(8f) })
-        addView(brR, LayoutParams(dpi(7f), dpi(26f)).apply { marginStart = dpi(4f) })
+        addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
+        addView(brR, LayoutParams(dpi(7f), dpi(24f)).apply { marginStart = dpi(5f) })
 
         buildFaces()
         faces.values.forEach { it.visibility = INVISIBLE; it.alpha = 0f }
@@ -232,10 +290,26 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     // ------------------------------------------------------------------ building
 
+    private fun TextView.fade() {
+        ellipsize = null; isHorizontalFadingEdgeEnabled = true; setFadingEdgeLength(dpi(18f))
+    }
+
     private fun label(sp: Float, color: Int, bold: Boolean = false) = TextView(context).apply {
         textSize = sp; setTextColor(color); setSingleLine(); ellipsize = TextUtils.TruncateAt.END
-        if (bold) typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = if (bold) Kit.BOLD else Kit.REGULAR
         includeFontPadding = false
+    }
+
+    private fun icon(res: Int, sizeDp: Float, color: Int = Palette.INK) = ImageView(context).apply {
+        setImageResource(res); imageTintList = android.content.res.ColorStateList.valueOf(color)
+        layoutParams = LayoutParams(dpi(sizeDp), dpi(sizeDp))
+    }
+
+    private fun iconButton(res: Int, sizeDp: Float, filled: Boolean = true) = FrameLayout(context).apply {
+        if (filled) background = rounded(Palette.RAISED, dp(sizeDp / 2))
+        addView(icon(res, sizeDp * 0.52f), FrameLayout.LayoutParams(dpi(sizeDp * 0.52f), dpi(sizeDp * 0.52f), Gravity.CENTER))
+        layoutParams = LayoutParams(dpi(sizeDp), dpi(sizeDp))
+        setOnTouchListener(pressSpring)
     }
 
     private fun roundButton(text: String, sizeDp: Float) = TextView(context).apply {
@@ -254,7 +328,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun field(hint: String) = EditText(context).apply {
         this.hint = hint; setHintTextColor(Palette.SOFT); setTextColor(Palette.INK); textSize = 15f
         background = null; setSingleLine(); setPadding(0, 0, 0, 0)
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = Kit.BOLD
         imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
     }
 
@@ -288,16 +362,22 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun buildFaces() {
         // idle: [fav] host · title
-        addFace(Face.IDLE, row(4f, 16f, idleFav, gap(14f), grow(idleText)))
+        addFace(Face.IDLE, FrameLayout(context).apply {
+            addView(idleFill, FrameLayout.LayoutParams(-1, -1))
+            addView(idleText, FrameLayout.LayoutParams(-1, -1).apply { leftMargin = dpi(TEXT_L); rightMargin = dpi(textR()) })
+            addView(idleFav, FrameLayout.LayoutParams(dpi(TILE_W), dpi(TILE_H), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = dpi(5f) })
+            addView(navTile, FrameLayout.LayoutParams(dpi(TILE_W), dpi(TILE_H), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dpi(5f) })
+        })
 
         // mini: tiny capsule with reading progress
         addFace(Face.MINI, FrameLayout(context).apply {
             addView(miniFill, FrameLayout.LayoutParams(-1, -1))
-            addView(row(4f, 4f, miniFav), FrameLayout.LayoutParams(-1, -1))
+            // a smaller Now Bar: tile + title; reading progress is a soft light filling it from the left
+            addView(row(4f, 5f, miniFav, gap(8f), grow(miniText), gap(6f), miniTabs), FrameLayout.LayoutParams(-1, -1))
         })
 
         // media
-        addFace(Face.MEDIA, row(3f, 4f, mediaThumb, gap(12f), grow(twoLine(mediaTitle, mediaSub)), gap(8f), playBtn))
+        addFace(Face.MEDIA, row(4f, 3f, mediaThumb, gap(10f), grow(mediaTitle.apply { fade() }), gap(8f), playBtn))
 
         // download
         addFace(Face.DOWNLOAD, FrameLayout(context).apply {
@@ -306,14 +386,18 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         })
 
         // flash
-        addFace(Face.FLASH, FrameLayout(context).apply {
-            addView(flashText, FrameLayout.LayoutParams(-1, -1).apply { setMargins(dpi(14f), 0, dpi(14f), 0) })
+        addFace(Face.FLASH, LinearLayout(context).apply {
+            gravity = Gravity.CENTER; setPadding(dpi(14f), 0, dpi(16f), 0)
+            addView(flashIcon); addView(gap(8f))
+            addView(flashText, LayoutParams(-2, -2))
         })
 
         // ask (permissions, open-in-app, downloads)
         addFace(Face.ASK, LinearLayout(context).apply {
             orientation = VERTICAL; setPadding(dpi(14f), dpi(14f), dpi(14f), dpi(14f))
-            askIcon.textSize = 16f
+            askIcon.addView(askGlyph, FrameLayout.LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
+            askIcon.addView(askText, FrameLayout.LayoutParams(-1, -1))
+            askIcon.layoutParams = LayoutParams(dpi(44f), dpi(36f))
             addView(row(2f, 2f, askIcon, gap(12f), grow(twoLine(askTitle, askSub))))
             addView(View(context), LayoutParams(1, 0, 1f))
             addView(LinearLayout(context).apply {
@@ -326,9 +410,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         // find
         val findField = row(16f, 12f, grow(findInput), findCount).apply { background = rounded(Palette.RAISED, dp(19f)) }
-        val prev = roundButton("‹", 34f).apply { background = null; textSize = 20f }
-        val next = roundButton("›", 34f).apply { background = null; textSize = 20f }
-        val close = roundButton("✕", 34f).apply { background = null }
+        val prev = iconButton(R.drawable.ic_chevron_down, 38f, filled = false).apply { rotation = 180f }
+        val next = iconButton(R.drawable.ic_chevron_down, 38f, filled = false)
+        val close = iconButton(R.drawable.ic_close, 38f, filled = false)
         addFace(Face.FIND, LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(dpi(4f), dpi(4f), dpi(4f), dpi(4f))
             addView(findField, LayoutParams(0, -1, 1f)); addView(prev); addView(next); addView(close)
@@ -351,7 +435,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addressInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         addressInput.imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         addressInput.setSelectAllOnFocus(true)
-        val addrClose = roundButton("✕", 34f)
+        val addrClose = iconButton(R.drawable.ic_close, 34f)
         engineBtn.setOnTouchListener(pressSpring)
         engineBtn.setOnClickListener { Haptics.tap(it); host.islandEngineTap() }
         val addrField = row(7f, 5f, engineBtn, gap(10f), grow(addressInput), addrClose).apply { background = rounded(Palette.RAISED, dp(22f)) }
@@ -359,12 +443,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             orientation = VERTICAL; setPadding(dpi(10f), dpi(12f), dpi(10f), dpi(10f))
             addView(suggestList, LayoutParams(-1, 0, 1f))
             addView(chipScroll, LayoutParams(-1, -2).apply { setMargins(0, dpi(6f), 0, dpi(10f)) })
+            this@Island.chipScroll = chipScroll
             addView(addrField, LayoutParams(-1, dpi(44f)))
         })
         addressInput.addTextChangedListener(watcher { if (face == Face.ADDRESS) host.islandAddressChanged(it) })
         addressInput.setOnEditorActionListener { _, id, ev ->
             if (id == EditorInfo.IME_ACTION_GO || ev?.keyCode == KeyEvent.KEYCODE_ENTER) {
-                host.islandAddressSubmit(addressInput.text.toString()); true
+                val t = addressInput.text.toString()
+                // unchanged short form of the current page ("theverge.com/…") = the full URL
+                host.islandAddressSubmit(if (shownAddress.isNotEmpty() && t == shownAddress) currentUrl else t); true
             } else false
         }
         addrClose.setOnClickListener { rest() }
@@ -373,7 +460,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addFace(Face.SHIELD, LinearLayout(context).apply {
             orientation = VERTICAL; setPadding(dpi(14f), dpi(14f), dpi(14f), dpi(14f))
             shTitle.isAllCaps = true; shTitle.letterSpacing = 0.08f
-            addView(shTitle, LayoutParams(-1, -2).apply { setMargins(dpi(4f), 0, 0, dpi(10f)) })
+            addView(row(4f, 0f, shIcon, gap(7f), grow(shTitle)), LayoutParams(-1, -2).apply { bottomMargin = dpi(10f) })
             addView(LinearLayout(context).apply {
                 for (i in 0..2) {
                     val box = LinearLayout(context).apply {
@@ -389,6 +476,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 addView(shToggle, LayoutParams(0, dpi(42f), 1f)); addView(gap(8f)); addView(shUpdate, LayoutParams(0, dpi(42f), 1f))
             })
         })
+        // quick actions: One UI quick-panel style grid of round buttons
+        actionHead.isAllCaps = true; actionHead.letterSpacing = 0.08f
+        addFace(Face.ACTIONS, LinearLayout(context).apply {
+            orientation = VERTICAL; setPadding(dpi(12f), dpi(14f), dpi(12f), dpi(8f))
+            addView(actionHead, LayoutParams(-1, -2).apply { setMargins(dpi(8f), 0, dpi(8f), dpi(8f)) })
+            addView(ScrollView(context).apply {
+                isVerticalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER
+                addView(actionGrid)
+            }, LayoutParams(-1, 0, 1f))
+        })
+
         shLabels[0].text = "blocked here"; shLabels[1].text = "blocked in total"; shLabels[2].text = "filter lists"
         shToggle.setOnClickListener { Haptics.confirm(it); host.islandShieldToggleSite(); rest() }
         shUpdate.setOnClickListener { Haptics.confirm(it); host.islandShieldUpdate(); rest() }
@@ -404,19 +502,24 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun target(f: Face): Pair<Float, Float> {
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        val small = min(sw - dp(80f), dp(280f))
+        val small = min(sw - dp(70f), dp(300f))
         val big = min(sw - dp(24f), dp(440f))
         return when (f) {
-            Face.IDLE -> idleWidth(small) to dp(38f)
-            Face.MINI -> dp(124f) to dp(30f)
-            Face.MEDIA -> (if (downloadOn) small - dp(48f) else small) to dp(38f)
-            Face.DOWNLOAD -> small to dp(38f)
-            Face.FLASH -> flashWidth to dp(40f)
+            Face.IDLE -> idleWidth(small) to dp(PILL_H)
+            Face.MINI -> dp(170f) to dp(28f)
+            Face.MEDIA -> (if (downloadOn) small - dp(PILL_H + 8f) else small) to dp(PILL_H)
+            Face.DOWNLOAD -> small to dp(PILL_H)
+            Face.FLASH -> flashWidth to dp(PILL_H)
             Face.ASK -> big to dp(122f)
             Face.FIND -> big to dp(46f)
             Face.ADDRESS -> {
                 val max = (if (available > 0) min(dp(380f), available * 0.82f) else dp(340f)).coerceAtLeast(dp(120f))
-                big to min(max, dp(116f) + suggestCount * dp(52f))
+                val chipsH = if (chipScroll?.visibility == VISIBLE) dp(48f) else 0f
+                big to min(max, dp(70f) + chipsH + suggestCount * dp(56f))
+            }
+            Face.ACTIONS -> {
+                val max = (if (available > 0) available * 0.9f else dp(520f)).coerceAtLeast(dp(200f))
+                big to min(max, dp(48f) + actionRows * dp(88f))
             }
             Face.SHIELD -> big to dp(200f)
         }
@@ -425,7 +528,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** One UI pill: only as wide as tile + text. */
     private fun idleWidth(max: Float): Float {
         val text = idleText.paint.measureText(idleText.text?.toString() ?: "")
-        return (dp(4f + 54f + 14f + 18f) + text).coerceIn(dp(160f), max)
+        return (dp(TEXT_L + textR()) + text + dp(4f)).coerceIn(min(dp(220f), max), max)
     }
 
     private fun setFace(f: Face) {
@@ -503,7 +606,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun restingFace() = when {
         readingMini -> Face.MINI
         mediaOn -> Face.MEDIA
-        downloadOn -> Face.DOWNLOAD
         else -> Face.IDLE
     }
 
@@ -513,7 +615,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var vt: VelocityTracker? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private val longPress = Runnable {
-        if (!moved) { Haptics.long(card); openAddress("", commands = true) }
+        if (!moved) { Haptics.long(card); host.islandOpenActions() }
     }
 
     private fun gesture(e: MotionEvent) {
@@ -572,11 +674,21 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         Haptics.tap(card)
         when (face) {
             Face.IDLE -> {
+                if (navTile.visibility == VISIBLE) {
+                    val nl = IntArray(2); navTile.getLocationOnScreen(nl)
+                    if (e.rawX >= nl[0] - dp(6f)) {
+                        when { slot != 0 -> { slotBounce(); host.islandDownloadTap() }; canBack -> navTap(-1) }
+                        return
+                    }
+                }
                 val loc = IntArray(2); idleFav.getLocationOnScreen(loc)
                 val onLogo = e.rawX <= loc[0] + idleFav.width + dp(10f)
                 if (engineOnIdle && onLogo) { openAddress(""); host.islandEngineTap() } else openAddress(null)
             }
-            Face.MINI -> setReading(false)
+            Face.MINI -> {
+                val l = IntArray(2); miniTabs.getLocationOnScreen(l)
+                if (e.rawX >= l[0] - dp(10f)) host.islandOpenTabs() else setReading(false)
+            }
             Face.MEDIA -> {
                 val loc = IntArray(2); playBtn.getLocationOnScreen(loc)
                 val hit = e.rawX >= loc[0] - dp(8f) && e.rawX <= loc[0] + playBtn.width + dp(8f)
@@ -607,6 +719,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (i == 0 || i == 1) v.setTextColor(to[i])
             if (v is EditText) v.setHintTextColor(to[1])
         }
+        if (v is ImageView && v.imageTintList?.defaultColor == from[0]) v.imageTintList = android.content.res.ColorStateList.valueOf(to[0])
         (v.background as? GradientDrawable)?.let { g -> if (g.color?.defaultColor == from[2]) g.setColor(to[2]) }
         if (v is android.view.ViewGroup) for (i in 0 until v.childCount) recolor(v.getChildAt(i), from, to)
     }
@@ -621,13 +734,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         incognito = incog
         idleFav.set(color, letter, icon); idleFav.setArt(art)
         miniFav.set(color, letter, icon); miniFav.setArt(art)
-        idleText.text = line
+        idleText.show(line); miniText.text = line
         if (face == Face.IDLE) resize()
         brL.hotColor = loaderColor(); brR.hotColor = loaderColor()
         tintCard()
         val next = colorsFor(incog)
         if (!next.contentEquals(cols)) {
             recolor(card, cols, next); cols = next
+            (miniTabs.background as GradientDrawable).setStroke(dpi(1.6f), ink)
             suggestList.selector = rounded(raised, dp(14f))
             shStats.forEach { it.setTextColor(if (incog && Palette.light) ink else Palette.ACCENT) }
         }
@@ -636,13 +750,77 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val glow = loaderColor().let { c ->
             Color.argb(0xB3, Color.red(c) + (255 - Color.red(c)) / 5, Color.green(c) + (255 - Color.green(c)) / 5, Color.blue(c) + (255 - Color.blue(c)) / 5)
         }
-        miniFill.color = glow; dlFill.color = glow
-        dlTile.set(loaderColor(), if (dlDone) "✓" else "⬇", null)
-        bubbleRing.color = loaderColor()
+        miniFill.color = if (Palette.light && !incog) 0x14000000 else 0x29FFFFFF; dlFill.color = glow
+        idleFill.color = loaderColor().let { c -> Color.argb(0x8C, Color.red(c), Color.green(c), Color.blue(c)) }
+        dlTile.setIcon(loaderColor(), if (dlDone) R.drawable.ic_check else R.drawable.ic_download)
+        bubbleRing.color = loaderColor(); slotRing.color = loaderColor()
         card.invalidate()
     }
 
     fun setLoading(on: Boolean) { card.loading = on }
+
+    fun setTabCount(n: Int) {
+        val t = if (n > 99) ":D" else n.toString()
+        if (miniTabs.text.toString() == t) return
+        miniTabs.text = t
+        miniTabs.spring(Spring.SCALE_X, 1f, from = 0.6f, damping = 0.4f); miniTabs.spring(Spring.SCALE_Y, 1f, from = 0.6f, damping = 0.4f)
+    }
+
+    /** The back arrow shows whenever there is somewhere to go back to (forward lives in quick actions). */
+    fun setNav(back: Boolean, fwd: Boolean) {
+        val wasB = canBack
+        canBack = back; canFwd = fwd
+        navTile.visibility = if (back || slot != 0) VISIBLE else GONE
+        fitTitle()
+        // an arrow that just became usable pops in
+        if (back && !wasB) navBack.spring(Spring.SCALE_X, 1f, from = 0.4f, damping = 0.45f).also { navBack.spring(Spring.SCALE_Y, 1f, from = 0.4f, damping = 0.45f) }
+    }
+
+    /**
+     * The title sits in the middle of what you see: between the logo tile and the back arrow's
+     * glyph (not the arrow's whole slot), else between the tile and the pill's end.
+     */
+    private fun textR() = if (navTile.visibility == VISIBLE) 5f + TILE_W / 2 + 16f else 18f  // the chevron glyph is ~5dp wide
+
+    private fun fitTitle() {
+        val lp = idleText.layoutParams as? FrameLayout.LayoutParams ?: return
+        val r = dpi(textR())
+        if (lp.rightMargin != r) { lp.rightMargin = r; idleText.layoutParams = lp; if (face == Face.IDLE) resize() }
+    }
+
+    /** Morph the slot: the old icon shrinks and spins away, the new one pops in with an overshoot. */
+    private fun morphSlot(to: Int) {
+        if (to == slot) return
+        val from = slot
+        slot = to
+        if (to == 0 && !canBack) { navTile.visibility = GONE; slotExtra.visibility = INVISIBLE; fitTitle(); return }
+        navTile.visibility = VISIBLE; fitTitle()
+        if (to != 0) slotIcon.setImageResource(if (to == 2) R.drawable.ic_check else R.drawable.ic_download)
+        val outV = if (to == 0) slotExtra else if (from == 0) navBack else null
+        val inV = if (to == 0) navBack else slotExtra
+        outV?.animate()?.cancel()
+        outV?.animate()?.scaleX(0.2f)?.scaleY(0.2f)?.alpha(0f)?.setDuration(150)
+            ?.withEndAction { outV.visibility = INVISIBLE; outV.scaleX = 1f; outV.scaleY = 1f }?.start()
+        inV.animate().cancel()
+        inV.visibility = VISIBLE; inV.alpha = 0f; inV.scaleX = 0.2f; inV.scaleY = 0.2f
+        inV.animate().scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(if (outV != null) 90 else 0).setDuration(380)
+            .setInterpolator(android.view.animation.OvershootInterpolator(2.6f)).start()
+        if (to != 0 && from == 0) Haptics.tick(card)
+    }
+
+    private fun slotBounce() {
+        navTile.spring(Spring.SCALE_X, 1f, from = 0.8f, damping = 0.35f)
+        navTile.spring(Spring.SCALE_Y, 1f, from = 0.8f, damping = 0.35f)
+    }
+
+    /** Funky tap: the arrow darts the way it points and springs back, the tile squishes. */
+    private fun navTap(dir: Int) {
+        val a = navBack
+        a.spring(Spring.TX, 0f, from = dp(7f) * dir, damping = 0.35f)
+        navTile.spring(Spring.SCALE_X, 1f, from = 0.88f, damping = 0.4f)
+        navTile.spring(Spring.SCALE_Y, 1f, from = 0.88f, damping = 0.4f)
+        host.islandNav(dir)
+    }
 
     fun setEngine(color: Int, letter: String, icon: Bitmap?) = engineBtn.set(color, letter, icon)
 
@@ -670,7 +848,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         mediaOn = title != null
         if (title != null) {
             mediaTitle.text = title; mediaSub.text = sub
-            playBtn.text = if (playing) "❚❚" else "▶"
+            playIcon.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
             mediaThumb.set(color, letter, icon); mediaThumb.setArt(art)
         }
         if (was != mediaOn && !face.big && face != Face.FLASH) setFace(restingFace())
@@ -681,14 +859,24 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     fun setDownload(name: String?, progress: Float, sub: String, done: Boolean) {
         val was = downloadOn
         downloadOn = name != null
+        // the pill itself fills up with the site's colour as the file comes in, then fades away
+        if (name != null) {
+            main.removeCallbacks(idleFillOut)
+            if (!was) {
+                if (readingMini) { readingMini = false; if (!face.big && face != Face.FLASH) setFace(Face.IDLE) }
+                idleFill.animate().cancel(); idleFill.alpha = 1f; idleFill.p = 0f
+            }
+            idleFill.animateTo(if (done) 1f else progress.coerceIn(0.02f, 1f))
+            if (done) main.postDelayed(idleFillOut, 1400)
+        } else if (was && idleFill.p > 0f) main.post(idleFillOut)
         if (name != null) {
             dlTitle.text = name
             dlPct.text = if (done) "Done" else "${(progress * 100).toInt().coerceIn(0, 100)}%"
             if (!was) dlFill.p = 0f
             dlFill.animateTo(if (done) 1f else progress.coerceIn(0f, 1f))
             dlDone = done
-            dlTile.set(loaderColor(), if (done) "✓" else "⬇", null)
-            bubbleRing.progress = progress; bubbleRing.glyph = if (done) "✓" else "⬇"
+            dlTile.setIcon(loaderColor(), if (done) R.drawable.ic_check else R.drawable.ic_download)
+            bubbleRing.progress = progress; bubbleRing.glyph = if (done) "✓" else "↓"
         }
         if (was != downloadOn && !face.big && face != Face.FLASH) setFace(restingFace())
         else if (face == Face.MEDIA) { resize(); updateBubble() }
@@ -698,10 +886,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /** Short confirmation ("✓ Copied"). Replaces toasts. */
     fun flash(text: String) {
-        if (face == Face.ASK || face == Face.ADDRESS) return
-        flashText.text = text
+        if (face == Face.ASK || face == Face.ADDRESS || face == Face.ACTIONS) return
+        val (res, msg) = Kit.glyph(text)
+        flashText.text = msg
+        flashIcon.visibility = if (res != null) VISIBLE else GONE
+        res?.let { flashIcon.setImageResource(it) }
+        flashIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        flashWidth = (flashText.paint.measureText(text) + dp(40f)).coerceIn(dp(140f), sw - dp(80f))
+        val iconW = if (res != null) dp(25f) else 0f
+        flashWidth = (flashText.paint.measureText(msg) + iconW + dp(44f)).coerceIn(dp(120f), sw - dp(80f))
         main.removeCallbacks(unflash)
         setFace(Face.FLASH)
         main.postDelayed(unflash, 1600)
@@ -713,8 +906,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         pendingAsk = cb
         val bg = loaderColor()
         val light = (0.2126 * Color.red(bg) + 0.7152 * Color.green(bg) + 0.0722 * Color.blue(bg)) / 255 > 0.6
-        askIcon.text = icon; askIcon.background = rounded(bg, dp(19f))
-        askIcon.setTextColor(if (light) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt())
+        val fg = if (light) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()
+        askIcon.background = rounded(bg, dp(11f))
+        val res = Kit.glyph(icon).first
+        askGlyph.visibility = if (res != null) VISIBLE else GONE
+        askText.visibility = if (res != null) GONE else VISIBLE
+        res?.let { askGlyph.setImageResource(it) }
+        askGlyph.imageTintList = android.content.res.ColorStateList.valueOf(fg)
+        askText.text = icon; askText.setTextColor(fg)
         askTitle.text = title; askSub.text = sub
         askNo.text = no; askYes.text = yes
         Haptics.tick(card)
@@ -731,18 +930,130 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /** prefill: null = current URL (selected), "" = empty. commands = show the command list. */
     fun openAddress(prefill: String?, commands: Boolean = false) {
+        chipScroll?.visibility = GONE
         setFace(Face.ADDRESS)
-        val text = if (commands) ">" else prefill ?: currentUrl
+        // the current page reads site-first ("theverge.com/tech/…"), like One UI's internet bar
+        shownAddress = if (!commands && prefill == null) shortUrl(currentUrl) else ""
+        val text = if (commands) ">" else prefill ?: shownAddress
         addressInput.setText(text)
-        host.islandAddressChanged(text)
+        host.islandAddressChanged(if (text == shownAddress && text.isNotEmpty()) currentUrl else text)
         main.postDelayed({
             addressInput.requestFocus()
-            if (prefill == null && text.isNotEmpty()) addressInput.selectAll() else addressInput.setSelection(addressInput.length())
+            // select it all with the cursor at the start, so the site name stays in view
+            if (prefill == null && text.isNotEmpty()) addressInput.setSelection(addressInput.length(), 0)
+            else addressInput.setSelection(addressInput.length())
             imm.showSoftInput(addressInput, 0)
         }, 60)
     }
 
+    /** What the address field shows for the current page, and what Enter maps back to [currentUrl]. */
+    private var shownAddress = ""
+
+    private fun shortUrl(u: String) = u.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")
+
+    /** Quick actions: a grid that grows out of the pill. */
+    fun openActions(title: String, list: List<Action>) {
+        actionHead.text = title
+        actionGrid.removeAllViews()
+        val perRow = 4
+        actionRows = (list.size + perRow - 1) / perRow
+        list.chunked(perRow).forEach { chunk ->
+            val r = LinearLayout(context).apply { orientation = HORIZONTAL }
+            chunk.forEach { a -> r.addView(actionCell(a), LayoutParams(0, dpi(88f), 1f)) }
+            repeat(perRow - chunk.size) { r.addView(View(context), LayoutParams(0, 1, 1f)) }
+            actionGrid.addView(r)
+        }
+        setFace(Face.ACTIONS)
+        // cells pop in one after another with a little spin, then each icon does its own move
+        var i = 0
+        for (rr in 0 until actionGrid.childCount) {
+            val row = actionGrid.getChildAt(rr) as LinearLayout
+            for (c in 0 until row.childCount) {
+                val v = row.getChildAt(c)
+                val glyph = v.tag as? ImageView
+                val delay = 40L + i * 28L
+                v.alpha = 0f; v.translationY = dp(16f); v.scaleX = 0.6f; v.scaleY = 0.6f; v.rotation = -8f
+                v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).rotation(0f).setStartDelay(delay).setDuration(420)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
+                val res = list.getOrNull(i)?.icon
+                if (glyph != null && res != null) main.postDelayed({ if (face == Face.ACTIONS) alive(glyph, res) }, delay + 260)
+                i++
+            }
+        }
+    }
+
+    private fun actionCell(a: Action) = LinearLayout(context).apply {
+        orientation = VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+        // Now Bar tile: wide and soft; an action that is on glows in the clock's sky colours
+        val sky = Kit.sky()
+        val fg = if (a.on) Color.WHITE else ink
+        val glyph = icon(a.icon, 24f, fg)
+        val tile = FrameLayout(context).apply {
+            background = if (a.on) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(sky[0], sky[1])).apply { cornerRadius = dp(17f) }
+                else rounded(raised, dp(17f))
+            addView(glyph, FrameLayout.LayoutParams(dpi(25f), dpi(25f), Gravity.CENTER))
+        }
+        addView(tile, LayoutParams(dpi(64f), dpi(48f)).apply { topMargin = dpi(6f) })
+        addView(label(11.5f, soft, false).apply {
+            text = a.label; gravity = Gravity.CENTER; setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+            setPadding(dpi(2f), 0, dpi(2f), 0)
+        }, LayoutParams(-1, -2).apply { topMargin = dpi(7f) })
+        tag = glyph
+        setOnTouchListener(pressSpring)
+        setOnClickListener {
+            Haptics.tap(it); alive(glyph, a.icon)
+            // let the icon do its thing for a beat before the action happens
+            main.postDelayed({ host.islandCommand(a.id) }, 170)
+        }
+    }
+
+    /**
+     * Every icon has its own little move: reload spins, the star twinkles, share flies off,
+     * download drops, the moon rocks, translate flips… Played as the grid opens and on tap.
+     */
+    private fun alive(v: View, res: Int) {
+        v.animate().cancel()
+        v.rotation = 0f; v.rotationY = 0f; v.translationX = 0f; v.translationY = 0f; v.scaleX = 1f; v.scaleY = 1f
+        val d = dp(6f)
+        val bounce = android.view.animation.OvershootInterpolator(3f)
+        fun nudge(x: Float, y: Float) = v.animate().translationX(x).translationY(y).setDuration(130).setInterpolator(Kit.EASE)
+            .withEndAction { v.animate().translationX(0f).translationY(0f).setDuration(420).setInterpolator(bounce).start() }.start()
+        fun wobble(deg: Float, times: Int = 3) {
+            var k = 0
+            fun step() {
+                if (k >= times * 2) { v.animate().rotation(0f).setDuration(120).start(); return }
+                val to = if (k % 2 == 0) deg else -deg; k++
+                v.animate().rotation(to * (1f - k / (times * 2f + 1))).setDuration(85).withEndAction { step() }.start()
+            }
+            step()
+        }
+        fun pulse(to: Float) = v.animate().scaleX(to).scaleY(to).setDuration(140).setInterpolator(Kit.EASE)
+            .withEndAction { v.animate().scaleX(1f).scaleY(1f).setDuration(460).setInterpolator(bounce).start() }.start()
+        when (res) {
+            R.drawable.ic_reload, R.drawable.ic_refresh -> v.animate().rotation(360f).setDuration(620).setInterpolator(Kit.EASE).withEndAction { v.rotation = 0f }.start()
+            R.drawable.ic_star, R.drawable.ic_sparkles -> { pulse(1.35f); v.animate().rotation(72f).setDuration(600).setInterpolator(bounce).withEndAction { v.rotation = 0f }.start() }
+            R.drawable.ic_share, R.drawable.ic_external, R.drawable.ic_link -> nudge(d, -d)
+            R.drawable.ic_download, R.drawable.ic_lift_down -> nudge(0f, d)
+            R.drawable.ic_lift_up -> nudge(0f, -d)
+            R.drawable.ic_back -> nudge(-d, 0f)
+            R.drawable.ic_forward -> nudge(d, 0f)
+            R.drawable.ic_moon -> wobble(18f)
+            R.drawable.ic_sun -> v.animate().rotation(90f).setDuration(600).setInterpolator(bounce).withEndAction { v.rotation = 0f }.start()
+            R.drawable.ic_translate, R.drawable.ic_desktop, R.drawable.ic_phone ->
+                v.animate().rotationY(360f).setDuration(650).setInterpolator(Kit.EASE).withEndAction { v.rotationY = 0f }.start()
+            R.drawable.ic_bookmark -> { v.translationY = -d * 1.6f; v.animate().translationY(0f).setDuration(520).setInterpolator(android.view.animation.BounceInterpolator()).start() }
+            R.drawable.ic_trash, R.drawable.ic_close, R.drawable.ic_shield_off -> wobble(14f, 2)
+            R.drawable.ic_find, R.drawable.ic_search, R.drawable.ic_zoom -> { nudge(d * 0.6f, -d * 0.4f); pulse(1.2f) }
+            R.drawable.ic_text_size, R.drawable.ic_reader, R.drawable.ic_shield -> pulse(1.3f)
+            R.drawable.ic_incognito, R.drawable.ic_eye_off -> v.animate().scaleY(0.15f).setDuration(110).withEndAction { v.animate().scaleY(1f).setDuration(380).setInterpolator(bounce).start() }.start()
+            R.drawable.ic_plus, R.drawable.ic_settings -> v.animate().rotation(180f).setDuration(560).setInterpolator(bounce).withEndAction { v.rotation = 0f }.start()
+            else -> pulse(1.25f)
+        }
+    }
+
     fun setCommands(list: List<Pair<String, String>>) {
+        chipScroll?.visibility = if (list.isEmpty()) GONE else VISIBLE
+        if (face == Face.ADDRESS) resize()
         chips.removeAllViews()
         list.forEachIndexed { i, (id, text) ->
             val chip = TextView(context).apply {
@@ -765,7 +1076,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     fun setFindCount(text: String) { findCount.text = text }
 
     fun openShield(hostName: String, blocked: String, total: String, lists: String, toggleLabel: String?) {
-        shTitle.text = "🛡  Shield · $hostName"
+        shTitle.text = "Shield · $hostName"
         shStats[0].text = blocked; shStats[1].text = total; shStats[2].text = lists
         shToggle.visibility = if (toggleLabel == null) GONE else VISIBLE
         shToggle.text = toggleLabel ?: ""
@@ -793,5 +1104,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     fun refreshSize() = resize()
+
+    companion object {
+        /** Width of the pill's tile (One UI 9.5: a rounded square, a little wider than tall). */
+        /** One UI 9.5 Now Bar proportions: a slim pill, a wide short tile inset 4dp. */
+        const val PILL_H = 38f
+        const val TILE_H = 28f
+        const val TILE_W = 60f
+        /** Title's left edge: past the logo tile plus a breath. */
+        const val TEXT_L = 5f + TILE_W + 10f
+    }
 
 }
