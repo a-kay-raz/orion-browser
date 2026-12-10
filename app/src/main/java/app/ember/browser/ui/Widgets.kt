@@ -166,12 +166,17 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     /** The icon's background colour if its edges are one solid colour, else null. */
     private fun edgeColor(b: Bitmap): Int? = runCatching {
         val w = b.width; val h = b.height
-        val pts = listOf(w / 2 to h / 12, w / 2 to h - 1 - h / 12, w / 12 to h / 2, w - 1 - w / 12 to h / 2)
+        // corners too: a round icon (Spotify's green circle with see-through waves) isn't a square background
+        val pts = listOf(w / 2 to h / 12, w / 2 to h - 1 - h / 12, w / 12 to h / 2, w - 1 - w / 12 to h / 2,
+            w / 12 to h / 12, w - 1 - w / 12 to h - 1 - h / 12)
         val px = pts.map { (x, y) -> b.getPixel(x, y) }
         val first = px[0]
         fun close(a: Int, c: Int) = Math.abs(Color.red(a) - Color.red(c)) + Math.abs(Color.green(a) - Color.green(c)) + Math.abs(Color.blue(a) - Color.blue(c)) < 40
         if (px.all { Color.alpha(it) > 230 && close(it, first) }) first or 0xFF000000.toInt() else null
     }.getOrNull()
+
+    private fun near(a: Int, b: Int) =
+        Math.abs(Color.red(a) - Color.red(b)) + Math.abs(Color.green(a) - Color.green(b)) + Math.abs(Color.blue(a) - Color.blue(b)) < 120
 
     fun set(color: Int, text: String, icon: Bitmap?) {
         // An icon with its own solid background (e.g. Wikipedia's white square) gets a tile of that
@@ -181,6 +186,9 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         // a white tile glares on a black pill: use a soft graphite one, the icon keeps its own white square
         val glare = !Palette.light && Kit.luminance(tile) > 0.8
         if (glare) tile = 0xFF2C2C2E.toInt()
+        // an icon the same colour as its tile vanishes into it: give it a neutral tile instead
+        else if (edge == null && icon != null && CardArt.vivid(icon)?.let { near(it, tile) } == true)
+            tile = if (Palette.light) 0xFFE9E9EB.toInt() else 0xFF2C2C2E.toInt()
         bg.setColor(tile)
         img.imageTintList = null; img.scaleX = 1f; img.scaleY = 1f
         img.clipToOutline = (!melt || glare) && edge != null

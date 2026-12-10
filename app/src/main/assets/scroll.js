@@ -11,12 +11,17 @@ var s=document.scrollingElement;return !(s&&s.scrollTop>0)}
 addEventListener('touchstart',function(e){send(topOf(e.target))},{capture:true,passive:true});
 addEventListener('scroll',function(e){var t=e.target;send(topOf(t&&t.nodeType===1?t:document.scrollingElement))},{capture:true,passive:true});
 var lb=-99,qt=0; // -99: the first check always reports, even "no bar" (0)
+// up through shadow roots too (web-component sites); a pointer-events:none wrapper is fine,
+// elementsFromPoint only returns what can really be tapped
+function up(n){return n.parentElement||(n.parentNode&&n.parentNode.host)||null}
 function fixedAnc(n){while(n&&n.nodeType===1&&n!==document.body&&n!==document.documentElement){var cs=getComputedStyle(n);
-if(cs.position==='fixed'||(cs.position==='sticky'&&cs.bottom!=='auto'))return cs.visibility!=='hidden'&&cs.pointerEvents!=='none'&&+cs.opacity>0.05?n:null;n=n.parentElement}return null}
+if(cs.position==='fixed'||(cs.position==='sticky'&&cs.bottom!=='auto'))return cs.visibility!=='hidden'&&+cs.opacity>0.05?n:null;n=up(n)}return null}
+var TAP='a,button,input,select,textarea,[role=button],[role=tab],[role=link],[onclick],[tabindex]';
+function tappable(f){return f.matches(TAP)||!!f.querySelector(TAP)||!!(f.shadowRoot&&f.shadowRoot.querySelector(TAP))||[].some.call(f.querySelectorAll('*'),function(e){return e.shadowRoot&&e.shadowRoot.querySelector(TAP)})}
 function hasBar(){var H=innerHeight,W=innerWidth;if(!H||!W||!document.elementsFromPoint)return 0;
 var xs=[.3,.5,.7],ys=[8,28,48];for(var i=0;i<3;i++)for(var j=0;j<3;j++){var els=document.elementsFromPoint(W*xs[i],H-ys[j]);
-for(var k=0;k<els.length&&k<6;k++){var f=fixedAnc(els[k]);if(!f)continue;var r=f.getBoundingClientRect();
-if(r.bottom>=H-60&&r.height>16&&r.height<H*.45&&r.width>W*.3&&(f.matches('a,button,input,select,textarea,[role=button],[role=tab],[role=link]')||f.querySelector('a,button,input,select,textarea,[role=button],[role=tab],[role=link],[onclick],[tabindex]')))return Math.round(H-Math.max(r.top,0))}}return 0}
+for(var k=0;k<els.length&&k<8;k++){var f=fixedAnc(els[k]);if(!f)continue;var r=f.getBoundingClientRect();
+if(r.bottom>=H-60&&r.height>16&&r.height<H*.45&&r.width>W*.3&&(tappable(f)||(r.width>W*.8&&r.bottom>=H-4&&r.height<130)))return Math.round(H-Math.max(r.top,0))}}return 0}
 function check(){qt=0;var v=hasBar();if(Math.abs(v-lb)>2){lb=v;try{__emberScroll.bar(v)}catch(_){}}}
 function soon(d){if(!qt&&!document.hidden)qt=setTimeout(check,d||600)}
 addEventListener('DOMContentLoaded',function(){soon(300);try{new MutationObserver(function(){soon()}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden']})}catch(_){}});

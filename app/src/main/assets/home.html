@@ -334,6 +334,8 @@ addEventListener('touchmove',e=>{
   pull.style.transform='translate(-50%,'+(Math.min(r,90)-70)+'px)';
   const now=r>70; if(now!==armed){ armed=now; pull.classList.toggle('go',now); $('pt').textContent=now?'Release to search':'Pull to search'; $('pi').textContent=now?'⌕':'↓'; if(now&&B)B.tick() }
 },{passive:true});
+// touchcancel: Android took the touch (pill swipe, back gesture, app switch): not a hold
+['touchcancel','blur','visibilitychange'].forEach(ev=>addEventListener(ev,()=>{ if(hold){ clearTimeout(hold); hold=0 } }));
 addEventListener('touchend',()=>{ if(hold){ clearTimeout(hold); hold=0 }
   if(y0==null) return; y0=null; plain.style.transition=''; plain.style.transform=''; pull.style.transform='translate(-50%,-70px)';
   if(armed&&B) B.search(); armed=false; pull.classList.remove('go'); $('pt').textContent='Pull to search'; $('pi').textContent='↓';

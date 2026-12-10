@@ -20,6 +20,7 @@ import android.graphics.Color
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
+import android.os.SystemClock
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -322,6 +323,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
                 applyInsets(bars.top, max(bars.bottom, ime.bottom), bars.bottom)
+                // the pill sits right on the keyboard: a page's bottom bar is hidden under it anyway
+                val kb = ime.bottom > bars.bottom
+                if (kb != imeOpen) { imeOpen = kb; updateLift() }
                 insets
             }
         } else {
@@ -382,7 +386,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val m = mediaTab
         if (m == null || tabs.indexOf(m) < 0) { mediaTab = null; island.setMedia(null, "", false, 0, "", null); return }
         val sub = (m.host?.removePrefix("www.") ?: "") + if (m !== current) " · another tab" else ""
-        island.setMedia(mediaTitle.ifBlank { m.displayTitle }, sub, mediaPlaying, m.color, m.letter, m.favicon, m.art)
+        island.setMedia((Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }, sub, mediaPlaying, m.color, m.letter, m.favicon, m.art)
     }
 
     private fun navigate(input: String) {
@@ -464,12 +468,22 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val t = current ?: return
         val w = t.webView
         if (dir > 0) { if (w?.canGoForward() == true) { t.jump = true; w.goForward() }; return }
+        back(t)
+    }
+
+    /** Back: previous page, else the app that sent the link, else the tab that opened this one,
+     *  else home, else leave Orion. Returns false when there was nowhere left to go. */
+    private fun back(t: Tab): Boolean {
+        val w = t.webView
         when {
             t.internal != null -> closeTab(t)
-            w != null && w.canGoBack() -> { t.jump = true; w.goBack() }
+            w != null && w.canGoBack() && !(t.isHome && t.backedHome) -> { t.jump = true; t.backAt = SystemClock.uptimeMillis(); w.goBack() }
+            t.fromApp -> { closeTab(t); moveTaskToBack(true) }
             t.parentId != null && tabs.any { it.id == t.parentId } -> closeTab(t)
-            !t.isHome -> load(t, HOME_URL)
+            !t.isHome -> { load(t, HOME_URL); t.backedHome = true }
+            else -> return false
         }
+        return true
     }
 
     private fun updateNav() {
@@ -501,10 +515,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     override fun islandSwipeTab(dir: Int) {
-        if (tabs.size < 2) { island.flash(if (dir > 0) "No more tabs →" else "← No more tabs"); return }
         val i = tabs.indexOf(current)
-        val n = (i + dir + tabs.size) % tabs.size
-        val target = tabs[n]
+        val n = i + dir
+        val target = tabs.getOrNull(n) ?: run {
+            // past the last (or first) tab: a new tab there, with a firm double-tap so it's felt.
+            // An empty home tab already is a new tab: just the tap.
+            Haptics.confirm(island)
+            val cur = current
+            if (cur != null && cur.isHome && cur.webView?.canGoBack() != true) return
+            Tab(nextId++, HOME_URL).also { if (dir < 0) tabs.add(0, it) else tabs.add(it) }
+        }
         // the page slides with the gesture
         val w = webContainer.width.toFloat()
         webContainer.animate().translationX(-dir * w * 0.12f).alpha(0f).setDuration(120).withEndAction {
@@ -518,6 +538,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         current?.let { captureThumb(it) }
         island.rest()
         Kit.lightBars(this, Palette.walletLight)
+        wallet.setActions(actions().mapIndexed { i, a -> island.actionCell(a, rank = i) })
         wallet.show(tabs.map { cardInfo(it) }, current?.id ?: -1)
     }
 
@@ -537,6 +558,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     override fun islandCommand(id: String) {
+        // from the tabs page's arc: back to the page first, then act on it
+        if (wallet.showing) { wallet.dismiss { islandCommand(id) }; return }
         val t = current
         if (id.startsWith("engine:")) {
             runCatching { SearchEngine.valueOf(id.removePrefix("engine:")) }.getOrNull()?.let { Prefs.searchEngine = it }
@@ -989,7 +1012,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         applyDesktop(t, Prefs.isDesktopFor(Uri.parse(u).host))
         w.settings.textZoom = Prefs.textZoomFor(Uri.parse(u).host)
         t.url = u; t.pageUrl = u
-        t.fresh = true
+        t.fresh = true; t.backedHome = false
         w.loadUrl(u)
         if (t === current) updateIsland()
     }
@@ -1254,9 +1277,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      * banners), the island springs up to sit just above them, and drops back when they go.
      */
     private var liftPx = 0
+    private var imeOpen = false
     private fun updateLift() {
         val t = current
-        val on = t != null && !t.isHome && customView == null && (Prefs.liftFor(t.host) ?: true) && t.bottomBar > 0
+        val on = t != null && !t.isHome && customView == null && !imeOpen && (Prefs.liftFor(t.host) ?: true) && t.bottomBar > 0
         // page px -> screen px; the gap under the pill (12dp) is already in its margin
         val scale = t?.webView?.scale ?: resources.displayMetrics.density
         val want = if (on) (t!!.bottomBar * scale).toInt() - dp(4) else 0
@@ -1277,11 +1301,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
 
-        /** Artwork from the page's Media Session (music sites, YouTube…), shown in the media pill. */
+        /** Artwork the page publishes for what is playing (any music/video site): it beats any guess. */
         @JavascriptInterface
         fun art(url: String) {
             runOnUiThread {
-                if (t.incognito || !url.startsWith("http") || url == t.artUrl || videoThumb(t.url) != null) return@runOnUiThread
+                if (t.incognito || !url.startsWith("http") || url == t.artUrl) return@runOnUiThread
                 loadArt(t, url)
             }
         }
@@ -1291,6 +1315,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
             val uri = req.url
+            // Back landed on a redirect page that sends us straight on again (or to an app):
+            // skip past it instead of looping or asking to open the app.
+            if (req.isForMainFrame && !req.hasGesture() && SystemClock.uptimeMillis() - t.backAt < 2500) {
+                t.backAt = 0
+                main.post { if (view.canGoBack()) { t.backAt = SystemClock.uptimeMillis(); view.goBack() } else if (!back(t)) moveTaskToBack(true) }
+                return true
+            }
             if (req.isForMainFrame && uri.scheme == "http" && req.method == "GET") {
                 // A site that redirects https back to http doesn't have a working secure version.
                 if (req.isRedirect && t.upgradedHost == uri.host) { uri.host?.let { Prefs.setHttpOnly(it) }; t.upgradedHost = null; return false }
@@ -1467,14 +1498,23 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
 
-        override fun onPermissionRequest(request: PermissionRequest) = runOnUiThread { askWebPermission(request) }
+        override fun onPermissionRequest(request: PermissionRequest) = runOnUiThread { askWebPermission(request, t.incognito) }
 
         override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
-            island.ask("📍", Uri.parse(origin).host ?: origin, "wants to know your location", "Block", "Allow") { ok ->
-                if (!ok) { callback.invoke(origin, false, false); return@ask }
-                val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-                if (perms.any { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) callback.invoke(origin, true, false)
-                else { pendingGeo = origin to callback; requestPermissions(perms, PERM_GEO) }
+            val host = Uri.parse(origin).host ?: origin
+            val decide = { ok: Boolean ->
+                if (!ok) { blockedPerms += "geo:$host"; callback.invoke(origin, false, false) }
+                else {
+                    if (!t.incognito) Prefs.allowPerm(host, "geo")
+                    val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
+                    if (perms.any { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) callback.invoke(origin, true, false)
+                    else { pendingGeo = origin to callback; requestPermissions(perms, PERM_GEO) }
+                }
+            }
+            when {
+                !t.incognito && Prefs.permAllowed(host, "geo") -> decide(true)
+                "geo:$host" in blockedPerms -> callback.invoke(origin, false, false)
+                else -> island.ask("📍", host, "wants to know your location", "Block", "Allow", decide)
             }
         }
 
@@ -1554,7 +1594,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         Prefs.lastLink = target
         if (wallet.showing) wallet.dismiss()
         val cur = current
-        if (cur != null && cur.isHome) load(cur, target) else openTab(target, parent = null)
+        openTab(target, parent = null).fromApp = true
+        // an empty home tab would only be in the way
+        if (cur != null && cur.isHome && cur.webView?.canGoBack() != true) closeTab(cur)
         return true
     }
 
@@ -1607,7 +1649,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     // =================================================================== permissions
 
-    private fun askWebPermission(req: PermissionRequest) {
+    /** "Block" answers, kept until Orion closes, so a site can't nag; "Allow" is saved in Prefs. */
+    private val blockedPerms = HashSet<String>()
+
+    private fun askWebPermission(req: PermissionRequest, incognito: Boolean) {
         val wanted = req.resources.filter {
             it == PermissionRequest.RESOURCE_VIDEO_CAPTURE || it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
                 it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
@@ -1621,14 +1666,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             mic -> "🎙" to "wants to use your microphone"
             else -> "🔐" to "wants to play protected content"
         }
-        island.ask(icon, req.origin.host ?: req.origin.toString(), what, "Block", "Allow") { ok ->
-            if (!ok) { req.deny(); return@ask }
+        val host = req.origin.host ?: req.origin.toString()
+        val kinds = wanted.map { when (it) { PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "cam"; PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "mic"; else -> "drm" } }
+        val decide = { ok: Boolean ->
+            if (!ok) { kinds.forEach { blockedPerms += "$it:$host" }; req.deny() }
+            else {
+                if (!incognito) kinds.forEach { Prefs.allowPerm(host, it) }
             val need = ArrayList<String>()
             if (cam) need += Manifest.permission.CAMERA
             if (mic) need += Manifest.permission.RECORD_AUDIO
             val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-            if (missing.isEmpty()) req.grant(wanted.toTypedArray())
-            else { pendingPermission = req; requestPermissions(missing.toTypedArray(), PERM_WEB) }
+                if (missing.isEmpty()) req.grant(wanted.toTypedArray())
+                else { pendingPermission = req; requestPermissions(missing.toTypedArray(), PERM_WEB) }
+            }
+        }
+        when {
+            !incognito && kinds.all { Prefs.permAllowed(host, it) } -> decide(true)
+            kinds.any { "$it:$host" in blockedPerms } -> req.deny()
+            else -> island.ask(icon, host, what, "Block", "Allow", decide)
         }
     }
 
@@ -1740,16 +1795,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     @Suppress("DEPRECATION")
     override fun onBackPressed() {
         val t = current
-        val w = t?.webView
         when {
             customView != null -> exitFullscreen()
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()
-            t?.internal != null -> closeTab(t)
-            w != null && w.canGoBack() -> { t?.jump = true; w.goBack() }
-            t != null && t.parentId != null && tabs.any { it.id == t.parentId } -> closeTab(t)
-            t != null && !t.isHome -> load(t, HOME_URL)
-            else -> moveTaskToBack(true)
+            t == null || !back(t) -> moveTaskToBack(true)
         }
     }
 }

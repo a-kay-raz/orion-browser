@@ -615,7 +615,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var vt: VelocityTracker? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private val longPress = Runnable {
-        if (!moved) { Haptics.long(card); host.islandOpenActions() }
+        if (!moved) { Haptics.long(card); host.islandCommand("newtab") }
     }
 
     private fun gesture(e: MotionEvent) {
@@ -982,14 +982,21 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
-    private fun actionCell(a: Action) = LinearLayout(context).apply {
+    /** One quick-action tile (also used by the tabs page's arc). */
+    fun actionCell(a: Action, rank: Int = -1) = LinearLayout(context).apply {
         orientation = VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-        // Now Bar tile: wide and soft; an action that is on glows in the clock's sky colours
-        val sky = Kit.sky()
-        val fg = if (a.on) Color.WHITE else ink
+        // Now Bar tile: wide and soft; an action that is on glows in the clock's sky colours.
+        // rank >= 0 (tabs page arc): every tile in the sky's colour family, drifting a little further
+        // in hue the further it sits from the middle, so the arc reads as one gradient.
+        val colourful = rank >= 0
+        val sky = if (colourful) FloatArray(3).also { Color.colorToHSV(Kit.sky()[0], it) }.let { hsv ->
+            val h = (hsv[0] + ((rank + 1) / 2) * 14f + 360f) % 360f
+            intArrayOf(Color.HSVToColor(floatArrayOf(h, 0.55f, 0.95f)), Color.HSVToColor(floatArrayOf((h + 22f) % 360f, 0.7f, 0.62f)))
+        } else Kit.sky()
+        val fg = if (a.on || colourful) Color.WHITE else ink
         val glyph = icon(a.icon, 24f, fg)
         val tile = FrameLayout(context).apply {
-            background = if (a.on) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(sky[0], sky[1])).apply { cornerRadius = dp(17f) }
+            background = if (a.on || colourful) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(sky[0], sky[1])).apply { cornerRadius = dp(17f) }
                 else rounded(raised, dp(17f))
             addView(glyph, FrameLayout.LayoutParams(dpi(25f), dpi(25f), Gravity.CENTER))
         }

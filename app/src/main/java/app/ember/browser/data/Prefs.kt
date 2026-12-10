@@ -173,6 +173,10 @@ object Prefs {
     fun isAdblockDisabledFor(host: String?) = host != null && host in hostSet("abOff")
     fun setAdblockDisabledFor(host: String, disabled: Boolean) = toggleHost("abOff", host, disabled)
 
+    /** Site permissions the user allowed (kind: cam / mic / geo / drm), remembered per site. */
+    fun permAllowed(host: String?, kind: String) = host != null && host in hostSet("perm_$kind")
+    fun allowPerm(host: String, kind: String) = toggleHost("perm_$kind", host, true)
+
     fun isDesktopFor(host: String?) = host != null && host in hostSet("desktop")
     fun setDesktopFor(host: String, on: Boolean) = toggleHost("desktop", host, on)
 

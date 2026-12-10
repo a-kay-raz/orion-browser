@@ -33,8 +33,19 @@
     if (!(m instanceof HTMLMediaElement)) return;
     // Ignore muted autoplay previews (feeds, hover previews).
     if (m.muted && (e.type === 'play' || e.type === 'playing')) return;
-    if (e.type === 'play' || e.type === 'playing') { last = m; bridge.state(true, title()); setTimeout(sendArt, 800); }
+    if (e.type === 'play' || e.type === 'playing') { last = m; bridge.state(true, title()); setTimeout(sendArt, 800); watch(); }
     else if (!anyPlaying()) bridge.state(false, title());
+  }
+  // music players change track (and artwork) without a new play event: check while playing
+  var timer = 0, lastTitle = '';
+  function watch() {
+    if (timer) return;
+    timer = setInterval(function () {
+      if (!anyPlaying()) { clearInterval(timer); timer = 0; return; }
+      var t = title();
+      if (t !== lastTitle) { lastTitle = t; bridge.state(true, t); }
+      sendArt();
+    }, 2000);
   }
   ['play', 'playing', 'pause', 'ended'].forEach(function (t) { document.addEventListener(t, onEvent, true); });
 

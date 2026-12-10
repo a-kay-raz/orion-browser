@@ -29,6 +29,12 @@ class Tab(
     var fresh = false
     /** The next page is back/forward: it already has its place in the tree. */
     var jump = false
+    /** Opened by another app: Back at the start of its history returns to that app. */
+    var fromApp = false
+    /** Back reached the start and showed home: the next Back leaves instead of looping. */
+    var backedHome = false
+    /** When Back last went back a page, to spot a page that bounces straight forward again. */
+    var backAt = 0L
 
     /** Current top-level page URL, read from WebView IO threads for adblock decisions. */
     @Volatile var pageUrl: String? = url
