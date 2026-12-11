@@ -21,6 +21,8 @@ The pill shows the site you're on. Gestures on it:
 | Swipe up | All tabs, as a stack of cards |
 | Hold | Quick actions: a grid of buttons (bookmark, share, reader, translate, text size, settings…) |
 
+The round `+` beside the pill opens a new tab; hold it for an incognito tab.
+
 The `( )` arcs next to the pill appear when there is another tab to swipe to. Each one takes the colour of that tab.
 
 While you read, the pill shrinks and fills with the site's colour as you scroll down the page. It also turns into a media control when something is playing, and shows download progress.

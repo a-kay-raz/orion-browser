@@ -34,6 +34,9 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
     var soft = Palette.SOFT
     var raised = Palette.RAISED
 
+    /** A logo for a site we already know (an open tab's favicon, the search engine's logo), or null. */
+    var iconFor: (host: String) -> android.graphics.Bitmap? = { null }
+
     fun query(q: String, incognito: Boolean) {
         val gen = ++generation
         if (q.startsWith(">")) {
@@ -89,36 +92,39 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
         val row = (convert as? LinearLayout) ?: LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
-            setPadding(dp(10), dp(8), dp(14), dp(8))
-            // icon in a soft rounded square, like the pill's tile
-            addView(android.widget.FrameLayout(ctx).apply {
-                addView(android.widget.ImageView(ctx), android.widget.FrameLayout.LayoutParams(dp(18), dp(18), android.view.Gravity.CENTER))
-            }, LinearLayout.LayoutParams(dp(34), dp(34)))
+            // the pill's wide site tile (colour + letter or logo), in a column above the field's logo tile
+            setPadding(dp(5), dp(9), dp(14), dp(9))
+            addView(app.ember.browser.ui.FavView(ctx, app.ember.browser.ui.Island.TILE_H, 8f, 13f, widthDp = app.ember.browser.ui.Island.TILE_W))
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
-                setPadding(dp(12), 0, 0, 0)
-                addView(TextView(ctx).apply { textSize = 15f; setSingleLine(); typeface = app.ember.browser.ui.Kit.MEDIUM; ellipsize = android.text.TextUtils.TruncateAt.END })
+                setPadding(dp(10), 0, 0, 0)
+                addView(TextView(ctx).apply { textSize = 14.5f; setSingleLine(); typeface = app.ember.browser.ui.Kit.BOLD; ellipsize = android.text.TextUtils.TruncateAt.END })
                 addView(TextView(ctx).apply { textSize = 12f; setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
             }, LinearLayout.LayoutParams(0, -2, 1f))
         }
         val s = items[p]
-        val tile = row.getChildAt(0) as android.widget.FrameLayout
-        tile.background = app.ember.browser.ui.rounded(raised, dp(11).toFloat())
-        (tile.getChildAt(0) as android.widget.ImageView).apply {
-            setImageResource(when {
-                s.cmd != null -> R.drawable.ic_chevron_right
-                s.url == null -> R.drawable.ic_search
-                s.sub.isNotEmpty() && s.url == s.sub -> R.drawable.ic_globe
-                else -> R.drawable.ic_history
-            })
-            imageTintList = android.content.res.ColorStateList.valueOf(ink)
+        val tile = row.getChildAt(0) as app.ember.browser.ui.FavView
+        val uri = s.url?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
+        val host = uri?.host?.removePrefix("www.")?.removePrefix("m.")
+        when {
+            s.cmd != null -> tile.setIcon(Palette.ACCENT, R.drawable.ic_chevron_right)
+            // searches: the quiet graphite tile the field's logo sits on
+            host.isNullOrEmpty() -> tile.setIcon(if (Palette.light) 0xFFE9E9EB.toInt() else 0xFF2C2C2E.toInt(), R.drawable.ic_search, ink)
+            else -> {
+                // like a tab's tile: the site's colour and initial, or its logo when we have one
+                val name = host.split('.').let { if (it.size >= 2) it[it.size - 2] else it[0] }
+                // a logo goes on graphite, as in the pill (FavView turns white into graphite)
+                val icon = iconFor(host)
+                tile.set(if (icon != null) 0xFFFFFFFF.toInt() else Palette.forHost(uri.host), name.take(1).uppercase(), icon)
+            }
         }
         val texts = row.getChildAt(1) as LinearLayout
         (texts.getChildAt(0) as TextView).apply { text = s.text; setTextColor(ink) }
         (texts.getChildAt(1) as TextView).apply {
             setTextColor(soft)
-            text = s.sub.removePrefix("https://").removePrefix("http://").removePrefix("www.")
-            visibility = if (s.sub.isEmpty()) View.GONE else View.VISIBLE
+            // just where it goes: host and path, no query strings or tracking
+            text = if (host != null) (host + (uri.path ?: "")).trimEnd('/') else s.sub
+            visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
         }
         return row
     }

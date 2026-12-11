@@ -77,65 +77,6 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     var showing = false; private set
 
-    // ------------------------------------------------------------------ quick actions arc
-    // The pill's quick actions, in a row you swipe sideways. Like the home screen's favourites,
-    // the row bends into an arc: the tile in the middle rides highest, the sides dip and tilt.
-    private val arcRow = LinearLayout(ctx).apply { clipChildren = false; setPadding(dpi(24f), dpi(18f), dpi(24f), 0) }
-    private val arc = object : android.widget.HorizontalScrollView(ctx) {
-        override fun onScrollChanged(l: Int, t: Int, ol: Int, ot: Int) { super.onScrollChanged(l, t, ol, ot); bend() }
-        override fun onLayout(c: Boolean, l: Int, t: Int, r: Int, b: Int) { super.onLayout(c, l, t, r, b); bend() }
-    }.apply {
-        isHorizontalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER; clipChildren = false; clipToPadding = false
-        addView(arcRow, LayoutParams(-2, -1))
-    }
-
-    private var centred = -1
-    private fun bend() {
-        val mid = arc.scrollX + arc.width / 2f
-        val half = arc.width / 2f
-        if (half <= 0f) return
-        var near = -1; var best = Float.MAX_VALUE
-        for (i in 0 until arcRow.childCount) {
-            val v = arcRow.getChildAt(i)
-            val dx = arcRow.left + v.left + v.width / 2f - mid
-            if (abs(dx) < best) { best = abs(dx); near = i }
-            val t = (dx / half).coerceIn(-1.3f, 1.3f)
-            v.translationY = dp(18f) * t * t          // the middle sits highest
-            v.rotation = t * 7f
-        }
-        // a dial: each tile clicks as it rolls into the middle and springs up to say hello
-        if (near != centred) {
-            val first = centred < 0
-            centred = near
-            val v = arcRow.getChildAt(near) ?: return
-            if (!first && showing) {
-                Haptics.tick(arc)
-                v.spring(Spring.SCALE_X, 1f, 600f, 0.38f, from = 1.14f)
-                v.spring(Spring.SCALE_Y, 1f, 600f, 0.38f, from = 1.14f)
-            }
-        }
-    }
-
-    /** The quick actions for the front tab; set each time the tabs page opens. */
-    fun setActions(list: List<View>) {
-        arcRow.removeAllViews(); centred = -1
-        // most-used in the middle, the next ones fanning out right, left, right… (…3 1 0 2 4…)
-        val cells = ArrayList<View>()
-        list.forEachIndexed { i, v -> if (i % 2 == 1) cells.add(0, v) else cells.add(v) }
-        cells.forEachIndexed { i, v ->
-            arcRow.addView(v, LinearLayout.LayoutParams(dpi(76f), -2))
-            v.alpha = 0f; v.scaleX = 0.6f; v.scaleY = 0.6f
-            v.animate().alpha(1f).scaleX(1f).scaleY(1f).setStartDelay(180L + i.coerceAtMost(8) * 30L).setDuration(260)
-                .setInterpolator(android.view.animation.OvershootInterpolator(2f)).start()
-        }
-        // room on both sides so the first and last tiles can reach the middle too; start centred
-        arc.post {
-            val side = ((arc.width - dpi(76f)) / 2).coerceAtLeast(0)
-            arcRow.setPadding(side, dpi(18f), side, 0)
-            arc.post { arc.scrollTo(side + (list.size / 2) * dpi(76f) + dpi(38f) - arc.width / 2, 0) }
-        }
-    }
-
     init {
         background = if (Palette.theme == Theme.PAPER) Paper(Palette.WALLET_BG) else android.graphics.drawable.ColorDrawable(Palette.WALLET_BG)
         visibility = GONE
@@ -156,11 +97,34 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         col.addView(area, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(col, LayoutParams(-1, -1))
 
-        bottom.orientation = LinearLayout.VERTICAL
-        bottom.gravity = Gravity.CENTER_HORIZONTAL
-        bottom.clipChildren = false
-        bottom.addView(arc, LinearLayout.LayoutParams(-1, dpi(104f)))
-        addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(20f) })
+        // the same pill as the browser's: [incognito tile]  New tab  ✓  (all in thumb reach)
+        bottom.orientation = LinearLayout.HORIZONTAL
+        bottom.gravity = Gravity.CENTER
+        val light = Palette.walletLight
+        val pillInk = if (Palette.theme == Theme.WHITE) Color.WHITE else Palette.INK
+        val pill = LinearLayout(ctx).apply {
+            gravity = Gravity.CENTER_VERTICAL; elevation = dp(8f)
+            background = GradientDrawable().apply {
+                setColor(if (Palette.theme == Theme.WHITE) 0xFF111113.toInt() else Palette.SOLID); cornerRadius = dp(26f)
+                setStroke(1, if (light) 0 else 0x2EFFFFFF)
+            }
+            setPadding(dpi(6f), 0, dpi(6f), 0)
+            addView(Kit.tile(ctx, app.ember.browser.R.drawable.ic_incognito, 0xFF3A2D5C.toInt(), 38f, 10f).apply {
+                contentDescription = "New incognito tab"; setOnTouchListener(squish)
+                setOnClickListener { Haptics.tap(it); host.walletNew(true) }
+            }, LinearLayout.LayoutParams(dpi(66f), dpi(38f)))
+            addView(Kit.text(ctx, "New tab", 14.5f, pillInk, Kit.FUNKY).apply {
+                gravity = Gravity.CENTER; setPadding(dpi(22f), 0, dpi(22f), 0); setOnTouchListener(squish)
+                setOnClickListener { Haptics.tap(it); host.walletNew(false) }
+            }, LinearLayout.LayoutParams(-2, -1))
+            addView(FrameLayout(ctx).apply {
+                contentDescription = "Done"; setOnTouchListener(squish)
+                addView(Kit.icon(ctx, app.ember.browser.R.drawable.ic_done_chunky, pillInk, 20f), LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
+                setOnClickListener { Haptics.tap(it); dismiss() }
+            }, LinearLayout.LayoutParams(dpi(50f), -1))
+        }
+        bottom.addView(pill, LinearLayout.LayoutParams(-2, dpi(52f)))
+        addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(20f) })
     }
 
     private val squish get() = OnTouchListener { v, e ->
@@ -193,7 +157,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private fun listY(i: Int) = padTop + i * peek - offset
 
     private fun maxOffset(): Float {
-        val content = padTop + (cards.size - 1) * peek + cardH + dp(150f)
+        val content = padTop + (cards.size - 1) * peek + cardH + dp(110f)
         return max(0f, content - area.height)
     }
 
@@ -253,7 +217,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             }
             // scroll so the current tab sits near the bottom, fully visible
             val ci = cards.indexOfFirst { it.tag == current }.coerceAtLeast(0)
-            offset = (padTop + ci * peek + cardH + dp(170f) - area.height).coerceIn(0f, maxOffset())
+            offset = (padTop + ci * peek + cardH + dp(130f) - area.height).coerceIn(0f, maxOffset())
             updateTitles()
             val h = area.height.toFloat()
             cards.forEachIndexed { i, v ->
@@ -308,7 +272,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         // keep the card that was focused in view
         if (f != null) {
             val i = cards.indexOf(f)
-            offset = (padTop + i * peek + cardH + dp(170f) - area.height).coerceIn(0f, maxOffset())
+            offset = (padTop + i * peek + cardH + dp(130f) - area.height).coerceIn(0f, maxOffset())
         }
         layoutCards(true)
         updateTitles()
@@ -501,7 +465,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                     val h = hit
                     when (gesture) {
                         1 -> if (h != null) {
-                            if (abs(dx) > dp(150f) || abs(vx) > dp(1000f)) close(h, if (dx > 0) 1 else -1)
+                            if (abs(dx) > dp(110f) || abs(vx) > dp(1000f)) close(h, if (dx > 0) 1 else -1)
                             else {
                                 h.spring(Spring.TX, 0f, velocity = vx); h.spring(Spring.ROT, 0f)
                                 h.spring(Spring.ALPHA, 1f)

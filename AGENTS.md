@@ -46,6 +46,13 @@ Views (no AppCompat/Compose) to keep the APK small (~2.7 MB arm64). minSdk 26, t
     gestures, ( ) brackets, loading border. All prompts/toasts go through `island.ask` / `island.flash`.
   - `ui/Wallet.kt` – Samsung-Wallet-style tab cards; `ui/Motion.kt` – `View.spring()` + `Haptics`
   - `ui/Kit.kt` – shared UI kit; `ui/SettingsActivity.kt`, `ui/ListActivity.kt` – One UI style screens
+  - Round `+` button right of the pill (`Island.plus`, IDLE/MEDIA faces only; hold = incognito); the pill's `small` width shrinks to make room.
+    It is a water drop of the pill: `dropT` spring (0 = inside the pill, 1 = beside it) drives margin/scale, and
+    `Island.dispatchDraw` draws a metaball neck over both (clipped out of their insides) that snaps → wobble.
+    Re-drips on landing on a home tab (`setHomeKey`). A panel opening swallows it (fast retract); closing waits for the pill shape (`dripWhenPill`) before dripping. Springs on 0..1 values must be scaled (×1000): DynamicAnimation
+    stops below ~1 unit of change, so a raw 0..1 spring jumps straight to the end.
+- Recording the screen for animation checks: `rish -c 'screenrecord --time-limit 7 /data/local/tmp/t.mp4'` (fails with
+  UNASSIGNED_LAYER_STACK if the screen is off), copy via /sdcard/Download, then ffmpeg crop + mpdecimate frames.
   - Quick actions = `Face.ACTIONS` grid (hold the pill), built from `BrowserActivity.actions()`.
   - Icons: `res/drawable/ic_*.xml` from Lucide via `tools/lucide2vd.py` (add names to its ICONS map, rerun).
   - Home clock fonts: `assets/fonts/` (Unbounded, Fredoka, Bricolage Grotesque — OFL, licences alongside).
@@ -91,6 +98,8 @@ Views (no AppCompat/Compose) to keep the APK small (~2.7 MB arm64). minSdk 26, t
 
 ## Installing & debugging on the phone (Shizuku)
 - Silent install (no popup): `cat app/build/outputs/apk/release/app-arm64-v8a-release.apk | rish -c 'cat > /data/local/tmp/o.apk && pm install -r /data/local/tmp/o.apk; rm /data/local/tmp/o.apk'`
+- Screenshot: `rish -c 'screencap -p /sdcard/Download/s.png'` then `cp` it out (piping screencap/base64 through rish corrupts binary).
+- Dev copy only needs arm64 jniLibs: `cargo build --release --target aarch64-linux-android` (in Alpine) + copy, then `./build.sh --skip-rust debug`.
 - Crash logs: `rish -c 'logcat -d -b crash'`; app logs: `rish -c 'logcat -d --pid=$(pidof app.ember.browser)'`
 - `rish` = Shizuku shell wrapper ($PREFIX/bin/rish, files in ~/.rish). Shizuku must be running.
 

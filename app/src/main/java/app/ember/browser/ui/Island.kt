@@ -37,7 +37,12 @@ import app.ember.browser.R
 import android.widget.ListView
 import android.widget.TextView
 import kotlin.math.abs
+import kotlin.math.acos
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
+import kotlin.math.sin
+import kotlin.math.PI
 import kotlin.math.min
 
 enum class Face {
@@ -73,7 +78,7 @@ interface IslandHost {
 /**
  * The Ember Island: one slim capsule at the bottom that morphs into whatever is needed
  * (address bar, find, shield, prompts, media, downloads). "( )" brackets either side hint
- * that it can be swiped to change tabs. Layout: [ ( ] [ island ] [ bubble ] [ ) ].
+ * that it can be swiped to change tabs. Layout: [ ( ] [ island ] [ bubble ] [ + ] [ ) ].
  */
 @SuppressLint("ViewConstructor", "SetTextI18n")
 class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
@@ -164,6 +169,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val brR = BracketView(ctx, false)
     private val bubbleRing = RingView(ctx)
     private val bubble = FrameLayout(ctx)
+    /** New tab: a small round twin of the pill on its right (hold = incognito). */
+    private val plus = FrameLayout(ctx)
+    private val plusIcon = ImageView(ctx).apply { setImageResource(R.drawable.ic_plus) }
 
     private val W = Spring.prop<Card>("w", { it.curW }, { v, x -> v.curW = x; v.applySize() })
     private val H = Spring.prop<Card>("h", { it.curH }, { v, x -> v.curH = x; v.applySize() })
@@ -248,7 +256,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // address
     val addressInput = field("Search or type a site")
     val suggestList = ListView(ctx)
-    private val engineBtn = FavView(ctx, 30f, 15f, 13f)
+    // the search field is a twin of the idle pill: same height, same logo tile in the same place
+    private val engineBtn = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
+    private val addrBg = Glass(ctx.dp(1f)).apply { setColor(Palette.SOLID) }
     private var suggestCount = 0
     /** On the home tab the idle face shows the search engine; tapping it switches engines. */
     var engineOnIdle = false
@@ -278,6 +288,24 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         bubble.visibility = GONE
         bubble.setOnClickListener { Haptics.tap(it); host.islandDownloadTap() }
         addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
+        // just under the pill (elevation 7 < 8), so the drop is born from inside the pill's end
+        plus.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f)
+        plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
+        plus.visibility = INVISIBLE
+        plus.addView(plusIcon, FrameLayout.LayoutParams(dpi(18f), dpi(18f), Gravity.CENTER))
+        plus.contentDescription = "New tab"
+        plus.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { v.spring(Spring.SCALE_X, 0.9f); v.spring(Spring.SCALE_Y, 0.9f) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f) }
+            }
+            false
+        }
+        plus.setOnClickListener { Haptics.tap(it); host.islandCommand("newtab") }
+        plus.setOnLongClickListener { Haptics.long(it); host.islandCommand("incognito"); true }
+        addView(plus, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = -dpi(PILL_H) })
+        setWillNotDraw(false)
+        postDelayed({ updatePlus() }, 420)  // after the window opens, so the drip is seen
         addView(brR, LayoutParams(dpi(7f), dpi(24f)).apply { marginStart = dpi(5f) })
 
         buildFaces()
@@ -435,16 +463,22 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addressInput.inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
         addressInput.imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         addressInput.setSelectAllOnFocus(true)
-        val addrClose = iconButton(R.drawable.ic_close, 34f)
+        val addrClose = FrameLayout(context).apply {
+            background = rounded(Palette.RAISED, dp(8f))
+            addView(icon(R.drawable.ic_close, 15f), FrameLayout.LayoutParams(dpi(15f), dpi(15f), Gravity.CENTER))
+            layoutParams = LayoutParams(dpi(44f), dpi(TILE_H))
+            setOnTouchListener(pressSpring)
+        }
         engineBtn.setOnTouchListener(pressSpring)
         engineBtn.setOnClickListener { Haptics.tap(it); host.islandEngineTap() }
-        val addrField = row(7f, 5f, engineBtn, gap(10f), grow(addressInput), addrClose).apply { background = rounded(Palette.RAISED, dp(22f)) }
+        addrBg.cornerRadius = dp(PILL_H / 2)
+        val addrField = row(5f, 5f, engineBtn, gap(10f), grow(addressInput), addrClose).apply { background = addrBg }
         addFace(Face.ADDRESS, LinearLayout(context).apply {
             orientation = VERTICAL; setPadding(dpi(10f), dpi(12f), dpi(10f), dpi(10f))
             addView(suggestList, LayoutParams(-1, 0, 1f))
             addView(chipScroll, LayoutParams(-1, -2).apply { setMargins(0, dpi(6f), 0, dpi(10f)) })
             this@Island.chipScroll = chipScroll
-            addView(addrField, LayoutParams(-1, dpi(44f)))
+            addView(addrField, LayoutParams(-1, dpi(PILL_H)))
         })
         addressInput.addTextChangedListener(watcher { if (face == Face.ADDRESS) host.islandAddressChanged(it) })
         addressInput.setOnEditorActionListener { _, id, ev ->
@@ -502,7 +536,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun target(f: Face): Pair<Float, Float> {
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        val small = min(sw - dp(70f), dp(300f))
+        val small = min(sw - dp(70f), dp(300f)) - if (plusOn(f)) dp(PILL_H + plusGap) else 0f
         val big = min(sw - dp(24f), dp(440f))
         return when (f) {
             Face.IDLE -> idleWidth(small) to dp(PILL_H)
@@ -515,7 +549,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             Face.ADDRESS -> {
                 val max = (if (available > 0) min(dp(380f), available * 0.82f) else dp(340f)).coerceAtLeast(dp(120f))
                 val chipsH = if (chipScroll?.visibility == VISIBLE) dp(48f) else 0f
-                big to min(max, dp(70f) + chipsH + suggestCount * dp(56f))
+                big to min(max, dp(64f) + chipsH + suggestCount * dp(56f))
             }
             Face.ACTIONS -> {
                 val max = (if (available > 0) available * 0.9f else dp(520f)).coerceAtLeast(dp(200f))
@@ -551,6 +585,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         resize()
         updateBrackets()
         updateBubble()
+        updatePlus()
         tintCard()
     }
 
@@ -603,6 +638,171 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
+    private fun plusOn(f: Face) = f == Face.IDLE || f == Face.MEDIA
+
+    // ------------------------------------------------------------------ the + droplet
+    // The + is a drop of the pill: it swells out of the pill's right end joined by a liquid neck,
+    // the neck thins and snaps, and the drop wobbles round. Hiding pulls it back in.
+    // dropT: 0 = inside the pill, 1 = resting beside it (> 1 while it overshoots).
+    private var dropT = 0f
+    private var dropWant = 0f
+    private var dropWob = 0f
+    private var joined = false
+    private val DROP = Spring.prop<Island>("drop", { it.dropT * K }, { v, x -> v.dropT = x / K; v.applyDrop() })
+    private val WOB = Spring.prop<Island>("wob", { it.dropWob * K }, { v, x -> v.dropWob = x / K; v.applyDrop() })
+    /** Springs stop below a change of ~1 unit: run these 0..1 values ×1000 so they animate. */
+    private val K = 1000f
+    private val neck = Path()
+    private val neckPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL; color = Palette.SOLID }
+    private val rimPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
+    private val edge = Path(); private val clip = Path(); private val rr = RectF()
+    private val dropIn = Path(); private val cardOut = Path()
+    private var overPx = 0f
+
+    private fun updatePlus() {
+        val want = if (plusOn(face)) 1f else 0f
+        if (want == dropWant) return
+        dropWant = want
+        removeCallbacks(dripWhenPill)
+        when {
+            want > 0f -> dripWhenPill.run()
+            // the pill opening into a panel swallows the drop as fast as the pill grows
+            face.big -> spring(DROP, 0f, 900f, 1f)
+            else -> spring(DROP, 0f, 420f, 1f)
+        }
+    }
+
+    /** A panel closing back into the pill: the drop waits until the pill has its own shape again. */
+    private val dripWhenPill = object : Runnable {
+        override fun run() {
+            if (dropWant == 0f) return
+            if (card.curH > dp(PILL_H + 6f) || card.curW > target(face).first + dp(24f)) postOnAnimation(this)
+            else emerge()
+        }
+    }
+
+    private fun emerge() = spring(DROP, K, 170f, 0.42f)
+
+    /** Landing on a home tab: the + is pulled back in and drips out again. */
+    private var homeKey = -1L
+    /** Gap between the pill and the + : roomier on the dark home screen, snug over a (usually light) page. */
+    private var plusGap = 8f
+    fun setHomeKey(key: Long) {
+        if (key == homeKey) return
+        homeKey = key
+        val gap = if (key >= 0) 8f else 5f
+        if (gap != plusGap) { plusGap = gap; applyDrop(); if (!face.big) resize() }
+        if (key < 0 || dropWant == 0f) return
+        if (dropT < 0.05f) { spring(DROP, 0f, from = 0f); emerge() }
+        else spring(DROP, 0f, 700f, 1f) { if (dropWant > 0f) emerge() }
+    }
+
+    private fun applyDrop() {
+        val t = dropT.coerceAtLeast(0f)
+        val tl = t.coerceAtMost(1f)
+        // room in the row grows with the drop (the pill slides over to share it); overshoot is translation only
+        (plus.layoutParams as? LayoutParams)?.let { lp ->
+            val m = (dp(PILL_H + plusGap) * tl - dp(PILL_H)).toInt()
+            if (lp.marginStart != m) { lp.marginStart = m; plus.layoutParams = lp }
+        }
+        val over = (t - 1f).coerceAtLeast(0f) * dp(PILL_H + plusGap)
+        plus.translationX = over
+        brR.translationX += over - overPx; overPx = over   // the ) bracket makes way for the overshoot
+        val s = 0.42f + 0.58f * tl
+        plus.scaleX = s * (1f + dropWob); plus.scaleY = s * (1f - dropWob)
+        plusIcon.alpha = ((t - 0.72f) / 0.28f).coerceIn(0f, 1f)
+        plus.visibility = if (t > 0.02f) VISIBLE else INVISIBLE
+        invalidate()
+    }
+
+    /**
+     * The liquid neck between the pill's end and the drop (a metaball bridge). Drawn over both,
+     * but cut out of their insides, so it only melts their rims together where they join.
+     */
+    override fun dispatchDraw(c: Canvas) {
+        super.dispatchDraw(c)
+        drawNeck(c)
+    }
+
+    private fun drawNeck(c: Canvas) {
+        val was = joined
+        joined = false
+        if (plus.visibility != VISIBLE || bubble.visibility == VISIBLE || face.big) { return }
+        val r1 = card.height * card.scaleY / 2f
+        val r2 = plus.height * plus.scaleY / 2f
+        if (r1 <= 0f || r2 <= 0f) return
+        val cy = card.y + card.height / 2f
+        val x1 = card.x + card.width / 2f + card.width * card.scaleX / 2f - r1
+        val x2 = plus.x + plus.width / 2f
+        val y2 = plus.y + plus.height / 2f
+        val d = hypot(x2 - x1, y2 - cy)
+        val maxD = r1 + r2 + dp(2f)   // snaps before the drop reaches its rest, so it doesn't re-join while wobbling
+        if (d >= maxD || d <= abs(r1 - r2)) {
+            // the neck just snapped on the way out: the freed drop wobbles
+            if (was && d >= maxD && dropWant > 0f) { Haptics.tick(plus); spring(WOB, 0f, 520f, 0.22f, from = 0.16f * K) }
+            return
+        }
+        joined = true
+        // thinner as it stretches, to nothing at the snap
+        val stretch = ((d - (r1 + r2) * 0.75f) / (maxD - (r1 + r2) * 0.75f)).coerceIn(0f, 1f)
+        val v = 0.55f * (1f - stretch) + 0.02f
+        val u1 = if (d < r1 + r2) acos(((r1 * r1 + d * d - r2 * r2) / (2 * r1 * d)).coerceIn(-1f, 1f)) else 0f
+        val u2 = if (d < r1 + r2) acos(((r2 * r2 + d * d - r1 * r1) / (2 * r2 * d)).coerceIn(-1f, 1f)) else 0f
+        val between = atan2(y2 - cy, x2 - x1)
+        val spread = acos(((r1 - r2) / d).coerceIn(-1f, 1f))
+        val pi = PI.toFloat()
+        val a1 = between + u1 + (spread - u1) * v
+        val a2 = between - u1 - (spread - u1) * v
+        val a3 = between + pi - u2 - (pi - u2 - spread) * v
+        val a4 = between - pi + u2 + (pi - u2 - spread) * v
+        val p1x = x1 + cos(a1) * r1; val p1y = cy + sin(a1) * r1
+        val p2x = x1 + cos(a2) * r1; val p2y = cy + sin(a2) * r1
+        val p3x = x2 + cos(a3) * r2; val p3y = y2 + sin(a3) * r2
+        val p4x = x2 + cos(a4) * r2; val p4y = y2 + sin(a4) * r2
+        val hs = (minOf(v * 2.4f, hypot(p3x - p1x, p3y - p1y) / (r1 + r2)) * minOf(1f, d * 2f / (r1 + r2)))
+        val h1 = r1 * hs; val h2 = r2 * hs
+        neck.reset()
+        neck.moveTo(p1x, p1y)
+        neck.cubicTo(p1x + cos(a1 - pi / 2) * h1, p1y + sin(a1 - pi / 2) * h1,
+            p3x + cos(a3 + pi / 2) * h2, p3y + sin(a3 + pi / 2) * h2, p3x, p3y)
+        neck.lineTo(p4x, p4y)
+        neck.cubicTo(p4x + cos(a4 - pi / 2) * h2, p4y + sin(a4 - pi / 2) * h2,
+            p2x + cos(a2 + pi / 2) * h1, p2y + sin(a2 + pi / 2) * h1, p2x, p2y)
+        neck.close()
+        val inset = dp(1.6f)
+        clip.reset()
+        val cw = card.width * card.scaleX / 2f; val ch = card.height * card.scaleY / 2f
+        val ccx = card.x + card.width / 2f
+        rr.set(ccx - cw + inset, cy - ch + inset, ccx + cw - inset, cy + ch - inset)
+        clip.addRoundRect(rr, r1 - inset, r1 - inset, Path.Direction.CW)
+        // the drop's inside, less where the pill lies over it (the pill's rim crosses it there)
+        val pw = plus.width * plus.scaleX / 2f
+        rr.set(x2 - pw + inset, y2 - r2 + inset, x2 + pw - inset, y2 + r2 - inset)
+        dropIn.reset(); dropIn.addOval(rr, Path.Direction.CW)
+        rr.set(ccx - cw, cy - ch, ccx + cw, cy + ch)
+        cardOut.reset(); cardOut.addRoundRect(rr, r1, r1, Path.Direction.CW)
+        dropIn.op(cardOut, Path.Op.DIFFERENCE)
+        clip.op(dropIn, Path.Op.UNION)
+        c.save()
+        c.clipOutPath(clip)
+        c.drawPath(neck, neckPaint)
+        // the glass rim continues along the neck's two curved sides
+        edge.reset()
+        edge.moveTo(p1x, p1y)
+        edge.cubicTo(p1x + cos(a1 - pi / 2) * h1, p1y + sin(a1 - pi / 2) * h1,
+            p3x + cos(a3 + pi / 2) * h2, p3y + sin(a3 + pi / 2) * h2, p3x, p3y)
+        edge.moveTo(p4x, p4y)
+        edge.cubicTo(p4x + cos(a4 - pi / 2) * h2, p4y + sin(a4 - pi / 2) * h2,
+            p2x + cos(a2 + pi / 2) * h1, p2y + sin(a2 + pi / 2) * h1, p2x, p2y)
+        rimPaint.strokeWidth = dp(1f)
+        if (Palette.RIM) rimPaint.shader = android.graphics.LinearGradient(0f, cy - r1, 0f, cy + r1,
+            intArrayOf(0xB8FFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+            android.graphics.Shader.TileMode.CLAMP)
+        else { rimPaint.shader = null; rimPaint.color = Palette.BORDER }
+        if (stretch < 0.85f) c.drawPath(edge, rimPaint)
+        c.restore()
+    }
+
     private fun restingFace() = when {
         readingMini -> Face.MINI
         mediaOn -> Face.MEDIA
@@ -615,7 +815,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var vt: VelocityTracker? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private val longPress = Runnable {
-        if (!moved) { Haptics.long(card); host.islandCommand("newtab") }
+        if (!moved) { Haptics.long(card); host.islandOpenActions() }
     }
 
     private fun gesture(e: MotionEvent) {
@@ -746,6 +946,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             shStats.forEach { it.setTextColor(if (incog && Palette.light) ink else Palette.ACCENT) }
         }
         (bubble.background as GradientDrawable).setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
+        (plus.background as GradientDrawable).setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
+        neckPaint.color = if (incog) Palette.SOLID_INCOG else Palette.SOLID
+        addrBg.setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
+        plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         // the site's colour, lifted a little so it glows on the black pill
         val glow = loaderColor().let { c ->
             Color.argb(0xB3, Color.red(c) + (255 - Color.red(c)) / 5, Color.green(c) + (255 - Color.green(c)) / 5, Color.blue(c) + (255 - Color.blue(c)) / 5)
@@ -982,21 +1186,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
-    /** One quick-action tile (also used by the tabs page's arc). */
-    fun actionCell(a: Action, rank: Int = -1) = LinearLayout(context).apply {
+    private fun actionCell(a: Action) = LinearLayout(context).apply {
         orientation = VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-        // Now Bar tile: wide and soft; an action that is on glows in the clock's sky colours.
-        // rank >= 0 (tabs page arc): every tile in the sky's colour family, drifting a little further
-        // in hue the further it sits from the middle, so the arc reads as one gradient.
-        val colourful = rank >= 0
-        val sky = if (colourful) FloatArray(3).also { Color.colorToHSV(Kit.sky()[0], it) }.let { hsv ->
-            val h = (hsv[0] + ((rank + 1) / 2) * 14f + 360f) % 360f
-            intArrayOf(Color.HSVToColor(floatArrayOf(h, 0.55f, 0.95f)), Color.HSVToColor(floatArrayOf((h + 22f) % 360f, 0.7f, 0.62f)))
-        } else Kit.sky()
-        val fg = if (a.on || colourful) Color.WHITE else ink
+        // Now Bar tile: wide and soft; an action that is on glows in the clock's sky colours
+        val sky = Kit.sky()
+        val fg = if (a.on) Color.WHITE else ink
         val glyph = icon(a.icon, 24f, fg)
         val tile = FrameLayout(context).apply {
-            background = if (a.on || colourful) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(sky[0], sky[1])).apply { cornerRadius = dp(17f) }
+            background = if (a.on) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(sky[0], sky[1])).apply { cornerRadius = dp(17f) }
                 else rounded(raised, dp(17f))
             addView(glyph, FrameLayout.LayoutParams(dpi(25f), dpi(25f), Gravity.CENTER))
         }

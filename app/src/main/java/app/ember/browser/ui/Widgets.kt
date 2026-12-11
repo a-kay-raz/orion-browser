@@ -204,10 +204,10 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     }
 
     /** A white line icon on [color] (downloads, done, prompts). */
-    fun setIcon(color: Int, res: Int) {
+    fun setIcon(color: Int, res: Int, tint: Int = Color.WHITE) {
         bg.setColor(color)
         img.setImageResource(res)
-        img.imageTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+        img.imageTintList = android.content.res.ColorStateList.valueOf(tint)
         img.scaleX = 0.8f; img.scaleY = 0.8f
         img.visibility = VISIBLE; letter.visibility = GONE; art.visibility = GONE
         lastIcon = null

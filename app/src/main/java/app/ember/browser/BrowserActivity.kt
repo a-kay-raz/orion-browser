@@ -182,6 +182,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         downloads = Downloads(this, this)
         suggestions = Suggestions(this) { island.setSuggestCount(it.size) }
+        suggestions.iconFor = { h ->
+            val e = Prefs.searchEngine
+            if (Uri.parse(e.search).host?.removePrefix("www.") == h) EngineIcons.get(this, e) {}
+            else tabs.firstOrNull { it.favicon != null && it.host?.removePrefix("www.")?.removePrefix("m.") == h }?.favicon
+        }
         island.suggestList.adapter = suggestions
         island.suggestList.setOnItemClickListener { _, v, pos, _ ->
             Haptics.tap(v)
@@ -365,6 +370,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val logo = EngineIcons.get(this, e) { updateIsland() }
         island.setEngine(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo)
         island.engineOnIdle = t.isHome
+        island.setHomeKey(if (t.isHome) t.id else -1L)
         updateNav()
         island.setTabCount(tabs.size)
         swipe.isEnabled = !t.isHome && t.internal == null
@@ -515,16 +521,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     override fun islandSwipeTab(dir: Int) {
+        if (tabs.size < 2) { island.flash(if (dir > 0) "No more tabs →" else "← No more tabs"); return }
         val i = tabs.indexOf(current)
-        val n = i + dir
-        val target = tabs.getOrNull(n) ?: run {
-            // past the last (or first) tab: a new tab there, with a firm double-tap so it's felt.
-            // An empty home tab already is a new tab: just the tap.
-            Haptics.confirm(island)
-            val cur = current
-            if (cur != null && cur.isHome && cur.webView?.canGoBack() != true) return
-            Tab(nextId++, HOME_URL).also { if (dir < 0) tabs.add(0, it) else tabs.add(it) }
-        }
+        val n = (i + dir + tabs.size) % tabs.size
+        val target = tabs[n]
         // the page slides with the gesture
         val w = webContainer.width.toFloat()
         webContainer.animate().translationX(-dir * w * 0.12f).alpha(0f).setDuration(120).withEndAction {
@@ -538,7 +538,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         current?.let { captureThumb(it) }
         island.rest()
         Kit.lightBars(this, Palette.walletLight)
-        wallet.setActions(actions().mapIndexed { i, a -> island.actionCell(a, rank = i) })
         wallet.show(tabs.map { cardInfo(it) }, current?.id ?: -1)
     }
 
@@ -558,8 +557,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     override fun islandCommand(id: String) {
-        // from the tabs page's arc: back to the page first, then act on it
-        if (wallet.showing) { wallet.dismiss { islandCommand(id) }; return }
         val t = current
         if (id.startsWith("engine:")) {
             runCatching { SearchEngine.valueOf(id.removePrefix("engine:")) }.getOrNull()?.let { Prefs.searchEngine = it }
