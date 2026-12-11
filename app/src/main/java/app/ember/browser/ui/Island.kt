@@ -692,6 +692,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         homeKey = key
         val gap = if (key >= 0) 8f else 5f
         if (gap != plusGap) { plusGap = gap; applyDrop(); if (!face.big) resize() }
+        if (mediaOn && !face.big && face != Face.FLASH) setFace(restingFace())
         if (key < 0 || dropWant == 0f) return
         if (dropT < 0.05f) { spring(DROP, 0f, from = 0f); emerge() }
         else spring(DROP, 0f, 700f, 1f) { if (dropWant > 0f) emerge() }
@@ -805,7 +806,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun restingFace() = when {
         readingMini -> Face.MINI
-        mediaOn -> Face.MEDIA
+        mediaOn && homeKey < 0 -> Face.MEDIA   // the home page stays a plain pill, even with music on
         else -> Face.IDLE
     }
 
