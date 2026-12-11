@@ -12,8 +12,8 @@ Orion is about 3 MB. It uses the Android System WebView that is already on your 
 ## Using it
 
 <p align="center">
-  <video src="https://github.com/gouravraghuwanshi/orion-browser/raw/main/docs/demo.mp4" width="270" controls muted loop playsinline></video>
-  <br><a href="docs/demo.mp4">Watch the demo (MP4)</a>
+  <img src="docs/demo.gif" width="270" alt="Orion demo">
+  <br><a href="docs/demo.mp4">Watch the full demo (MP4, with smooth playback)</a>
 </p>
 
 
