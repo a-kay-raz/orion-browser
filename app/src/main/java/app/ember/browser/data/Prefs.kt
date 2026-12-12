@@ -62,10 +62,18 @@ object Prefs {
 
     /** Home screen widgets (all off by default: a clean home). They live in one swipeable stack. */
     val WIDGETS = listOf(
-        "crushed" to "Ads crushed", "moon" to "Moon tonight", "note" to "Sticky note", "back" to "Jump back in",
+        "crushed" to "Ads crushed", "moon" to "Moon tonight", "note" to "Sticky note", "back" to "Jump back in", "later" to "Read later",
     )
     fun widgetOn(id: String) = p.getBoolean("w_$id", false)
     fun setWidget(id: String, on: Boolean) = p.edit().putBoolean("w_$id", on).apply()
+
+    /** Pages saved for later (swipe the pill down): JSON [{u, t}], newest first. */
+    var readLater: List<Pair<String, String>>
+        get() = runCatching {
+            val a = org.json.JSONArray(p.getString("later", "[]"))
+            (0 until a.length()).map { a.getJSONObject(it).let { o -> o.getString("u") to o.optString("t") } }
+        }.getOrDefault(emptyList())
+        set(v) = p.edit().putString("later", org.json.JSONArray(v.take(30).map { org.json.JSONObject().put("u", it.first).put("t", it.second) }).toString()).apply()
 
     /** Favourite sites pinned to the home screen: JSON [{u, t}], at most [MAX_FAVS]. */
     const val MAX_FAVS = 6
@@ -107,6 +115,11 @@ object Prefs {
         get() = p.getBoolean("homeOnStart", true)
         set(v) = p.edit().putBoolean("homeOnStart", v).apply()
 
+    /** The version whose "What's new" was last shown ("" = never: a fresh install skips it). */
+    var seenVersion: String
+        get() = p.getString("seenVersion", "") ?: ""
+        set(v) = p.edit().putString("seenVersion", v).apply()
+
     var restoreTabs: Boolean
         get() = p.getBoolean("restoreTabs", true)
         set(v) = p.edit().putBoolean("restoreTabs", v).apply()
@@ -142,6 +155,11 @@ object Prefs {
     var httpsFirst: Boolean
         get() = p.getBoolean("httpsFirst", true)
         set(v) = p.edit().putBoolean("httpsFirst", v).apply()
+
+    /** Media keeps playing in the background with a notification, and videos pop out when you leave. */
+    var mediaPopup: Boolean
+        get() = p.getBoolean("mediaPopup", true)
+        set(v) = p.edit().putBoolean("mediaPopup", v).apply()
 
     /** The pill shrinks out of the way while you scroll down a page. */
     var shrinkWhileReading: Boolean

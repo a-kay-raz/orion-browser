@@ -195,7 +195,7 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         if (img.clipToOutline) img.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, v.width * 0.24f)
         }
-        letter.text = text
+        letter.text = text; letter.setTextColor(Color.WHITE)
         img.setImageBitmap(icon)
         img.visibility = if (icon != null) VISIBLE else GONE
         letter.visibility = if (icon != null) GONE else VISIBLE
@@ -204,6 +204,9 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     }
 
     /** A white line icon on [color] (downloads, done, prompts). */
+    /** The initial's colour (white by default). */
+    fun letterColor(c: Int) { letter.setTextColor(c) }
+
     fun setIcon(color: Int, res: Int, tint: Int = Color.WHITE) {
         bg.setColor(color)
         img.setImageResource(res)

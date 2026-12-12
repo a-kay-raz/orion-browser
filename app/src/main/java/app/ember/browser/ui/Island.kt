@@ -58,6 +58,8 @@ interface IslandHost {
     fun islandAddressSubmit(text: String)
     fun islandSwipeTab(dir: Int)
     fun islandOpenTabs()
+    /** Pill swiped down: save the page for later, or (on home) search. */
+    fun islandSwipeDown()
     fun islandMediaToggle()
     fun islandMediaTap()
     fun islandDownloadTap()
@@ -171,6 +173,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val bubble = FrameLayout(ctx)
     /** New tab: a small round twin of the pill on its right (hold = incognito). */
     private val plus = FrameLayout(ctx)
+    /** Where the + sits on screen (its centre), or null when it's tucked away. */
+    fun plusCenter(): IntArray? {
+        if (!plus.isShown || plus.width == 0 || plus.alpha < 0.5f) return null
+        val p = IntArray(2); plus.getLocationOnScreen(p)
+        return intArrayOf(p[0] + plus.width / 2, p[1] + plus.height / 2)
+    }
     private val plusIcon = ImageView(ctx).apply { setImageResource(R.drawable.ic_plus) }
 
     private val W = Spring.prop<Card>("w", { it.curW }, { v, x -> v.curW = x; v.applySize() })
@@ -301,8 +309,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             }
             false
         }
-        plus.setOnClickListener { Haptics.tap(it); host.islandCommand("newtab") }
-        plus.setOnLongClickListener { Haptics.long(it); host.islandCommand("incognito"); true }
+        plus.setOnClickListener { Haptics.tap(it); host.islandCommand(if (scanMode) "scan" else "newtab") }
+        plus.setOnLongClickListener { Haptics.long(it); host.islandCommand("plusmenu"); true }
         addView(plus, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = -dpi(PILL_H) })
         setWillNotDraw(false)
         postDelayed({ updatePlus() }, 420)  // after the window opens, so the drip is seen
@@ -441,7 +449,21 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val prev = iconButton(R.drawable.ic_chevron_down, 38f, filled = false).apply { rotation = 180f }
         val next = iconButton(R.drawable.ic_chevron_down, 38f, filled = false)
         val close = iconButton(R.drawable.ic_close, 38f, filled = false)
-        addFace(Face.FIND, LinearLayout(context).apply {
+        addFace(Face.FIND, object : LinearLayout(context) {
+            // swipe the find bar: left = next match, right = previous
+            private var fx = 0f; private var swiped = false
+            override fun onInterceptTouchEvent(e: MotionEvent): Boolean {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { fx = e.rawX; swiped = false }
+                    MotionEvent.ACTION_MOVE -> if (!swiped && abs(e.rawX - fx) > dp(48f)) {
+                        swiped = true; Haptics.tick(this); host.islandFindNext(e.rawX < fx); return true
+                    }
+                }
+                return false
+            }
+            @SuppressLint("ClickableViewAccessibility")
+            override fun onTouchEvent(e: MotionEvent) = true
+        }.apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(dpi(4f), dpi(4f), dpi(4f), dpi(4f))
             addView(findField, LayoutParams(0, -1, 1f)); addView(prev); addView(next); addView(close)
         })
@@ -687,7 +709,24 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var homeKey = -1L
     /** Gap between the pill and the + : roomier on the dark home screen, snug over a (usually light) page. */
     private var plusGap = 8f
+    /** On the home page the + has nothing to add (it already is a new tab): it bursts into a QR scanner. */
+    private var scanMode = false
+    private fun setScan(on: Boolean) {
+        if (on == scanMode) return
+        scanMode = on
+        plus.contentDescription = if (on) "Scan a QR code" else "New tab"
+        plusIcon.animate().cancel()
+        plusIcon.animate().rotation(if (on) 135f else -135f).scaleX(0f).scaleY(0f).setDuration(140).withEndAction {
+            plusIcon.setImageResource(if (on) R.drawable.ic_scan else R.drawable.ic_plus)
+            plusIcon.rotation = 0f
+            plusIcon.spring(Spring.SCALE_X, 1f, 420f, 0.42f, from = 0.2f); plusIcon.spring(Spring.SCALE_Y, 1f, 420f, 0.42f, from = 0.2f)
+            // the button itself bursts a little as the new icon lands
+            plus.spring(Spring.SCALE_X, 1f, 500f, 0.35f, from = 1.22f); plus.spring(Spring.SCALE_Y, 1f, 500f, 0.35f, from = 1.22f)
+        }.start()
+    }
+
     fun setHomeKey(key: Long) {
+        setScan(key >= 0)
         if (key == homeKey) return
         homeKey = key
         val gap = if (key >= 0) 8f else 5f
@@ -862,7 +901,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                         brL.hot = false; brR.hot = false; Haptics.open(card); host.islandOpenTabs()
                     }
                     dy > dp(40f) || (vy > fling && dy > dp(16f)) -> {
-                        brL.hot = false; brR.hot = false; Haptics.open(card); openAddress("")
+                        brL.hot = false; brR.hot = false; Haptics.open(card); host.islandSwipeDown()
                     }
                     !moved -> { brL.hot = false; brR.hot = false; tap(e) }
                     else -> { brL.hot = false; brR.hot = false }
@@ -963,6 +1002,16 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     fun setLoading(on: Boolean) { card.loading = on }
+
+    /** Page loading: a light wash of the site's colour fills the pill left to right (downloads win). */
+    fun setProgress(p: Int) {
+        if (downloadOn) return
+        if (p in 1..99) {
+            main.removeCallbacks(idleFillOut)
+            if (idleFill.p == 0f) { idleFill.animate().cancel(); idleFill.alpha = 0.45f }
+            idleFill.animateTo(p / 100f)
+        } else if (idleFill.p > 0f) { idleFill.animateTo(1f); main.removeCallbacks(idleFillOut); main.postDelayed(idleFillOut, 280) }
+    }
 
     fun setTabCount(n: Int) {
         val t = if (n > 99) ":D" else n.toString()
@@ -1106,9 +1155,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     /** A question inside the island (permissions, open in app, downloads). Dismissing = no. */
-    fun ask(icon: String, title: String, sub: String, no: String, yes: String, cb: (Boolean) -> Unit) {
+    /** timeoutMs > 0: a passing offer (not a question that must be answered) that quietly goes away. */
+    fun ask(icon: String, title: String, sub: String, no: String, yes: String, timeoutMs: Long = 0, cb: (Boolean) -> Unit) {
         pendingAsk?.invoke(false)
         pendingAsk = cb
+        if (timeoutMs > 0) main.postDelayed({ if (pendingAsk === cb && face == Face.ASK) answer(false) }, timeoutMs)
         val bg = loaderColor()
         val light = (0.2126 * Color.red(bg) + 0.7152 * Color.green(bg) + 0.0722 * Color.blue(bg)) / 255 > 0.6
         val fg = if (light) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()

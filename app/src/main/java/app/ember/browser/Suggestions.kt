@@ -94,7 +94,9 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
             gravity = android.view.Gravity.CENTER_VERTICAL
             // the pill's wide site tile (colour + letter or logo), in a column above the field's logo tile
             setPadding(dp(5), dp(9), dp(14), dp(9))
-            addView(app.ember.browser.ui.FavView(ctx, app.ember.browser.ui.Island.TILE_H, 8f, 13f, widthDp = app.ember.browser.ui.Island.TILE_W))
+            // a small rounded icon tile: the logo, or the initial in the site's colour on a faint wash of it
+            addView(app.ember.browser.ui.FavView(ctx, 34f, 10f, 15f).apply { melt = false },
+                LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(8) })
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL
                 setPadding(dp(10), 0, 0, 0)
@@ -108,14 +110,17 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
         val host = uri?.host?.removePrefix("www.")?.removePrefix("m.")
         when {
             s.cmd != null -> tile.setIcon(Palette.ACCENT, R.drawable.ic_chevron_right)
-            // searches: the quiet graphite tile the field's logo sits on
-            host.isNullOrEmpty() -> tile.setIcon(if (Palette.light) 0xFFE9E9EB.toInt() else 0xFF2C2C2E.toInt(), R.drawable.ic_search, ink)
+            // searches: just a magnifier, no block
+            host.isNullOrEmpty() -> tile.setIcon(0, R.drawable.ic_search, soft)
             else -> {
                 // like a tab's tile: the site's colour and initial, or its logo when we have one
                 val name = host.split('.').let { if (it.size >= 2) it[it.size - 2] else it[0] }
                 // a logo goes on graphite, as in the pill (FavView turns white into graphite)
                 val icon = iconFor(host)
-                tile.set(if (icon != null) 0xFFFFFFFF.toInt() else Palette.forHost(uri.host), name.take(1).uppercase(), icon)
+                val c = Palette.forHost(uri.host)
+                tile.set(if (icon != null) (if (Palette.light) 0xFFF0F0F2.toInt() else 0xFF232325.toInt()) else (c and 0x00FFFFFF) or 0x38000000,
+                    name.take(1).uppercase(), icon)
+                if (icon == null) tile.letterColor(c)
             }
         }
         val texts = row.getChildAt(1) as LinearLayout

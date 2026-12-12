@@ -84,6 +84,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         section()
         row(R.drawable.ic_palette, PURPLE, "Theme", Prefs.theme.label) { pickTheme() }
         toggle(R.drawable.ic_reader, ORANGE, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
+        toggle(R.drawable.ic_play, ORANGE, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
         toggle(R.drawable.ic_moon, GREY, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it }
 
         section()

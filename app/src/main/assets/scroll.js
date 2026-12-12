@@ -21,7 +21,18 @@ function tappable(f){return f.matches(TAP)||!!f.querySelector(TAP)||!!(f.shadowR
 function hasBar(){var H=innerHeight,W=innerWidth;if(!H||!W||!document.elementsFromPoint)return 0;
 var xs=[.3,.5,.7],ys=[8,28,48];for(var i=0;i<3;i++)for(var j=0;j<3;j++){var els=document.elementsFromPoint(W*xs[i],H-ys[j]);
 for(var k=0;k<els.length&&k<8;k++){var f=fixedAnc(els[k]);if(!f)continue;var r=f.getBoundingClientRect();
-if(r.bottom>=H-60&&r.height>16&&r.height<H*.45&&r.width>W*.3&&(tappable(f)||(r.width>W*.8&&r.bottom>=H-4&&r.height<130)))return Math.round(H-Math.max(r.top,0))}}return 0}
+if(r.bottom>=H-60&&r.height>16&&r.height<H*.45&&r.width>W*.3&&(tappable(f)||(r.width>W*.8&&r.bottom>=H-4&&r.height<130)))return Math.round(H-Math.max(r.top,0))}}return stuck(H,W,xs,ys)}
+// App-like pages (the page itself never scrolls: LinkedIn, Wordle) lay their buttons out at the
+// bottom without position:fixed. A button under the pill that no scrolling can move away counts as a
+// bar; the pill rises above the whole block it sits in (Wordle's keyboard, not just its last row).
+function stuck(H,W,xs,ys){var se=document.scrollingElement;if(!se||se.scrollHeight>H+2)return 0;
+for(var i=0;i<3;i++)for(var j=0;j<3;j++){var els=document.elementsFromPoint(W*xs[i],H-ys[j]);
+for(var k=0;k<els.length&&k<4;k++){var el=els[k].closest&&els[k].closest(TAP);if(!el||el.getBoundingClientRect().height>=H*.45)continue;
+var n=el.parentElement,ok=true;while(n&&n!==document.body){var cs=getComputedStyle(n);
+if(/(auto|scroll)/.test(cs.overflowY)&&n.scrollHeight>n.clientHeight+2){if(n.scrollTop+n.clientHeight<n.scrollHeight-2)ok=false;break}n=n.parentElement}
+if(!ok)continue;var b=el,p=el.parentElement;while(p&&p!==document.body){var r=p.getBoundingClientRect();
+if(r.height>=H*.45||r.bottom<H-60||r.width<W*.3)break;b=p;p=p.parentElement}
+var top=b.getBoundingClientRect().top;if(H-top>16)return Math.round(H-Math.max(top,0))}}return 0}
 function check(){qt=0;var v=hasBar();if(Math.abs(v-lb)>2){lb=v;try{__emberScroll.bar(v)}catch(_){}}}
 function soon(d){if(!qt&&!document.hidden)qt=setTimeout(check,d||600)}
 addEventListener('DOMContentLoaded',function(){soon(300);try{new MutationObserver(function(){soon()}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden']})}catch(_){}});
