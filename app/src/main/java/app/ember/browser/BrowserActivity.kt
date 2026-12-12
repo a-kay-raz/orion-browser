@@ -310,6 +310,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         CookieManager.getInstance().flush()
     }
 
+    // In the background (screen off, another app), playing media is held: the page can't pause it
+    // by itself. Back on screen, the page is in charge again.
+    private fun holdMedia(on: Boolean) {
+        val w = mediaTab?.webView ?: return
+        if (on && (!Prefs.mediaPopup || !mediaPlaying)) return
+        w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h']($on)", null)
+    }
+    override fun onStop() { super.onStop(); holdMedia(true) }
+    override fun onStart() { super.onStart(); holdMedia(false) }
+
     override fun onDestroy() {
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
@@ -1027,9 +1037,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // a fresh install (installed = last updated) has nothing "new" to show
         if (seen == v || info.firstInstallTime == info.lastUpdateTime || isFinishing) return
         val items = listOf(
+            Triple(R.drawable.ic_play, "YouTube pops out", "Swipe home while a video plays: it keeps going in a floating window, even YouTube"),
             Triple(R.drawable.ic_scan, "Scan QR codes", "Tap the scan button on the home screen"),
             Triple(R.drawable.ic_bookmark, "Read later", "Swipe the pill down on any page to save it"),
-            Triple(R.drawable.ic_play, "Music & videos", "Keep playing in the background, pop out videos, lock-screen controls"),
+            Triple(R.drawable.ic_bell, "Lock-screen controls", "Music and videos keep playing in the background"),
             Triple(R.drawable.ic_reader, "Reader, book style", "Paper by day, sepia at night, with reading time"),
             Triple(R.drawable.ic_link, "Clean links", "Copied and shared links lose their tracking junk"),
             Triple(R.drawable.ic_find, "Find, swipeable", "Swipe the find bar for the next match"),
