@@ -100,20 +100,35 @@ body{min-height:100vh}
 @media (prefers-color-scheme:dark){#note{background:linear-gradient(160deg,#3A3220,#2A2414)}#note .ta{color:#FFE9A8}#note .lbl{color:#C9A94A}}
 .incog #note .ta{color:#FFE9A8}.incog #note .lbl{color:#C9A94A}
 #plain{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;color:var(--soft);transition:transform .35s cubic-bezier(.2,.9,.3,1.25);overflow:hidden}
-#glow{position:fixed;inset:-20% -30% auto;height:75vh;pointer-events:none;opacity:.9;filter:blur(10px);transition:background 1s}
-#pmark{position:relative;margin-top:16vh;color:var(--ink);opacity:.55;display:flex;align-items:center;gap:8px;font:700 11px system-ui;letter-spacing:.24em}
-@font-face{font-family:Unb;src:url(fonts/Unbounded.ttf);font-weight:200 900}
-@font-face{font-family:Fred;src:url(fonts/Fredoka.ttf);font-weight:300 700}
-@font-face{font-family:Bric;src:url(fonts/BricolageGrotesque.ttf);font-weight:200 800;font-stretch:75% 100%}
-/* the clock: three styles, tap to switch */
-#pclock{position:relative;margin-top:18px;color:var(--ink);user-select:none;-webkit-user-select:none;text-align:center;
+@font-face{font-family:Unb;src:url(fonts/Unbounded.ttf);font-weight:200 900;font-display:block}
+@font-face{font-family:Fred;src:url(fonts/Fredoka.ttf);font-weight:300 700;font-display:block}
+@font-face{font-family:Bric;src:url(fonts/BricolageGrotesque.ttf);font-weight:200 800;font-stretch:75% 100%;font-display:block}
+@font-face{font-family:Neon;src:url(fonts/Monoton.ttf);font-display:block}
+@font-face{font-family:Serif;src:url(fonts/DMSerifItalic.ttf);font-display:block}
+@font-face{font-family:Mono;src:url(fonts/MajorMono.ttf);font-display:block}
+@font-face{font-family:Retro;src:url(fonts/Shrikhand.ttf);font-display:block}
+/* the clock: seven styles, tap to switch. Hidden until its font is in, so it never flashes a fallback. */
+#pclock,#pdate{transition:opacity .25s}
+body:not(.fonts) #pclock,body:not(.fonts) #pdate{opacity:0}
+#pclock.st-neon{font:400 92px/1 Neon;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;padding:0 6px}
+#pclock.st-serif{font:400 140px/1 Serif;letter-spacing:-3px}
+.st-serif .m{color:var(--acc2)} .st-serif .c{opacity:.35;margin:0 2px}
+#pclock.st-mono{font:400 84px/1 Mono;letter-spacing:4px}
+.st-mono .c{color:var(--acc2);animation:blinkdot 2s ease-in-out infinite}
+#pclock.st-retro{font:400 104px/1 Retro;transform:rotate(-4deg);background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;padding:0 12px 10px}
+#pdate.d-neon .a,#pdate.d-mono .a{font:400 22px Mono;letter-spacing:.12em;color:var(--acc2)}
+#pdate.d-neon .b,#pdate.d-mono .b{font:400 15px Mono;letter-spacing:.14em;color:var(--soft)}
+#pdate.d-serif .a,#pdate.d-retro .a{font:400 30px Serif;color:var(--ink)}
+#pdate.d-serif .b,#pdate.d-retro .b{font:400 18px Serif;color:var(--soft)}
+#pdate.d-retro .a{font:400 26px Retro;color:var(--acc2)}
+#pclock{position:relative;margin-top:calc(16vh + 34px);color:var(--ink);user-select:none;-webkit-user-select:none;text-align:center;
   font-variant-numeric:tabular-nums;min-height:150px;display:flex;align-items:center;justify-content:center}
 #pclock.pop{animation:pop .55s cubic-bezier(.2,1.7,.4,1)}
 @keyframes pop{0%{transform:scale(.8) rotate(-3deg);opacity:.3}100%{transform:none;opacity:1}}
 #pclock.st-stack{font:900 132px/.84 Unb;letter-spacing:-7px;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;
-  padding:0 10px 8px;filter:drop-shadow(0 10px 30px var(--glowc))}
+  padding:0 10px 8px}
 #pclock.st-bubble{font:700 108px/1 Fred;display:flex;align-items:center;letter-spacing:-2px}
-.st-bubble i{font-style:normal;display:inline-block;animation:wob .9s cubic-bezier(.2,1.6,.4,1) both;text-shadow:0 8px 24px var(--glowc)}
+.st-bubble i{font-style:normal;display:inline-block;animation:wob .9s cubic-bezier(.2,1.6,.4,1) both}
 .st-bubble b{display:flex;flex-direction:column;gap:16px;margin:0 8px}
 .st-bubble b u{width:13px;height:13px;border-radius:50%;background:var(--ink);opacity:.45;display:block;animation:blinkdot 2s ease-in-out infinite}
 @keyframes wob{0%{transform:translateY(26px) rotate(var(--r)) scale(.5);opacity:0}100%{transform:rotate(var(--r));opacity:1}}
@@ -155,6 +170,15 @@ html[data-theme=black] .slide.note{background:linear-gradient(160deg,#3A3220,#26
 .slide.note .k{color:#9A7B10}
 #ta{flex:1;height:100%;outline:none;font:500 17px/1.35 Fred;white-space:pre-wrap;word-break:break-word;overflow:auto}
 #ta:empty::before{content:attr(data-ph);opacity:.55}
+/* writing: the note lifts out of the stack into a full card above the keyboard */
+#ntools{display:none;gap:8px;margin-left:auto}
+#ntools button{font:600 13px Fred;border:0;border-radius:999px;padding:6px 12px;background:#0000001a;color:inherit}
+html[data-theme=black] #ntools button{background:#ffffff1f}
+body.noting .slide.note{position:fixed;left:12px;right:12px;top:12px;bottom:12px;width:auto;height:auto;z-index:60;
+  animation:lift .35s cubic-bezier(.2,1.4,.4,1);box-shadow:0 20px 60px #0008}
+body.noting #ntools{display:flex}
+body.noting #ta{font-size:19px}
+@keyframes lift{0%{transform:translateY(40px) scale(.92);opacity:.4}100%{transform:none;opacity:1}}
 .slide .tile{width:58px;height:42px;border-radius:12px;display:grid;place-items:center;font:700 18px Unb;color:#fff;flex:none}
 .slide .big2{font:700 18px/1.2 Unb;margin-top:6px;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
 #moonc{width:84px;height:84px;flex:none}
@@ -175,8 +199,7 @@ html[data-theme=paper] .slide .n{background:none;color:#111}
 </style></head>
 <body>
 <div id="pull"><span id="pi">↓</span><span id="pt">Pull to search</span></div>
-<div id="plain"><div id="glow"></div>
-  <div id="pmark"><svg viewBox="22 32 64 44" width="22" height="15"><path fill="currentColor" d="M34.5,51C36.50,59.00 36.50,59.00 44.5,61C36.50,63.00 36.50,63.00 34.5,71C32.50,63.00 32.50,63.00 24.5,61C32.50,59.00 32.50,59.00 34.5,51ZM54,41C56.60,51.40 56.60,51.40 67,54C56.60,56.60 56.60,56.60 54,67C51.40,56.60 51.40,56.60 41,54C51.40,51.40 51.40,51.40 54,41ZM73.5,37C75.50,45.00 75.50,45.00 83.5,47C75.50,49.00 75.50,49.00 73.5,57C71.50,49.00 71.50,49.00 63.5,47C71.50,45.00 71.50,45.00 73.5,37Z"/></svg>ORION</div>
+<div id="plain">
   <div id="pclock">--:--</div><div id="pdate"></div>
   <!-- one widget card you swipe through (One UI's stacked widgets) -->
   <div id="stack"><div id="slides"></div><div id="dots"></div></div>
@@ -206,14 +229,11 @@ function tick(){
   const d=new Date(), h=d.getHours(), m=d.getMinutes();
   drawClock(String(h).padStart(2,'0'), String(m).padStart(2,'0'), h+m/60);
   drawDate(d);
-  // a soft glow at the top that follows the sky: dawn, day, dusk, night
-  const [a,b]=phaseOfDay(h+m/60), dark=isDark();
-  $('glow').style.background='radial-gradient(60% 55% at 50% 0%,'+(dark?a:b)+'cc,'+(dark?b:a)+'33 55%,transparent 75%)';
-  $('glow').style.opacity=D.theme==='paper'?0:(dark?.55:.35);
 }
 
 /* ---------- the big clock ---------- */
-const STYLES=['stack','bubble','breathe'];
+const STYLES=['stack','bubble','breathe','neon','serif','mono','retro'];
+const FONT={stack:'900 40px Unb',bubble:'700 40px Fred',breathe:'800 40px Bric',neon:'40px Neon',serif:'40px Serif',mono:'40px Mono',retro:'40px Retro'};
 let clockStyle=localStorage.getItem('clock')||'stack', lastClock='';
 // text-friendly colours that follow the sky: night, dawn, morning, day, dusk, evening
 function skyInk(h){
@@ -238,7 +258,8 @@ function drawClock(hh,mm,hf){
     const C=dark?['#FF9EBE','#FFD06B','#84E3B4','#9DBBFF']:['#FF4F86','#FFA51F','#21B573','#4A7BFF'], R=[-8,6,-5,9];
     const d=(hh+mm).split('').map((x,i)=>'<i style="color:'+C[i]+';--r:'+R[i]+'deg;animation-delay:'+(i*70)+'ms">'+x+'</i>');
     el.innerHTML=d[0]+d[1]+'<b><u></u><u></u></b>'+d[2]+d[3];
-  } else el.innerHTML='<span class="h">'+hh+'</span><span class="m">'+mm+'</span>';
+  } else if(clockStyle==='breathe') el.innerHTML='<span class="h">'+hh+'</span><span class="m">'+mm+'</span>';
+  else el.innerHTML='<span class="h">'+hh+'</span><span class="c">:</span><span class="m">'+mm+'</span>';
 }
 let lastDate='';
 function drawDate(d){
@@ -283,9 +304,13 @@ function slide(id){
     return '<div class="slide" data-s="crushed"><div class="n" id="crush">0</div><div><div class="k">Ads crushed</div><div class="v">'+
       (n?'≈ '+(mb>=1024?(mb/1024).toFixed(1)+' GB':mb.toFixed(mb<10?1:0)+' MB')+' of junk never loaded':'Browse a bit and watch it climb')+'</div></div></div>' }
   if(id==='moon') return '<div class="slide" data-s="moon"><canvas id="moonc" width="128" height="128"></canvas><div><div class="k">Tonight</div><div class="big2" id="mn"></div><div class="v" id="ms" style="font-weight:500;color:var(--soft);font-size:12.5px"></div></div></div>';
-  if(id==='note') return '<div class="slide note" data-s="note"><div style="display:flex;flex-direction:column;gap:6px;flex:1;height:100%"><div class="k">Note</div><div id="ta" contenteditable="true" data-ph="Tap to jot something down…"></div></div></div>';
+  if(id==='note') return '<div class="slide note" data-s="note"><div style="display:flex;flex-direction:column;gap:6px;flex:1;height:100%;min-height:0"><div style="display:flex;align-items:center"><div class="k">Note</div><div id="ntools"><button id="nlist">⬜ List</button><button id="ndone">Done</button></div></div><div id="ta" contenteditable="plaintext-only" data-ph="Tap to jot something down…"></div></div></div>';
   if(id==='back'){ const t=(D.tabs||[])[0]; if(!t) return '';
     return '<div class="slide" data-s="back" data-id="'+t.id+'"><div class="tile" style="background:'+t.c+'">'+esc(t.l)+'</div><div style="min-width:0"><div class="k">Jump back in</div><div class="big2">'+esc(t.t)+'</div></div></div>' }
+  if(id==='later'){ const L=D.later||[], n=D.laterN||0;
+    if(!n) return '<div class="slide" data-s="later0"><div class="tile" style="background:var(--raised);color:var(--ink)">🔖</div><div style="min-width:0"><div class="k">Read later</div><div class="v">Swipe the pill down on a page to save it</div></div></div>';
+    return '<div class="slide later" data-s="later" data-u="'+esc(L[0].u)+'"><div class="n">'+n+'</div><div style="min-width:0"><div class="k">Read later</div><div class="big2">'+esc(L[0].t||L[0].u)+'</div>'+
+      (L[1]?'<div class="v" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">then '+esc(L[1].t||L[1].u)+'</div>':'')+'</div></div>' }
   return '';
 }
 function countUp(el,to){ const t0=performance.now(), dur=900;
@@ -302,8 +327,9 @@ function render(){
     const n=$('slides').children.length;
     $('dots').innerHTML=n>1?Array.from({length:n},(_,i)=>'<i class="'+(i?'':'on')+'"></i>').join(''):'';
     if($('moonc')) moon();
-    const ta=$('ta'); if(ta){ ta.textContent=localStorage.getItem('note')||''; ta.addEventListener('input',()=>localStorage.setItem('note',ta.innerText)) }
+    const ta=$('ta'); if(ta) setupNote(ta);
     document.querySelectorAll('[data-s=back]').forEach(el=>el.onclick=()=>B&&B.tab(+el.dataset.id));
+    document.querySelectorAll('[data-s=later]').forEach(el=>el.onclick=()=>B&&B.later&&B.later(el.dataset.u));
     // favourites: an arc, highest in the middle, tilting outwards
     const m=(F.length-1)/2;
     $('favs').innerHTML=F.map((f,i)=>{ const t=m?(i-m)/m:0;
@@ -315,6 +341,37 @@ function render(){
   $('phint').style.display=(W.length||F.length)?'none':'flex';
   $('pht').textContent='Hold anywhere to add sites & widgets';
 }
+/* ---------- sticky note: lifts above the keyboard while writing; ⬜ lines are checkboxes ---------- */
+function setupNote(ta){
+  const save=()=>localStorage.setItem('note',ta.textContent);
+  ta.textContent=localStorage.getItem('note')||'';
+  ta.addEventListener('input',save);
+  const tell=on=>{ try{ B&&B.noting&&B.noting(on) }catch(_){} };
+  ta.addEventListener('focus',()=>{ document.body.classList.add('noting'); tell(true) });
+  ta.addEventListener('blur',()=>setTimeout(()=>{ if(document.activeElement!==ta){ document.body.classList.remove('noting'); tell(false) } },150));
+  const lineStart=()=>{ const sel=getSelection(); if(!sel.rangeCount) return ''; const r=document.createRange(); r.setStart(ta,0); r.setEnd(sel.focusNode,sel.focusOffset);
+    const t=r.toString(); return t.slice(t.lastIndexOf('\n')+1) };
+  const put=t=>document.execCommand('insertText',false,t);
+  $('nlist').addEventListener('mousedown',e=>e.preventDefault()); // keep the keyboard up
+  $('nlist').addEventListener('click',()=>{ ta.focus(); const l=lineStart(); put(l.length?'\n⬜ ':'⬜ '); save() });
+  $('ndone').addEventListener('click',()=>{ ta.blur(); document.body.classList.remove('noting'); tell(false) });
+  // Enter on a checkbox line starts the next one; Enter on an empty one ends the list
+  ta.addEventListener('beforeinput',e=>{
+    if(e.inputType!=='insertParagraph'&&e.inputType!=='insertLineBreak') return;
+    const l=lineStart(); if(!/^[⬜✅] /.test(l)) return;
+    e.preventDefault();
+    if(l.trim().length<=1){ for(let i=0;i<l.length;i++) document.execCommand('delete'); put('\n') } else put('\n⬜ ');
+    save();
+  });
+  // a tap on a box ticks it
+  ta.addEventListener('click',e=>{
+    const r=document.caretRangeFromPoint&&document.caretRangeFromPoint(e.clientX,e.clientY); if(!r||r.startContainer.nodeType!==3) return;
+    const n=r.startContainer, t=n.textContent;
+    for(const i of [r.startOffset,r.startOffset-1]){ if(i<0||i>=t.length) continue; const c=t[i];
+      if((c==='⬜'||c==='✅')&&(i===0||t[i-1]==='\n')){ n.textContent=t.slice(0,i)+(c==='⬜'?'✅':'⬜')+t.slice(i+1); save(); if(navigator.vibrate)navigator.vibrate(8); break } }
+  });
+}
+
 window.orionRefresh=render;
 $('slides').addEventListener('scroll',()=>{ const s=$('slides'), i=Math.round(s.scrollLeft/(s.clientWidth+10));
   document.querySelectorAll('#dots i').forEach((d,k)=>d.classList.toggle('on',k===i)) },{passive:true});
@@ -344,6 +401,8 @@ addEventListener('contextmenu',e=>e.preventDefault());
 
 /* ---------- go ---------- */
 render(); tick();
+function fontsIn(){ document.body.classList.add('fonts') }
+(document.fonts&&document.fonts.load?document.fonts.load(FONT[clockStyle]||FONT.stack):Promise.resolve()).then(fontsIn,fontsIn); setTimeout(fontsIn,700);
 setInterval(tick,1000*15);
 document.addEventListener('visibilitychange',()=>{ if(!document.hidden){ render(); tick() } });
 </script>

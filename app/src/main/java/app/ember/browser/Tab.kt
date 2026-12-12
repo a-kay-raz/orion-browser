@@ -35,6 +35,8 @@ class Tab(
     var backedHome = false
     /** When Back last went back a page, to spot a page that bounces straight forward again. */
     var backAt = 0L
+    /** Size of the video playing in this tab (0 = none / just audio), for the popup window. */
+    var videoW = 0; var videoH = 0
 
     /** Current top-level page URL, read from WebView IO threads for adblock decisions. */
     @Volatile var pageUrl: String? = url
@@ -84,6 +86,20 @@ class Tab(
 }
 
 object UrlUtil {
+    /** Tracking junk that rides along on shared links (utm_…, fbclid, gclid, si…). */
+    private val TRACKERS = Regex("^(utm_.*|fbclid|gclid|dclid|gbraid|wbraid|msclkid|yclid|twclid|ttclid|igshid|igsh|mc_cid|mc_eid|_ga|_gl|si|ref_src|ref_url|spm|share_id|mkt_tok)$", RegexOption.IGNORE_CASE)
+
+    /** The link without tracking parameters; anything that isn't a web link comes back as is. */
+    fun clean(url: String): String {
+        if (!url.startsWith("http")) return url
+        val u = runCatching { android.net.Uri.parse(url) }.getOrNull() ?: return url
+        val names = u.queryParameterNames
+        if (names.none { TRACKERS.matches(it) }) return url
+        val b = u.buildUpon().clearQuery()
+        names.filterNot { TRACKERS.matches(it) }.forEach { n -> u.getQueryParameters(n).forEach { b.appendQueryParameter(n, it) } }
+        return b.build().toString()
+    }
+
     private val SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
     /** Turns address-bar input into a URL: either the site the user typed, or a search. */

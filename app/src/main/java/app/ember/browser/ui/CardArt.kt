@@ -62,7 +62,7 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
         c.drawRect(0f, 0f, w, h, bloom)
         bloom.shader = RadialGradient(w, h, w * 0.7f, intArrayOf((c2 and 0x00FFFFFF) or 0x33000000, 0x00000000), null, Shader.TileMode.CLAMP)
         c.drawRect(0f, 0f, w, h, bloom)
-        if (kind != Kind.SITE) { // home & incognito: a few quiet stars
+        if (kind == Kind.INCOGNITO) { // incognito: a few quiet stars
             var s = 7919 + seed
             for (k in 0 until 14) {
                 s = (s * 1103515245 + 12345) and 0x7FFFFFFF

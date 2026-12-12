@@ -183,7 +183,12 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     }
 
     /** Move every card to where it belongs. animate=false for scrolling (exact tracking). */
+    private var lastOff = 0f
+    private val untilt = Runnable { cards.forEach { it.spring(Spring.ROT_X, 0f, 300f, 0.6f) } }
     private fun layoutCards(animate: Boolean, skip: View? = null) {
+        val tilt = if (animate) 0f else ((offset - lastOff) * 0.35f).coerceIn(-7f, 7f)
+        lastOff = offset
+        if (tilt != 0f) { main.removeCallbacks(untilt); main.postDelayed(untilt, 90) }
         for (c in cards) {
             if (c === skip) continue
             val t = target(c)
@@ -195,6 +200,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             } else {
                 c.stopSprings()
                 c.translationY = t.y; c.scaleX = t.scale; c.scaleY = t.scale; c.alpha = t.alpha
+                if (tilt != 0f) { c.cameraDistance = dp(2600f); c.rotationX = -tilt }
             }
         }
     }
@@ -289,7 +295,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val id = card.tag as Long
         Haptics.reject(card)
         card.stopSprings()
-        card.animate().translationX(dir * width * 1.15f).rotation(dir * 12f).alpha(0f).setDuration(210).withEndAction {
+        card.animate().translationX(dir * width * 0.9f).rotation(dir * 28f).scaleX(0.45f).scaleY(0.3f).alpha(0f)
+            .setInterpolator(android.view.animation.AnticipateInterpolator(0.8f)).setDuration(300).withEndAction {
             area.removeView(card)
         }.start()
         cards.remove(card)
@@ -334,11 +341,12 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         // logo: the favicon on a small white plate, like a brand mark on a card
         val logo: View = when {
             c.incognito -> Kit.icon(context, app.ember.browser.R.drawable.ic_incognito, ink, 22f)
-            c.home -> Kit.icon(context, app.ember.browser.R.drawable.ic_sparkles, ink, 22f)
+            // the same round + that drips out of the pill
+            c.home -> Kit.tile(context, app.ember.browser.R.drawable.ic_plus, Kit.sky()[1], 24f, 12f)
             else -> FavView(context, 24f, 7f, 12f).apply { set(if (c.icon != null) Color.WHITE else 0x33FFFFFF, c.letter, c.icon) }
         }
         top.addView(logo, LinearLayout.LayoutParams(dpi(24f), dpi(24f)))
-        val brand = when { c.incognito -> "Incognito"; c.home -> "Orion"; else -> c.host.removeSuffix(".com").removeSuffix(".org").substringAfterLast('.', c.host).let { _ ->
+        val brand = when { c.incognito -> "Incognito"; c.home -> "New tab"; else -> c.host.removeSuffix(".com").removeSuffix(".org").substringAfterLast('.', c.host).let { _ ->
             c.host.split('.').let { p -> if (p.size > 2 && (p[0].length == 2 || p[0] == "m" || p[0] == "www")) p[1] else p[0] } } }
         top.addView(TextView(context).apply {
             text = brand.replaceFirstChar { it.uppercase() }; textSize = 13.5f; setTextColor(ink); typeface = Kit.FUNKY

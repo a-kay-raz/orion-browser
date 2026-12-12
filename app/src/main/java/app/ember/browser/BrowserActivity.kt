@@ -147,6 +147,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
+        val k = PageScripts.TOGGLE
+        MediaService.onAction = { a -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null) } }
         root = findViewById(R.id.root)
         EmberApp.applyTheme(this)
         root.background = Kit.Colors(this).background()   // behind the status bar too: black, white or paper
@@ -185,7 +187,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         suggestions.iconFor = { h ->
             val e = Prefs.searchEngine
             if (Uri.parse(e.search).host?.removePrefix("www.") == h) EngineIcons.get(this, e) {}
-            else tabs.firstOrNull { it.favicon != null && it.host?.removePrefix("www.")?.removePrefix("m.") == h }?.favicon
+            else tabs.firstOrNull { it.favicon != null && it.host?.removePrefix("www.")?.removePrefix("m.") == h }?.favicon ?: savedIcon(h)
         }
         island.suggestList.adapter = suggestions
         island.suggestList.setOnItemClickListener { _, v, pos, _ ->
@@ -217,6 +219,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         if (current == null) select(tabs.last())
         Updater.schedule(this)
+        main.postDelayed({ whatsNew() }, 900)
         if (System.currentTimeMillis() - Prefs.lastUpdateCheck > 6 * 3600_000L) checkForUpdate(interactive = false)
     }
 
@@ -309,6 +312,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onDestroy() {
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
+        if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         tabs.forEach { it.webView?.destroy() }
         scriptletHandles.clear()
         super.onDestroy()
@@ -318,7 +322,23 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         super.onUserLeaveHint()
         if (customView != null && Build.VERSION.SDK_INT >= 26) {
             runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()) }
+            return
         }
+        // any video playing on the page pops out into a little window as you leave
+        val t = current ?: return
+        if (Prefs.mediaPopup && mediaPlaying && mediaTab === t && t.videoW > 0 && t.videoH > 0) {
+            val r = (t.videoW.toFloat() / t.videoH).coerceIn(1 / 2.39f, 2.39f)
+            val ratio = if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
+            t.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](true)", null)
+            runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build()) }
+        }
+    }
+
+    override fun onPictureInPictureModeChanged(inPip: Boolean, config: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(inPip, config)
+        if (customView != null) return
+        island.visibility = if (inPip) View.INVISIBLE else View.VISIBLE
+        if (!inPip) current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
     }
 
     private fun setupInsets() {
@@ -384,15 +404,34 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.setNeighbours(col(tabs[(i - 1 + tabs.size) % tabs.size]), col(tabs[(i + 1) % tabs.size]))
         } else island.setNeighbours(null, null)
         island.currentUrl = UrlUtil.display(t.url)
-        island.setLoading(t.progress in 1..99)
+        island.setProgress(t.progress)
         updateMediaIsland()
     }
 
     private fun updateMediaIsland() {
         val m = mediaTab
-        if (m == null || tabs.indexOf(m) < 0) { mediaTab = null; island.setMedia(null, "", false, 0, "", null); return }
+        if (m == null || tabs.indexOf(m) < 0) { mediaTab = null; island.setMedia(null, "", false, 0, "", null); MediaService.stop(this); return }
         val sub = (m.host?.removePrefix("www.") ?: "") + if (m !== current) " · another tab" else ""
-        island.setMedia((Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }, sub, mediaPlaying, m.color, m.letter, m.favicon, m.art)
+        val title = (Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }
+        island.setMedia(title, sub, mediaPlaying, m.color, m.letter, m.favicon, m.art)
+        // incognito stays off the lock screen
+        if (Prefs.mediaPopup && !m.incognito) MediaService.update(this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon)
+        else MediaService.stop(this)
+    }
+
+    // ---- site logos kept after a visit, so suggestions and history show them later
+    private val iconDir by lazy { java.io.File(filesDir, "icons").apply { mkdirs() } }
+    private val iconCache = HashMap<String, Bitmap?>()
+    private fun iconFile(host: String) = java.io.File(iconDir, host.removePrefix("www.").removePrefix("m.").replace('/', '_') + ".png")
+    private fun saveIcon(host: String, icon: Bitmap) {
+        val key = host.removePrefix("www.").removePrefix("m.")
+        val have = iconCache[key]
+        if (have != null && have.width >= icon.width) return
+        iconCache[key] = icon
+        io.execute { runCatching { iconFile(host).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+    }
+    private fun savedIcon(host: String): Bitmap? = iconCache.getOrPut(host) {
+        iconFile(host).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
     }
 
     private fun navigate(input: String) {
@@ -534,6 +573,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }.start()
     }
 
+    override fun islandSwipeDown() {
+        val t = current
+        if (t == null || t.isHome || t.internal != null || !t.url.startsWith("http")) { island.openAddress(""); return }
+        val list = Prefs.readLater
+        if (list.any { it.first == t.url }) { island.flash("🔖 Already saved for later"); return }
+        Prefs.readLater = listOf(t.url to (pillTitle(t.title) ?: t.displayTitle)) + list
+        Haptics.confirm(island)
+        island.flash("🔖 Saved for later")
+    }
+
     override fun islandOpenTabs() {
         current?.let { captureThumb(it) }
         island.rest()
@@ -594,8 +643,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "translate" -> t?.let { translate(it) }
             "textsize" -> t?.let { cycleTextSize(it) }
             "forward" -> { t?.jump = true; t?.webView?.goForward() }
-            "newtab" -> { openTab(HOME_URL, parent = null, incognito = false); main.postDelayed({ island.openAddress("") }, 120) }
-            "incognito" -> { openTab(HOME_URL, parent = null, incognito = true); main.postDelayed({ island.openAddress("") }, 120) }
+            "newtab" -> newTab(false)
+            "incognito" -> newTab(true)
+            "scan" -> com.google.zxing.integration.android.IntentIntegrator(this).setPrompt("Point at a QR code").setBeepEnabled(false)
+                .setOrientationLocked(false).initiateScan()
+            "plusmenu" -> Sheet(this, "New", null)
+                .option("Incognito tab", "Nothing is saved", R.drawable.ic_incognito) { newTab(true) }
+                .option("Scan a QR code", "Opens the link it holds", R.drawable.ic_camera) {
+                    com.google.zxing.integration.android.IntentIntegrator(this).setPrompt("Point at a QR code").setBeepEnabled(false)
+                        .setOrientationLocked(false).initiateScan()
+                }
+                .show()
             "bookmarks", "history", "downloads", "settings" -> openInternal(id)
 
         }
@@ -648,7 +706,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun downloadState(name: String?, progress: Float, sub: String, done: Boolean) {
         island.setDownload(name, progress, sub, done)
-        if (done) Haptics.confirm(island)
+        if (done) {
+            Haptics.confirm(island)
+            // once the fill has had its moment, the pill offers to open the file
+            main.postDelayed({
+                island.ask("✓", name ?: "Download", "Downloaded · open it now?", "Later", "Open", timeoutMs = 8000) { ok -> if (ok) downloads.openLast() }
+            }, 900)
+        }
     }
 
     // =================================================================== wallet
@@ -664,11 +728,28 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun walletPick(id: Long) { tabs.firstOrNull { it.id == id }?.let { select(it) } }
     override fun walletClose(id: Long) { tabs.firstOrNull { it.id == id }?.let { closeTab(it) } }
-    override fun walletNew(incognito: Boolean) {
-        wallet.dismiss {
-            openTab(HOME_URL, parent = null, incognito = incognito)
-            main.postDelayed({ island.openAddress("") }, 120)
+    override fun walletNew(incognito: Boolean) { wallet.dismiss { newTab(incognito) } }
+
+    /**
+     * A new tab grows out of the + (or the pill): a circle of the new page spreads from there over
+     * the old one with a soft spring of scale, then the address bar opens, ready to type.
+     */
+    private fun newTab(incognito: Boolean) {
+        val from = island.plusCenter() ?: IntArray(2).also { island.getLocationOnScreen(it); it[0] += island.width / 2; it[1] += island.height / 2 }
+        openTab(HOME_URL, parent = null, incognito = incognito)
+        val c = webContainer
+        val at = IntArray(2); c.getLocationOnScreen(at)
+        val cx = from[0] - at[0]; val cy = from[1] - at[1]
+        if (c.isAttachedToWindow && c.width > 0) {
+            val r = Math.hypot(max(cx, c.width - cx).toDouble(), max(cy, c.height - cy).toDouble()).toFloat()
+            android.view.ViewAnimationUtils.createCircularReveal(c, cx, cy, dp(20).toFloat(), r).apply {
+                duration = 430; interpolator = android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f); start()
+            }
+            c.pivotX = cx.toFloat(); c.pivotY = cy.toFloat()
+            c.scaleX = 0.94f; c.scaleY = 0.94f
+            c.spring(Spring.SCALE_X, 1f, 260f, 0.62f); c.spring(Spring.SCALE_Y, 1f, 260f, 0.62f)
         }
+        main.postDelayed({ island.openAddress("") }, 260)
     }
     override fun walletDismissed() { Kit.lightBars(this, !Kit.night(this)); updateIsland() }
 
@@ -794,7 +875,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!Prefs.restoreTabs) { Prefs.savedTabs = ""; return }
         val arr = JSONArray()
         val keep = tabs.filter { !it.incognito }
-        keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color)) }
+        keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed)) }
         Prefs.savedTabs = JSONObject().put("tabs", arr).put("current", keep.indexOf(current)).toString()
     }
 
@@ -805,7 +886,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val arr = o.getJSONArray("tabs")
             for (i in 0 until arr.length()) {
                 val j = arr.getJSONObject(i)
-                tabs += Tab(nextId++, j.getString("url"), j.optString("title")).apply { color = j.optInt("color", 0) }
+                tabs += Tab(nextId++, j.getString("url"), j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0) }
+            }
+            // a week untouched: tidy it away (the one you were on stays)
+            val cur = tabs.getOrNull(o.optInt("current", tabs.size - 1))
+            val old = tabs.filter { it !== cur && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > 7 * 86_400_000L }
+            if (old.isNotEmpty() && old.size < tabs.size) {
+                tabs.removeAll(old)
+                main.postDelayed({
+                    island.ask("🧹", "Closed ${old.size} old tab" + (if (old.size > 1) "s" else ""), "Not opened for a week", "OK", "Undo", timeoutMs = 7000) { undo ->
+                        if (undo) { tabs.addAll(old); saveTabs(); island.flash("✓ Tabs are back") }
+                    }
+                }, 1200)
             }
             if (select) tabs.getOrNull(o.optInt("current", tabs.size - 1))?.let { select(it) }
         }
@@ -926,12 +1018,71 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     // ---- reader view, translate, text size
 
+    /** Once after an update: what changed, as a sheet of glowing tiles. A fresh install just remembers the version. */
+    private fun whatsNew() {
+        val info = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull() ?: return
+        val v = info.versionName ?: return
+        val seen = Prefs.seenVersion
+        Prefs.seenVersion = v
+        // a fresh install (installed = last updated) has nothing "new" to show
+        if (seen == v || info.firstInstallTime == info.lastUpdateTime || isFinishing) return
+        val items = listOf(
+            Triple(R.drawable.ic_scan, "Scan QR codes", "Tap the scan button on the home screen"),
+            Triple(R.drawable.ic_bookmark, "Read later", "Swipe the pill down on any page to save it"),
+            Triple(R.drawable.ic_play, "Music & videos", "Keep playing in the background, pop out videos, lock-screen controls"),
+            Triple(R.drawable.ic_reader, "Reader, book style", "Paper by day, sepia at night, with reading time"),
+            Triple(R.drawable.ic_link, "Clean links", "Copied and shared links lose their tracking junk"),
+            Triple(R.drawable.ic_find, "Find, swipeable", "Swipe the find bar for the next match"),
+            Triple(R.drawable.ic_sparkles, "New clocks", "Tap the home clock: neon, serif, mono, retro"),
+        )
+        val sky = Kit.sky(); val col = Kit.Colors(this)
+        val s = Sheet(this, "What's new", "Orion $v")
+        items.forEachIndexed { i, (icon, title, sub) ->
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8))
+                val tile = Kit.tile(this@BrowserActivity, icon, 0, 44f)
+                // each tile a step further along the sky gradient
+                val k = i / (items.size - 1f)
+                val c1 = android.graphics.Color.HSVToColor(FloatArray(3).also { android.graphics.Color.colorToHSV(sky[0], it); it[0] = (it[0] + k * 60f) % 360f })
+                tile.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(c1, sky[1])).apply { cornerRadius = dp(14).toFloat() }
+                addView(tile, LinearLayout.LayoutParams(dp(44), dp(44)))
+                addView(LinearLayout(this@BrowserActivity).apply {
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0)
+                    addView(Kit.text(this@BrowserActivity, title, 15f, col.ink, Kit.FUNKY))
+                    addView(Kit.text(this@BrowserActivity, sub, 13f, col.soft), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
+                }, LinearLayout.LayoutParams(0, -2, 1f))
+            }
+            s.add(row)
+        }
+        s.buttons(null, "Let's go") {}
+        s.show()
+        Haptics.confirm(island)
+    }
+
+    /** A failed page, Orion style: one big word, one line, one button. */
+    private fun errorPage(w: WebView, url: String, word: String, line: String, button: String) {
+        val c = Kit.Colors(this)
+        fun hex(v: Int) = String.format("#%06X", v and 0xFFFFFF)
+        val sky = Kit.sky()
+        val host = Uri.parse(url).host?.removePrefix("www.") ?: url
+        val act = if (button == "Go back") "history.length>1?history.back():location.replace('about:blank')" else "location.replace(" + JSONObject.quote(url) + ")"
+        val html = "<!doctype html><title>${android.text.Html.escapeHtml(word)} · ${android.text.Html.escapeHtml(host)}</title><meta name=viewport content='width=device-width,initial-scale=1'><style>" +
+            "@font-face{font-family:U;src:url(fonts/Unbounded.ttf)}" +
+            "html,body{height:100%;margin:0;background:${hex(c.bg)};color:${hex(c.ink)};font-family:system-ui}" +
+            "body{display:flex;flex-direction:column;justify-content:center;padding:0 32px;box-sizing:border-box}" +
+            "h1{font:800 54px/1 U;margin:0 0 14px;letter-spacing:-2px;background:linear-gradient(160deg,${hex(sky[0])},${hex(sky[1])});-webkit-background-clip:text;color:transparent}" +
+            "p{margin:0 0 6px;font-size:17px;line-height:1.45}.h{color:${hex(c.soft)};font-size:14px;margin-bottom:28px}" +
+            "button{align-self:flex-start;font:700 15px U;border:0;border-radius:999px;padding:14px 26px;background:${hex(c.raised)};color:${hex(c.ink)}}</style>" +
+            "<h1>${android.text.Html.escapeHtml(word)}</h1><p>${android.text.Html.escapeHtml(line)}</p><p class=h>${android.text.Html.escapeHtml(host)}</p><button onclick=\"$act\">${android.text.Html.escapeHtml(button)}</button>"
+        w.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", url)
+    }
+
     private fun toggleReader(t: Tab) {
         val w = t.webView ?: return
         if (t.reader) { t.reader = false; w.reload(); return }
         val js = assets.open("reader.js").bufferedReader().use { it.readText() }
         w.evaluateJavascript(js) { r ->
-            if (r == "true") { t.reader = true; island.flash("📖 Reader view") }
+            if (r == "true") { t.reader = true; island.flash("📖 " + if (t.readMinutes > 0) "${t.readMinutes} min read" else "Reader view") }
             else island.flash("No article found on this page")
         }
     }
@@ -1137,7 +1288,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         // widgets: chunky tiles, glowing in the sky's colours when on
         s.add(head("WIDGETS"))
-        val icons = mapOf("crushed" to R.drawable.ic_shield, "moon" to R.drawable.ic_moon, "note" to R.drawable.ic_file, "back" to R.drawable.ic_history)
+        val icons = mapOf("crushed" to R.drawable.ic_shield, "moon" to R.drawable.ic_moon, "note" to R.drawable.ic_file, "back" to R.drawable.ic_history, "later" to R.drawable.ic_bookmark)
         val grid = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, dp(14), dp(6)) }
         Prefs.WIDGETS.chunked(2).forEach { pair ->
             val row = LinearLayout(this)
@@ -1203,6 +1354,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             o.put("incognito", t.incognito)
             o.put("theme", Palette.theme.name.lowercase())
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
+            o.put("later", JSONArray(Prefs.readLater.take(3).map { JSONObject().put("u", it.first).put("t", it.second) }))
+            o.put("laterN", Prefs.readLater.size)
             o.put("accent", hex(Palette.ACCENT))
             o.put("blocked", Prefs.totalBlocked + sessionBlocked)
             val e = Prefs.searchEngine
@@ -1249,6 +1402,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
 
+        /** The sticky note is being written: the pill steps aside so the note has the room. */
+        @JavascriptInterface
+        fun noting(on: Boolean) { if (ok()) runOnUiThread {
+            island.animate().alpha(if (on) 0f else 1f).setDuration(160).withEndAction { island.visibility = if (on) View.INVISIBLE else View.VISIBLE }.start()
+            if (!on) island.visibility = View.VISIBLE
+        } }
+
+        /** A read-later page tapped on the home widget: open it here and take it off the list. */
+        @JavascriptInterface
+        fun later(url: String) { if (ok()) runOnUiThread {
+            Prefs.readLater = Prefs.readLater.filter { it.first != url }
+            current?.let { load(it, url) }
+        } }
+
         @JavascriptInterface
         fun tab(id: Long) { if (ok()) runOnUiThread { tabs.firstOrNull { it.id == id }?.let { select(it) } } }
     }
@@ -1288,6 +1455,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
 
     private inner class MediaBridge(val t: Tab) {
+        /** Is background play on? (media.js then keeps the page thinking it's on screen) */
+        @JavascriptInterface fun bg() = Prefs.mediaPopup
+        @JavascriptInterface fun video(w: Int, h: Int) { t.videoW = w; t.videoH = h }
+
         @JavascriptInterface
         fun state(playing: Boolean, title: String) {
             runOnUiThread {
@@ -1409,7 +1580,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             // Any failure of an upgraded page falls back to http://. Only errors that clearly mean
             // "no https here" are remembered (not being offline or a slow network).
             val noHttps = error.errorCode == ERROR_CONNECT || error.errorCode == ERROR_FAILED_SSL_HANDSHAKE
-            httpsFailed(t, view, req.url.toString(), remember = noHttps)
+            if (!httpsFailed(t, view, req.url.toString(), remember = noHttps)) {
+                val offline = (getSystemService(android.net.ConnectivityManager::class.java)).activeNetwork == null
+                val (word, line) = when {
+                    offline -> "Offline" to "You're not connected to the internet."
+                    error.errorCode == ERROR_HOST_LOOKUP -> "Not found" to "This site's address doesn't lead anywhere."
+                    error.errorCode == ERROR_TIMEOUT -> "Too slow" to "The site took too long to answer."
+                    else -> "Can't reach" to "The site isn't answering right now."
+                }
+                errorPage(view, req.url.toString(), word, line, "Try again")
+            }
         }
 
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
@@ -1425,7 +1605,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
             if (error.url == t.pageUrl && httpsFailed(t, view, error.url)) return
-            if (t === current) island.flash("⚠ Blocked: invalid certificate")
+            if (t === current) errorPage(view, error.url, "Not safe", "This site's security certificate isn't valid, so Orion didn't open it.", "Go back")
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
@@ -1446,7 +1626,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private inner class Chrome(val t: Tab) : WebChromeClient() {
         override fun onProgressChanged(view: WebView, p: Int) {
             t.progress = p
-            if (t === current) island.setLoading(p in 1..99)
+            if (t === current) island.setProgress(p)
         }
 
         override fun onReceivedTitle(view: WebView, title: String?) {
@@ -1459,6 +1639,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
             t.favicon = icon
             if (t === current) updateIsland()
+            if (icon != null && !t.incognito) t.host?.let { saveIcon(it, icon) }
         }
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
@@ -1511,7 +1692,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             when {
                 !t.incognito && Prefs.permAllowed(host, "geo") -> decide(true)
                 "geo:$host" in blockedPerms -> callback.invoke(origin, false, false)
-                else -> island.ask("📍", host, "wants to know your location", "Block", "Allow", decide)
+                else -> island.ask("📍", host, "wants to know your location", "Block", "Allow", cb = decide)
             }
         }
 
@@ -1615,34 +1796,86 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         return true
     }
 
+    /**
+     * Hold on a link or picture: a sheet with a preview of the picture, four big tiles for what you
+     * want most often, and the rest as rows.
+     */
     private fun linkMenu(t: Tab, link: String?, image: String?) {
-        val actions = ArrayList<Pair<String, () -> Unit>>()
+        val host = (link ?: image)?.let { Uri.parse(it).host?.removePrefix("www.") }
+        val s = Sheet(this, if (link != null) (host ?: "Link") else "Image", (link ?: image)?.take(90))
+        if (image != null && image.startsWith("http")) {
+            val pic = android.widget.ImageView(this).apply {
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; clipToOutline = true
+                background = android.graphics.drawable.GradientDrawable().apply { setColor(Kit.Colors(this@BrowserActivity).raised); cornerRadius = dp(18).toFloat() }
+            }
+            s.add(pic, LinearLayout.LayoutParams(-1, dp(150)).apply { setMargins(dp(8), dp(4), dp(8), dp(10)) })
+            io.execute {
+                val bmp = runCatching {
+                    val c = java.net.URL(image).openConnection() as java.net.HttpURLConnection
+                    c.connectTimeout = 5000; c.readTimeout = 6000; c.setRequestProperty("User-Agent", mobileUA)
+                    val bytes = c.inputStream.use { it.readBytes() }
+                    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                    var k = 1; while (o.outWidth / (k * 2) >= 700) k *= 2
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = k })
+                }.getOrNull()
+                runOnUiThread { if (bmp != null) pic.setImageBitmap(bmp) else pic.visibility = View.GONE }
+            }
+        }
+        val save = { u: String -> t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito) }; Unit }
+        val tiles = ArrayList<Triple<String, Int, () -> Unit>>()
         if (link != null) {
-            actions += "Open in new tab" to { openTab(link, parent = t); Unit }
-            actions += "Open in background" to { openTab(link, parent = t, select = false); Unit }
-            if (!t.incognito) actions += "Open in incognito tab" to { openTab(link, parent = null, incognito = true); Unit }
-            actions += "Copy link" to { copy(link) }
-            actions += "Share link" to { share(link, null) }
+            tiles += Triple("New tab", R.drawable.ic_plus) { openTab(link, parent = t); Unit }
+            tiles += Triple("Background", R.drawable.ic_tabs) { openTab(link, parent = t, select = false); Unit }
+            tiles += Triple("Copy", R.drawable.ic_copy) { copy(link) }
+            tiles += Triple("Share", R.drawable.ic_share) { share(link, null) }
+        } else if (image != null) {
+            tiles += Triple("Save", R.drawable.ic_download) { save(image) }
+            tiles += Triple("Open", R.drawable.ic_image) { openTab(image, parent = t); Unit }
+            tiles += Triple("Lens", R.drawable.ic_search) { openTab("https://lens.google.com/uploadbyurl?url=" + Uri.encode(image), parent = t); Unit }
+            tiles += Triple("Share", R.drawable.ic_share) { share(image, null) }
+        }
+        val sky = Kit.sky()
+        val row = LinearLayout(this).apply { gravity = Gravity.CENTER }
+        tiles.forEachIndexed { i, (label, icon, go) ->
+            val cell = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
+                val tile = Kit.tile(this@BrowserActivity, icon, 0, 44f)
+                tile.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(sky[0], sky[1])).apply { cornerRadius = dp(18).toFloat() }
+                if (i > 0) tile.background.alpha = 255 - i * 40   // the first, most likely choice glows strongest
+                addView(tile, LinearLayout.LayoutParams(dp(64), dp(50)))
+                addView(Kit.text(this@BrowserActivity, label, 12f, Kit.Colors(this@BrowserActivity).ink, Kit.FUNKY).apply { gravity = Gravity.CENTER },
+                    LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(7) })
+                Kit.pressable(this)
+                setOnClickListener { Haptics.tap(it); s.dismiss(); go() }
+            }
+            row.addView(cell, LinearLayout.LayoutParams(0, -2, 1f))
+        }
+        s.add(row, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(10)) })
+        if (link != null) {
+            if (!t.incognito) s.option("Open in incognito tab", null, R.drawable.ic_incognito) { openTab(link, parent = null, incognito = true) }
+            s.option("Open in app", null, R.drawable.ic_external) { openExternal(Uri.parse(link), null) }
+            s.option("Download link", null, R.drawable.ic_download) { save(link) }
         }
         if (image != null) {
-            actions += "Open image in new tab" to { openTab(image, parent = t); Unit }
-            actions += "Save image" to { t.webView?.let { downloads.start(it, image, mobileUA, null, null, t.incognito) }; Unit }
-            actions += "Copy image link" to { copy(image) }
+            if (link != null) {
+                s.option("Save image", null, R.drawable.ic_download) { save(image) }
+                s.option("Open image in new tab", null, R.drawable.ic_image) { openTab(image, parent = t) }
+                s.option("Search image with Google Lens", null, R.drawable.ic_search) { openTab("https://lens.google.com/uploadbyurl?url=" + Uri.encode(image), parent = t) }
+            }
+            s.option("Copy image link", null, R.drawable.ic_link) { copy(image) }
         }
-        AlertDialog.Builder(this)
-            .setTitle(link ?: image)
-            .setItems(actions.map { it.first }.toTypedArray()) { _, i -> actions[i].second() }
-            .show()
+        s.show()
     }
 
-    private fun copy(text: String) {
+    private fun copy(raw: String) {
+        val text = UrlUtil.clean(raw)
         (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).setPrimaryClip(ClipData.newPlainText("link", text))
         island.flash("✓ Link copied")
     }
 
-    private fun share(text: String, subject: String?) =
-        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, subject), "Share"))
+    private fun share(raw: String, subject: String?) = UrlUtil.clean(raw).let { text -> startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain")
+            .putExtra(Intent.EXTRA_TEXT, text).putExtra(Intent.EXTRA_SUBJECT, subject), "Share")) }
 
     // =================================================================== permissions
 
@@ -1680,7 +1913,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         when {
             !incognito && kinds.all { Prefs.permAllowed(host, it) } -> decide(true)
             kinds.any { "$it:$host" in blockedPerms } -> req.deny()
-            else -> island.ask(icon, host, what, "Block", "Allow", decide)
+            else -> island.ask(icon, host, what, "Block", "Allow", cb = decide)
         }
     }
 
@@ -1767,6 +2000,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
         screenRequests.remove(requestCode)?.let { it.onActivityResult(requestCode - 4000, resultCode, data); return }
+        com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(requestCode, resultCode, data)?.let { r ->
+            val text = r.contents ?: return
+            val url = UrlUtil.fromInput(text)
+            val cur = current
+            if (cur != null && cur.isHome) load(cur, url) else openTab(url, parent = null)
+            return
+        }
         when (requestCode) {
             REQ_FILE -> {
                 val cb = fileCallback ?: return

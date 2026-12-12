@@ -131,8 +131,9 @@
   body.appendChild(main);
   root.appendChild(head); root.appendChild(body);
 
-  var css = ':root{color-scheme:light dark;--bg:#fbfaf7;--ink:#1d1d1f;--soft:#6e6e73;--line:#e5e2dc;--link:#2f6fd6}' +
-    '@media (prefers-color-scheme:dark){:root{--bg:#141414;--ink:#ecebe8;--soft:#9a9a9f;--line:#2b2b2b;--link:#7fb0ff}}' +
+  var css = ':root{color-scheme:light dark;--bg:#F3EBD7;--ink:#1F1A12;--soft:#6B5F4B;--line:#E0D3B6;--link:#8A4B16}' +
+    '@media (prefers-color-scheme:dark){:root{--bg:#1B1813;--ink:#E9DFC8;--soft:#A59A85;--line:#2E2920;--link:#E0A46A}}' +
+    'html{background-image:radial-gradient(ellipse at center,transparent 60%,rgba(90,65,32,.10))}' +
     'html{background:var(--bg)}body{margin:0;background:var(--bg);color:var(--ink);font:19px/1.65 Georgia,"Noto Serif",serif;-webkit-text-size-adjust:100%}' +
     'main{max-width:680px;margin:0 auto;padding:40px 22px 140px}' +
     '.site{font:600 13px/1.4 system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--soft);margin:0 0 14px}' +
