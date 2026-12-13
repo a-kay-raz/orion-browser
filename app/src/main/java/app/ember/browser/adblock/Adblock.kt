@@ -33,7 +33,7 @@ data class FilterList(val id: String, val name: String, val url: String, val tru
 object Adblock {
     private const val TAG = "EmberAdblock"
     /** Bump when the Rust side changes the serialized format or how lists are parsed. */
-    private const val ENGINE_FORMAT = 2
+    private const val ENGINE_FORMAT = 4
     private const val UPDATE_EVERY_MS = 4L * 24 * 3600 * 1000
     private const val UBO = "https://ublockorigin.github.io/uAssets/filters"
 
@@ -108,11 +108,9 @@ object Adblock {
         for (l in lists) {
             val f = File(dir, "${l.id}.txt")
             val txt = runCatching { download(l, f, meta) }.getOrNull()
-            if (txt != null) { texts += txt; trusted += l.trusted }
-            else {
-                failed++
-                if (f.exists()) { texts += f.readText(); trusted += l.trusted }
-            }
+            val raw = txt ?: if (f.exists()) f.readText() else null
+            if (txt == null) failed++
+            if (raw != null) { texts += Lists.preprocess(raw) { include(it, l.url) }; trusted += l.trusted }
         }
         runCatching { File(dir, "meta.json").writeText(meta.toString()) }
         if (texts.isEmpty()) {
@@ -160,6 +158,21 @@ object Adblock {
         }
     }
 
+    /** An `!#include`d sub-list from the parent's folder, cached for offline rebuilds. */
+    private fun include(name: String, parentUrl: String): String? {
+        if (name.contains('/') || name.contains("..")) return null // shortcut: uBO only includes siblings; widen if a list nests folders
+        val cache = File(dir, "inc-$name")
+        val txt = runCatching {
+            val c = URL(parentUrl.substringBeforeLast('/') + "/" + name).openConnection() as HttpURLConnection
+            try {
+                c.connectTimeout = 15000; c.readTimeout = 30000
+                if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else null
+            } finally { c.disconnect() }
+        }.getOrNull()
+        if (txt != null) runCatching { cache.writeText(txt) }
+        return txt ?: cache.takeIf { it.exists() }?.readText()
+    }
+
     /** uBO's scriptlets and redirect stubs (assets/adblock-resources.json, see tools/gen-resources.mjs). */
     private fun addResources(h: Long) {
         val json = runCatching { app.assets.open("adblock-resources.json").bufferedReader().use { it.readText() } }.getOrNull() ?: return
@@ -187,6 +200,7 @@ object Adblock {
         val type = requestType(req)
         val r = lock.read { if (handle != 0L) AdblockNative.check(handle, url, source, type) else null } ?: return null
         if (r.startsWith("data:")) dataResponse(r)?.let { return it }
+        // A failed-looking reply, as uBO gives; harmless stand-ins only where a rule asks ($redirect, above).
         return WebResourceResponse("text/plain", "utf-8", 200, "OK", CORS, ByteArrayInputStream(EMPTY))
     }
 

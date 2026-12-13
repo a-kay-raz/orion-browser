@@ -219,6 +219,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         if (current == null) select(tabs.last())
         Updater.schedule(this)
+        introOpen = Prefs.seenVersion.isEmpty() // maybe a fresh install: hold the notification ask for the intro
         main.postDelayed({ whatsNew() }, 900)
         if (System.currentTimeMillis() - Prefs.lastUpdateCheck > 6 * 3600_000L) checkForUpdate(interactive = false)
     }
@@ -278,14 +279,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // Settings → Appearance (or the system dark mode) changed: rebuild with the new colours.
         EmberApp.applyTheme(this)
         if (Palette.version != themeVersion) recreate()
-        // ask once for notifications (update alerts)
+        // ask once for notifications (update alerts); a fresh install asks after the intro instead
+        if (!introOpen) askNotifications()
+        // widgets may have been switched on/off in Settings
+        current?.takeIf { it.isHome }?.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
+    }
+
+    private var introOpen = false
+
+    private fun askNotifications() {
         if (Build.VERSION.SDK_INT >= 33 && !Prefs.askedNotifications &&
             checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
             Prefs.askedNotifications = true
             main.postDelayed({ requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_NOTIF) }, 1500)
         }
-        // widgets may have been switched on/off in Settings
-        current?.takeIf { it.isHome }?.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
         // Settings may have changed dark pages / ad blocking
         tabs.forEach { it.webView?.let { w -> applyDarkPages(w) } }
         refreshScriptlets()
@@ -1034,20 +1041,30 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val v = info.versionName ?: return
         val seen = Prefs.seenVersion
         Prefs.seenVersion = v
-        // a fresh install (installed = last updated) has nothing "new" to show
-        if (seen == v || info.firstInstallTime == info.lastUpdateTime || isFinishing) return
-        val items = listOf(
-            Triple(R.drawable.ic_play, "YouTube pops out", "Swipe home while a video plays: it keeps going in a floating window, even YouTube"),
-            Triple(R.drawable.ic_scan, "Scan QR codes", "Tap the scan button on the home screen"),
-            Triple(R.drawable.ic_bookmark, "Read later", "Swipe the pill down on any page to save it"),
-            Triple(R.drawable.ic_bell, "Lock-screen controls", "Music and videos keep playing in the background"),
-            Triple(R.drawable.ic_reader, "Reader, book style", "Paper by day, sepia at night, with reading time"),
-            Triple(R.drawable.ic_link, "Clean links", "Copied and shared links lose their tracking junk"),
-            Triple(R.drawable.ic_find, "Find, swipeable", "Swipe the find bar for the next match"),
-            Triple(R.drawable.ic_sparkles, "New clocks", "Tap the home clock: neon, serif, mono, retro"),
-        )
+        val fresh = seen != v && info.firstInstallTime == info.lastUpdateTime
+        if (!fresh && introOpen) { introOpen = false; askNotifications() }
+        if (seen == v || isFinishing) return
+        // a fresh install (installed = last updated) has nothing "new": show how Orion works instead
+        if (fresh) {
+            tileSheet("How Orion works", "One pill does it all", "Got it", listOf(
+                Triple(R.drawable.ic_search, "Tap the pill", "Search or type an address"),
+                Triple(R.drawable.ic_tabs, "Swipe it sideways", "Switch between your tabs"),
+                Triple(R.drawable.ic_more, "Hold it", "Quick actions: share, reader, find, shield"),
+                Triple(R.drawable.ic_bookmark, "Swipe it down", "Save the page to read later"),
+            )) { introOpen = false; askNotifications() }
+            return
+        }
+        tileSheet("What's new", "Orion $v", "Let's go", listOf(
+            Triple(R.drawable.ic_shield, "Full uBlock rules", "Orion now loads every uBlock Origin list it was missing, so fewer sites catch the blocker"),
+            Triple(R.drawable.ic_shield, "Fewer broken sites", "Rules made for other browsers are left out"),
+            Triple(R.drawable.ic_play, "YouTube pops out", "Swipe home while a video plays: it keeps going in a floating window"),
+        ))
+    }
+
+    /** A sheet of icon tiles, each a step further along the sky gradient (What's new, first-run intro). */
+    private fun tileSheet(title: String, subtitle: String, button: String, items: List<Triple<Int, String, String>>, closed: () -> Unit = {}) {
         val sky = Kit.sky(); val col = Kit.Colors(this)
-        val s = Sheet(this, "What's new", "Orion $v")
+        val s = Sheet(this, title, subtitle)
         items.forEachIndexed { i, (icon, title, sub) ->
             val row = LinearLayout(this).apply {
                 gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8))
@@ -1065,7 +1082,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             s.add(row)
         }
-        s.buttons(null, "Let's go") {}
+        s.buttons(null, button) {}
+        s.onClose(closed)
         s.show()
         Haptics.confirm(island)
     }
