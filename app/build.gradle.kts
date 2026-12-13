@@ -11,8 +11,8 @@ android {
         applicationId = "app.ember.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 23
-        versionName = "0.9.12"
+        versionCode = 24
+        versionName = "0.9.13"
     }
 
     // Releases are signed with the Orion key (the phone's debug keystore). Where that file lives is set
@@ -59,6 +59,7 @@ android {
 }
 
 dependencies {
+    testImplementation("junit:junit:4.13.2")
     implementation("androidx.webkit:webkit:1.12.1")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
