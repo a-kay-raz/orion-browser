@@ -21,6 +21,8 @@ class Tab(
     val parentId: Long? = null,
 ) {
     var webView: WebView? = null
+    /** Stable across restarts (ids are not): names this tab's saved preview. */
+    var key: String = java.util.UUID.randomUUID().toString()
 
     // ---- history tree: where the current page was reached from ----
     /** The last page recorded in this tab (the parent of the next link you follow). */

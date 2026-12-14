@@ -67,10 +67,13 @@ import app.ember.browser.ui.Island
 import app.ember.browser.ui.IslandHost
 import app.ember.browser.ui.Action
 import app.ember.browser.ui.Kit
+import app.ember.browser.ui.Peek
 import app.ember.browser.ui.Sheet
 import app.ember.browser.ui.Palette
 import app.ember.browser.ui.Spring
 import app.ember.browser.ui.spring
+import app.ember.browser.ui.stopSprings
+import app.ember.browser.ui.growFrom
 import app.ember.browser.ui.Wallet
 import app.ember.browser.ui.WalletHost
 import org.json.JSONArray
@@ -312,6 +315,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onPause() {
         super.onPause()
+        current?.let { captureThumb(it) }
         saveTabs()
         if (sessionBlocked > 0) { Prefs.totalBlocked += sessionBlocked; sessionBlocked = 0 }
         CookieManager.getInstance().flush()
@@ -423,6 +427,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.currentUrl = UrlUtil.display(t.url)
         island.setProgress(t.progress)
         updateMediaIsland()
+        if (peekTab != null) updatePeek()
     }
 
     private fun updateMediaIsland() {
@@ -594,17 +599,80 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val t = current
         if (t == null || t.isHome || t.internal != null || !t.url.startsWith("http")) { island.openAddress(""); return }
         val list = Prefs.readLater
-        if (list.any { it.first == t.url }) { island.flash("🔖 Already saved for later"); return }
+        if (list.any { it.first == t.url }) { island.flash("✓ Already saved for later"); return }
         Prefs.readLater = listOf(t.url to (pillTitle(t.title) ?: t.displayTitle)) + list
         Haptics.confirm(island)
-        island.flash("🔖 Saved for later")
+        fileAway(t) { page -> if (page != null) island.flashSaved(page, Prefs.readLater.size) else island.flash("✓ Saved for later") }
+    }
+
+    /**
+     * Saving a page for later: a copy of it lifts off as a card (corners rounding, leaning back),
+     * then drops into the pill, which gives a small bump as it lands.
+     */
+    private fun fileAway(t: Tab, done: (Bitmap?) -> Unit) {
+        val w = t.webView
+        if (w == null || w.width == 0) { done(null); return }
+        val k = 0.5f
+        val bmp = runCatching {
+            Bitmap.createBitmap((w.width * k).toInt(), (w.height * k).toInt(), Bitmap.Config.RGB_565).also { b ->
+                val c = Canvas(b); c.scale(k, k); c.translate(-w.scrollX.toFloat(), -w.scrollY.toFloat()); w.draw(c)
+            }
+        }.getOrNull() ?: run { done(null); return }
+        val at = IntArray(2); w.getLocationInWindow(at)
+        val rt = IntArray(2); root.getLocationInWindow(rt)
+        var radius = 0f
+        val card = android.widget.ImageView(this).apply {
+            setImageBitmap(bmp); scaleType = android.widget.ImageView.ScaleType.FIT_XY
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
+            }
+            clipToOutline = true
+            elevation = dp(16).toFloat()
+            translationX = (at[0] - rt[0]).toFloat(); translationY = (at[1] - rt[1]).toFloat()
+            cameraDistance = dp(3000).toFloat()
+        }
+        root.addView(card, root.indexOfChild(island), FrameLayout.LayoutParams(w.width, w.height))
+        val il = IntArray(2); island.getLocationInWindow(il)
+        val y0 = card.translationY
+        val drop = (il[1] - rt[1] + island.height / 2f) - (y0 + w.height / 2f)
+        val ease = android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)
+        val fall = android.view.animation.PathInterpolator(0.55f, 0f, 0.75f, 0.6f)
+        android.animation.ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 620
+            addUpdateListener {
+                val f = it.animatedValue as Float
+                // 0 → 0.35: lift off as a card;  0.35 → 1: drop into the pill
+                val lift = ease.getInterpolation((f / 0.35f).coerceAtMost(1f))
+                val fallF = fall.getInterpolation(((f - 0.35f) / 0.65f).coerceIn(0f, 1f))
+                val sc = (1f - 0.24f * lift) * (1f - 0.9f * fallF)
+                card.scaleX = sc; card.scaleY = sc
+                card.rotationX = 9f * lift * (1f - fallF)
+                card.translationY = y0 - dp(18) * lift * (1f - fallF) + drop * fallF
+                card.alpha = 1f - ((fallF - 0.7f) / 0.3f).coerceIn(0f, 1f)
+                radius = dp(30) * lift / sc.coerceAtLeast(0.1f)
+                card.invalidateOutline()
+            }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: android.animation.Animator) {
+                    root.removeView(card)
+                    Haptics.tick(island)
+                    island.scaleX = 1.06f; island.scaleY = 0.92f
+                    island.spring(Spring.SCALE_X, 1f, 500f, 0.4f); island.spring(Spring.SCALE_Y, 1f, 500f, 0.4f)
+                    done(bmp)
+                }
+            })
+            start()
+        }
     }
 
     override fun islandOpenTabs() {
         current?.let { captureThumb(it) }
         island.rest()
         Kit.lightBars(this, Palette.walletLight)
-        wallet.show(tabs.map { cardInfo(it) }, current?.id ?: -1)
+        wallet.show(tabs.map { cardInfo(it) }, current?.id ?: -1, Prefs.readLater.map { (u, title) ->
+            val h = Uri.parse(u).host?.removePrefix("www.") ?: u
+            app.ember.browser.ui.SavedInfo(u, title, h, savedIcon(h), Palette.forHost(h))
+        })
     }
 
     override fun islandMediaToggle() {
@@ -741,10 +809,38 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (t.isHome) Palette.ACCENT else (if (t.color != 0) t.color else Palette.forHost(t.host)),
         if (t.isHome) "✦" else t.letter, if (t.isHome) null else t.favicon, if (t.isHome) null else t.thumb, t.incognito,
         playing = t === mediaTab && mediaPlaying, home = t.isHome,
+        thumbKey = t.key.takeIf { t.thumb == null && !t.isHome && !t.incognito && Thumbs.has(this, it) },
     )
 
     override fun walletPick(id: Long) { tabs.firstOrNull { it.id == id }?.let { select(it) } }
     override fun walletClose(id: Long) { tabs.firstOrNull { it.id == id }?.let { closeTab(it) } }
+    override fun walletCloseAll() {
+        val gone = tabs.toList()
+        val was = current
+        wallet.dismiss {
+            gone.forEach { closeTab(it, keepThumb = true) } // the last one leaves a fresh new tab
+            val fresh = current
+            island.ask("🗑", "Closed ${gone.size} tabs", "Every tab is gone", "OK", "Undo", timeoutMs = 7000) { undo ->
+                if (!undo) { gone.forEach { Thumbs.delete(this, it.key) }; return@ask }
+                // incognito tabs stay closed: their data is already wiped
+                val back = gone.filter { !it.incognito }.map { o ->
+                    Tab(nextId++, o.url, o.title).apply { color = o.color; key = o.key; lastUsed = o.lastUsed; favicon = o.favicon }
+                }
+                if (back.isEmpty()) return@ask
+                tabs.addAll(0, back)
+                island.rest()
+                select(back.firstOrNull { it.key == was?.key } ?: back.last())
+                fresh?.takeIf { it.isHome && it in tabs }?.let { closeTab(it) }
+                saveTabs()
+                island.flash("✓ Tabs are back")
+            }
+        }
+    }
+    override fun walletOpenSaved(url: String) {
+        walletRemoveSaved(url)   // read: off the list, as from the home widget
+        wallet.dismiss { openTab(url, parent = null) }
+    }
+    override fun walletRemoveSaved(url: String) { Prefs.readLater = Prefs.readLater.filter { it.first != url } }
     override fun walletNew(incognito: Boolean) { wallet.dismiss { newTab(incognito) } }
 
     /**
@@ -768,6 +864,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         main.postDelayed({ island.openAddress("") }, 260)
     }
+    // The page under the deck is hidden, not drawn behind it on every frame. Alpha, not visibility:
+    // a WebView made invisible tells the page it is hidden, and some pause their video.
+    override fun walletCovers(on: Boolean) { webContainer.alpha = if (on) 0f else 1f }
     override fun walletDismissed() { Kit.lightBars(this, !Kit.night(this)); updateIsland() }
 
     /** Cards were rearranged: tabs (and island swipe order) follow. */
@@ -790,6 +889,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             else c.drawColor(Kit.Colors(this).bg)
             w.draw(c)
             t.thumb = bmp
+            if (!t.incognito && !t.isHome) Thumbs.save(this, t.key, bmp)
         }
     }
 
@@ -872,13 +972,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.destroy()
     }
 
-    private fun closeTab(t: Tab) {
+    private fun closeTab(t: Tab, keepThumb: Boolean = false) {
         val idx = tabs.indexOf(t)
         if (idx < 0) return
         tabs.removeAt(idx)
         if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
         t.webView?.let { destroyWebView(it) }
         t.webView = null; t.saved = null
+        if (!keepThumb) Thumbs.delete(this, t.key)
         t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root) }; t.screen = null
         if (t.incognito && tabs.none { it.incognito }) main.postDelayed({ deleteIncognitoProfile() }, 500)
         if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null); return }
@@ -892,19 +993,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!Prefs.restoreTabs) { Prefs.savedTabs = ""; return }
         val arr = JSONArray()
         val keep = tabs.filter { !it.incognito }
-        keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed)) }
+        keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed).put("key", it.key)) }
         Prefs.savedTabs = JSONObject().put("tabs", arr).put("current", keep.indexOf(current)).toString()
     }
 
     private fun restoreTabs(select: Boolean) {
-        if (!Prefs.restoreTabs) return
+        if (!Prefs.restoreTabs) { Thumbs.keepOnly(this, emptySet()); return }
         runCatching {
             val o = JSONObject(Prefs.savedTabs)
             val arr = o.getJSONArray("tabs")
             for (i in 0 until arr.length()) {
                 val j = arr.getJSONObject(i)
-                tabs += Tab(nextId++, j.getString("url"), j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0) }
+                tabs += Tab(nextId++, j.getString("url"), j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0); j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k } }
             }
+            Thumbs.keepOnly(this, tabs.map { it.key }.toSet())
             // a week untouched: tidy it away (the one you were on stays)
             val cur = tabs.getOrNull(o.optInt("current", tabs.size - 1))
             val old = tabs.filter { it !== cur && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > 7 * 86_400_000L }
@@ -972,7 +1074,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.settings.textZoom = Prefs.textZoomFor(t.host)
         w.webViewClient = Client(t)
         w.webChromeClient = Chrome(t)
-        w.setDownloadListener { url, ua, cd, mime, _ -> downloads.start(w, url, ua, cd, mime, t.incognito) }
+        w.setDownloadListener { url, ua, cd, mime, _ ->
+            // a download doesn't replace the page: the tab keeps the page's address, or it would
+            // download the file again every time the tab is restored
+            // (the link may have redirected, so compare with the page on screen, not the file's address)
+            w.url?.takeIf { it != t.url && !it.startsWith("about:") }?.let { t.url = it; t.pageUrl = it }
+            downloads.start(w, url, ua, cd, mime, t.incognito)
+            if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+        }
         w.setOnLongClickListener { onLongPress(t, w) }
         w.setFindListener { active, count, done -> if (done) island.setFindCount(if (count == 0) "0/0" else "${active + 1}/$count") }
         w.setOnScrollChangeListener { _, _, y, _, oldY -> onPageScroll(t, w, y, oldY) }
@@ -1055,9 +1164,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return
         }
         tileSheet("What's new", "Orion $v", "Let's go", listOf(
-            Triple(R.drawable.ic_shield, "Full uBlock rules", "Orion now loads every uBlock Origin list it was missing, so fewer sites catch the blocker"),
-            Triple(R.drawable.ic_shield, "Fewer broken sites", "Rules made for other browsers are left out"),
-            Triple(R.drawable.ic_play, "YouTube pops out", "Swipe home while a video plays: it keeps going in a floating window"),
+            Triple(R.drawable.ic_tabs, "A livelier tab deck", "Pull it down to spread your tabs out; hold the front card to gather them, swipe to close all"),
+            Triple(R.drawable.ic_external, "Peek at links", "Hold a link: it opens as a card over your page. Swipe up to keep it, down to drop it"),
+            Triple(R.drawable.ic_bookmark, "Saved shelf", "Pages you saved for later now live on the tabs page, one tap away"),
+            Triple(R.drawable.ic_shield, "Fewer broken sites", "Icons that went missing on some sites are back, and downloads keep their real names"),
         ))
     }
 
@@ -1102,7 +1212,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "h1{font:800 54px/1 U;margin:0 0 14px;letter-spacing:-2px;background:linear-gradient(160deg,${hex(sky[0])},${hex(sky[1])});-webkit-background-clip:text;color:transparent}" +
             "p{margin:0 0 6px;font-size:17px;line-height:1.45}.h{color:${hex(c.soft)};font-size:14px;margin-bottom:28px}" +
             "button{align-self:flex-start;font:700 15px U;border:0;border-radius:999px;padding:14px 26px;background:${hex(c.raised)};color:${hex(c.ink)}}</style>" +
-            "<h1>${android.text.Html.escapeHtml(word)}</h1><p>${android.text.Html.escapeHtml(line)}</p><p class=h>${android.text.Html.escapeHtml(host)}</p><button onclick=\"$act\">${android.text.Html.escapeHtml(button)}</button>"
+            "<h1>${android.text.Html.escapeHtml(word)}</h1><p>${android.text.Html.escapeHtml(line)}</p><p class=h>${android.text.Html.escapeHtml(host)}</p><button onclick=\"${act.replace("&", "&amp;").replace("\"", "&quot;")}\">${android.text.Html.escapeHtml(button)}</button>"
         w.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", url)
     }
 
@@ -1525,11 +1635,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val up = upgrade(t, uri.toString())
                 if (up != uri.toString()) { view.loadUrl(up); return true }
             }
-            return when (uri.scheme?.lowercase()) {
-                "http", "https", "file", "about", "data", "javascript", "blob" -> false
-                "intent" -> { openIntentUri(view, uri.toString()); true }
-                else -> { openExternal(uri, null); true }
-            }
+            if (isWebScheme(uri.scheme)) return false
+            leaveForApp(t, view, uri.toString())
+            return true
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
@@ -1551,6 +1659,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
                 if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null) }
             if (t === current) { island.setReading(false); updateIsland() }
+            if (t === peekTab) updatePeek()
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
@@ -1606,6 +1715,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
             if (!req.isForMainFrame) return
+            // An app link that got past shouldOverrideUrlLoading (loadUrl, some redirects): open the app, no error page.
+            if (!isWebScheme(req.url.scheme)) { leaveForApp(t, view, req.url.toString()); return }
             // Any failure of an upgraded page falls back to http://. Only errors that clearly mean
             // "no https here" are remembered (not being offline or a slow network).
             val noHttps = error.errorCode == ERROR_CONNECT || error.errorCode == ERROR_FAILED_SSL_HANDSHAKE
@@ -1626,6 +1737,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
             if (t.webView === view) t.webView = null
+            if (t === peekTab) peek?.leave(0)
             if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
             if (t === current) { current = null; select(t) }
             return true
@@ -1661,6 +1773,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onReceivedTitle(view: WebView, title: String?) {
             t.title = title ?: ""
             if (t === current) updateIsland()
+            if (t === peekTab) updatePeek()
             val url = view.url
             if (!t.incognito && url != null && title != null) io.execute { Db.updateTitle(url, title) }
         }
@@ -1668,6 +1781,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
             t.favicon = icon
             if (t === current) updateIsland()
+            if (t === peekTab) updatePeek()
             if (icon != null && !t.incognito) t.host?.let { saveIcon(it, icon) }
         }
 
@@ -1757,22 +1871,51 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     // =================================================================== external apps & intents
 
+    private fun isWebScheme(s: String?) = s?.lowercase() in setOf("http", "https", "file", "about", "data", "javascript", "blob", null)
+
+    /**
+     * Every link that isn't a web page (intent://, market://, whatsapp://, capcut://, …) goes here: the
+     * app opens, or the page's fallback, or the app's store page. A tab opened only to launch an app
+     * (window.open, target=_blank) is closed again, as Chrome does.
+     */
+    private fun leaveForApp(t: Tab, view: WebView, uri: String) {
+        val emptyTab = view.copyBackForwardList().size == 0 && t.parentId != null
+        if (uri.startsWith("intent:", ignoreCase = true)) openIntentUri(view, uri) else openExternal(Uri.parse(uri), null)
+        if (emptyTab) main.post { if (t === peekTab) peek?.leave(0) else if (t in tabs) closeTab(t) }
+    }
+
     private fun openIntentUri(view: WebView, uri: String) {
         val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return
         intent.addCategory(Intent.CATEGORY_BROWSABLE)
         intent.component = null; intent.selector = null
-        val fallback = intent.getStringExtra("browser_fallback_url")
-        openExternal(null, intent) { if (fallback != null) view.loadUrl(fallback) }
+        val fallback = intent.getStringExtra("browser_fallback_url")?.let { Uri.parse(it) }
+        val pkg = intent.`package`
+        openExternal(null, intent) {
+            when {
+                // as Chrome: a web fallback opens here, anything else (market://, another app) outside
+                fallback?.scheme == "http" || fallback?.scheme == "https" -> view.loadUrl(fallback.toString())
+                fallback != null -> openExternal(fallback, null)
+                // no fallback: the app's store page
+                pkg != null -> openExternal(Uri.parse("market://details?id=$pkg"), null)
+                else -> island.flash("No app can open this link")
+            }
+        }
     }
 
     private fun openExternal(uri: Uri?, intent: Intent?, onFail: (() -> Unit)? = null) {
         val i = intent ?: Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
-        val app = runCatching { packageManager.resolveActivity(i, 0)?.loadLabel(packageManager)?.toString() }.getOrNull()
+        // the app's name, not the screen's (Play Store's link screen is called "Open"); several apps: Android asks which
+        val apps = runCatching { packageManager.queryIntentActivities(i, 0) }.getOrDefault(emptyList())
+        val app = when (apps.map { it.activityInfo.packageName }.distinct().size) {
+            0 -> null
+            1 -> apps[0].activityInfo.applicationInfo.loadLabel(packageManager).toString()
+            else -> "app"
+        }
         if (app == null) {
             if (onFail != null) onFail() else island.flash("No app can open this link")
             return
         }
-        island.ask("↗", "Open in $app?", "This link wants to leave Orion", "Stay", "Open") { ok ->
+        island.ask("↗", if (app == "app") "Open in an app?" else "Open in $app?", "This link wants to leave Orion", "Stay", "Open") { ok ->
             if (ok) { try { startActivity(i) } catch (e: Exception) { onFail?.invoke() } } else onFail?.invoke()
         }
     }
@@ -1807,13 +1950,85 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         return true
     }
 
+    // =================================================================== peek
+
+    private var peek: Peek? = null
+    private var peekTab: Tab? = null
+
+    /** Hold a link: it opens as a live card over the page (see [Peek]); the page stays as it was. */
+    private fun openPeek(parent: Tab, url: String) {
+        if (peek != null) return
+        island.rest()
+        val pt = Tab(nextId++, url, incognito = parent.incognito, parentId = parent.id)
+        pt.trail = parent.webView?.url?.takeIf { it.startsWith("http") }
+        val w = ensureWebView(pt, loadUrl = true)
+        pt.fresh = false; pt.jump = false
+        // links that want a new window stay in the card
+        w.settings.setSupportMultipleWindows(false)
+        peekTab = pt
+        val now = { w.url?.takeIf { it.startsWith("http") } ?: url }
+        val chips = ArrayList<Triple<Int, String, () -> Unit>>()
+        chips += Triple(R.drawable.ic_copy, "Copy") { copy(now()) }
+        chips += Triple(R.drawable.ic_share, "Share") { share(now(), w.title) }
+        if (!pt.incognito) chips += Triple(R.drawable.ic_incognito, "Incognito") { val u = now(); peek?.leave(0); openTab(u, parent = null, incognito = true); Unit }
+        chips += Triple(R.drawable.ic_external, "App") { openExternal(Uri.parse(now()), null) }
+        chips += Triple(R.drawable.ic_download, "Download") { downloads.start(w, url, mobileUA, null, null, pt.incognito) }
+        val p = Peek(this, swipe, w, insetTop, insetBottom, chips)
+        p.onDone = { how -> peekDone(p, pt, w, how) }
+        peek = p
+        root.addView(p, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))   // under the pill: it stays in charge
+        island.takeover = { k -> when (k) { 0, 1 -> p.leave(1); 2 -> p.leave(0); else -> p.leave(2) }; true }
+        updatePeek()
+        p.show()
+    }
+
+    private fun updatePeek() {
+        val pt = peekTab ?: return
+        val host = pt.host?.removePrefix("www.")?.removePrefix("m.") ?: ""
+        if (pt.color == 0) pt.color = Palette.forHost(pt.host)
+        // the site's name as on its tab card: en.wikipedia.org → Wikipedia
+        val brand = host.split('.').let { p -> if (p.size > 2 && (p[0].length == 2 || p[0] == "m" || p[0] == "www")) p[1] else p[0] }
+        peek?.setSite(pt.favicon, brand.replaceFirstChar { it.uppercase() })
+        island.setSite(pt.color, pt.letter, pt.favicon, "↑ " + (pillTitle(pt.title) ?: host), pt.incognito)
+    }
+
+    /** 0 dropped, 1 opened as a tab, 2 kept in the background. */
+    private fun peekDone(p: Peek, pt: Tab, w: WebView, how: Int) {
+        val rect = p.cardRect()
+        island.takeover = null
+        peek = null; peekTab = null
+        (w.parent as? ViewGroup)?.removeView(w)
+        root.removeView(p)
+        if (how == 0 || pt.webView == null) {
+            if (pt.webView != null) destroyWebView(w)
+            pt.webView = null
+            updateIsland()
+            return
+        }
+        w.settings.setSupportMultipleWindows(true)
+        val parent = tabs.firstOrNull { it.id == pt.parentId }
+        val idx = parent?.let { tabs.indexOf(it) } ?: -1
+        if (idx >= 0) tabs.add(idx + 1, pt) else tabs.add(pt)
+        if (how == 1) {
+            swipe.stopSprings()
+            select(pt)
+            growFrom(swipe, rect, insetTop) {}
+        } else {
+            swipe.spring(Spring.SCALE_X, 1f); swipe.spring(Spring.SCALE_Y, 1f)
+            updateIsland()
+            island.flash("Opened in background")
+            main.post { sleepTabs(liveTabLimit) }
+        }
+        saveTabs()
+    }
+
     // =================================================================== long press
 
     private fun onLongPress(t: Tab, w: WebView): Boolean {
         val r = w.hitTestResult
         val extra = r.extra ?: return false
         when (r.type) {
-            WebView.HitTestResult.SRC_ANCHOR_TYPE -> linkMenu(t, extra, null)
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> if (extra.startsWith("http")) openPeek(t, extra) else linkMenu(t, extra, null)
             WebView.HitTestResult.IMAGE_TYPE -> linkMenu(t, null, extra)
             WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
                 val msg = Handler(Looper.getMainLooper()) { m -> linkMenu(t, m.data.getString("url") ?: extra, extra); true }.obtainMessage()
@@ -1854,8 +2069,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val save = { u: String -> t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito) }; Unit }
         val tiles = ArrayList<Triple<String, Int, () -> Unit>>()
         if (link != null) {
+            if (link.startsWith("http")) tiles += Triple("Peek", R.drawable.ic_tabs) { openPeek(t, link) }
             tiles += Triple("New tab", R.drawable.ic_plus) { openTab(link, parent = t); Unit }
-            tiles += Triple("Background", R.drawable.ic_tabs) { openTab(link, parent = t, select = false); Unit }
+            if (!link.startsWith("http")) tiles += Triple("Background", R.drawable.ic_tabs) { openTab(link, parent = t, select = false); Unit }
             tiles += Triple("Copy", R.drawable.ic_copy) { copy(link) }
             tiles += Triple("Share", R.drawable.ic_share) { share(link, null) }
         } else if (image != null) {
@@ -1882,6 +2098,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         s.add(row, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(10)) })
         if (link != null) {
+            if (link.startsWith("http")) s.option("Open in background", null, R.drawable.ic_tabs) { openTab(link, parent = t, select = false) }
             if (!t.incognito) s.option("Open in incognito tab", null, R.drawable.ic_incognito) { openTab(link, parent = null, incognito = true) }
             s.option("Open in app", null, R.drawable.ic_external) { openExternal(Uri.parse(link), null) }
             s.option("Download link", null, R.drawable.ic_download) { save(link) }
@@ -2063,6 +2280,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val t = current
         when {
             customView != null -> exitFullscreen()
+            peek != null -> peek?.leave(0)
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()
             t == null || !back(t) -> moveTaskToBack(true)

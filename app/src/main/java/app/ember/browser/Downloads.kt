@@ -15,7 +15,6 @@ import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
-import android.webkit.URLUtil
 import android.webkit.WebView
 import java.io.File
 
@@ -39,26 +38,35 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     private var lastDoneId = -1L
 
     fun start(web: WebView, url: String, userAgent: String?, contentDisposition: String?, mime: String?, incognito: Boolean) {
-        val name = URLUtil.guessFileName(url, contentDisposition, mime)
-        when {
-            url.startsWith("blob:") -> fetchBlob(web, url, name, mime)
-            url.startsWith("data:") -> ui.askDownload(name) { saveDataUrl(url, name) }
-            else -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito) }
+        val referer = web.url?.takeIf { it.startsWith("http") }
+        // The name the page gave the link (<a download="…">), recorded by the page script.
+        web.evaluateJavascript("(function(){try{return window['${PageScripts.DL}n'](" + q(url) + ")}catch(e){return ''}})()") { r ->
+            val pageName = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()?.takeIf { it.isNotBlank() }
+            val name = FileNames.guess(url, contentDisposition, mime, pageName) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            when {
+                url.startsWith("blob:") -> fetchBlob(web, url, name, mime)
+                url.startsWith("data:") -> ui.askDownload(name) { saveDataUrl(url, name) }
+                else -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) }
+            }
         }
     }
 
-    private fun enqueue(url: String, name: String, ua: String?, mime: String?, incognito: Boolean) {
+    private fun enqueue(url: String, name: String, ua: String?, mime: String?, incognito: Boolean, referer: String?) {
         if (Build.VERSION.SDK_INT < 29 && !BrowserActivity.ensureStoragePermission(activity)) {
             ui.say("Allow storage access, then try again"); return
         }
         runCatching {
             val r = DownloadManager.Request(Uri.parse(url))
                 .setTitle(name)
-                .setMimeType(mime ?: MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "")))
+                // the file's own type when the server only says "binary", so it opens in the right app
+                .setMimeType(MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+                    ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() })
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
             if (!incognito) CookieManager.getInstance().getCookie(url)?.let { r.addRequestHeader("Cookie", it) }
             ua?.let { r.addRequestHeader("User-Agent", it) }
+            // file hosts often refuse a download that doesn't say which page it came from
+            referer?.let { r.addRequestHeader("Referer", it) }
             activeId = dm.enqueue(r)
             activeName = name
             main.removeCallbacks(poll)
@@ -85,7 +93,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                         return
                     }
                     DownloadManager.STATUS_FAILED -> {
-                        activeId = -1; ui.downloadState(null, 0f, "", false); ui.say("Download failed"); return
+                        val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
+                        activeId = -1; ui.downloadState(null, 0f, "", false); ui.say(failText(reason)); return
                     }
                     else -> {
                         val p = if (total > 0) done.toFloat() / total else 0f
@@ -100,6 +109,19 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             }
             main.postDelayed(this, 400)
         }
+    }
+
+    /** Why a download failed, in words: HTTP status codes or DownloadManager's ERROR_* reasons. */
+    private fun failText(reason: Int) = when (reason) {
+        401, 403 -> "Download refused by the site"
+        404, 410 -> "File not found on the site"
+        in 400..499 -> "Site refused the download ($reason)"
+        in 500..599 -> "Site error ($reason), try again"
+        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage"
+        DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "A file with that name already exists"
+        DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "Download failed: too many redirects"
+        DownloadManager.ERROR_HTTP_DATA_ERROR, DownloadManager.ERROR_CANNOT_RESUME -> "Connection dropped, try again"
+        else -> "Download failed"
     }
 
     private fun mb(b: Long) = if (b < 1_000_000) "${b / 1000} KB" else String.format("%.1f MB", b / 1_000_000.0)
