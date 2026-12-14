@@ -44,24 +44,31 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
     private val r = RectF()
     private val p = Path()
 
+    private var glow1: Shader? = null; private var glow2: Shader? = null
+    private var sw = 0f; private var sh = 0f
+
+    // Rounded rects instead of a clipPath: an anti-aliased path clip is redone on every frame the
+    // card moves (the deck animates a dozen of them), and it is the slowest thing to draw.
     override fun draw(c: Canvas) {
         val b = bounds
         val w = b.width().toFloat(); val h = b.height().toFloat()
         if (w <= 0f || h <= 0f) return
-        r.set(b)
+        if (w != sw || h != sh) {
+            sw = w; sh = h
+            glow1 = RadialGradient(w * 0.05f, 0f, w * 0.95f,
+                intArrayOf((c1 and 0x00FFFFFF) or 0x8C000000.toInt(), (c1 and 0x00FFFFFF) or 0x26000000, 0x00000000), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+            glow2 = RadialGradient(w, h, w * 0.7f, intArrayOf((c2 and 0x00FFFFFF) or 0x33000000, 0x00000000), null, Shader.TileMode.CLAMP)
+        }
+        r.set(0f, 0f, w, h)
         c.save()
-        p.reset(); p.addRoundRect(r, radius, radius, Path.Direction.CW); c.clipPath(p)
         c.translate(b.left.toFloat(), b.top.toFloat())
 
         // minimal: a graphite card lit by the site's colour from the top-left corner,
         // with a fainter echo of its partner hue at the far end
         fill.shader = null; fill.color = Palette.CARD
-        c.drawRect(0f, 0f, w, h, fill)
-        bloom.shader = RadialGradient(w * 0.05f, 0f, w * 0.95f,
-            intArrayOf((c1 and 0x00FFFFFF) or 0x8C000000.toInt(), (c1 and 0x00FFFFFF) or 0x26000000, 0x00000000), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, h, bloom)
-        bloom.shader = RadialGradient(w, h, w * 0.7f, intArrayOf((c2 and 0x00FFFFFF) or 0x33000000, 0x00000000), null, Shader.TileMode.CLAMP)
-        c.drawRect(0f, 0f, w, h, bloom)
+        c.drawRoundRect(r, radius, radius, fill)
+        bloom.shader = glow1; c.drawRoundRect(r, radius, radius, bloom)
+        bloom.shader = glow2; c.drawRoundRect(r, radius, radius, bloom)
         if (kind == Kind.INCOGNITO) { // incognito: a few quiet stars
             var s = 7919 + seed
             for (k in 0 until 14) {

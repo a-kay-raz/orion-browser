@@ -1,0 +1,202 @@
+package app.ember.browser.ui
+
+import android.animation.ValueAnimator
+import android.annotation.SuppressLint
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Outline
+import android.graphics.Rect
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.VelocityTracker
+import android.view.View
+import android.view.ViewOutlineProvider
+import android.view.animation.PathInterpolator
+import android.webkit.WebView
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.LinearLayout
+import kotlin.math.abs
+import kotlin.math.max
+
+/**
+ * Peek: a link held on a page opens as a live card over it, the page shrinking back behind.
+ * Grab the card's top edge and move it like a tab card (or swipe the pill the same ways):
+ * down drops it, up opens it as a tab, sideways keeps it as a background tab.
+ */
+@SuppressLint("ViewConstructor", "ClickableViewAccessibility")
+class Peek(
+    ctx: Context,
+    /** The page underneath, which leans back while the card is up. */
+    private val behind: View,
+    val web: WebView,
+    top: Int, bottom: Int,
+    chips: List<Triple<Int, String, () -> Unit>>,
+) : FrameLayout(ctx) {
+
+    /** 0 dropped, 1 opened as a tab, 2 kept in the background. Called once the card has gone. */
+    var onDone: (Int) -> Unit = {}
+    var leaving = false; private set
+
+    private val col = Kit.Colors(ctx)
+    private val scrim = View(ctx).apply { setBackgroundColor(0x8C000000.toInt()); alpha = 0f }
+    private val icon = ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
+    private val site = Kit.text(ctx, "", 13.5f, col.ink, Kit.FUNKY)
+    private val radius = ctx.dp(26f)
+    val card = LinearLayout(ctx).apply {
+        orientation = LinearLayout.VERTICAL
+        background = rounded(if (Kit.night(ctx)) 0xFF1C1C1E.toInt() else col.bg, radius)   // lifts off the black around it
+        outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
+        }
+        clipToOutline = true
+        elevation = ctx.dp(12f)
+    }
+    private val head = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+
+    init {
+        addView(scrim, LayoutParams(-1, -1))
+        // one slim row: grab handle on top, the site on the left, the link's actions as icons on the right
+        head.addView(View(ctx).apply { background = rounded(col.soft, ctx.dp(2f)); alpha = 0.45f },
+            LinearLayout.LayoutParams(ctx.dp(32f).toInt(), ctx.dp(4f).toInt()).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = ctx.dp(6f).toInt() })
+        val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(ctx.dp(16f).toInt(), ctx.dp(2f).toInt(), ctx.dp(8f).toInt(), ctx.dp(6f).toInt()) }
+        row.addView(icon, LinearLayout.LayoutParams(ctx.dp(18f).toInt(), ctx.dp(18f).toInt()).apply { rightMargin = ctx.dp(9f).toInt() })
+        row.addView(site, LinearLayout.LayoutParams(0, -2, 1f))
+        chips.forEach { (res, label, go) ->
+            row.addView(FrameLayout(ctx).apply {
+                contentDescription = label
+                addView(Kit.icon(ctx, res, col.ink, 18f), LayoutParams(ctx.dp(18f).toInt(), ctx.dp(18f).toInt(), Gravity.CENTER))
+                Kit.pressable(this, 0.85f)
+                setOnClickListener { Haptics.tap(it); go() }
+            }, LinearLayout.LayoutParams(ctx.dp(38f).toInt(), ctx.dp(38f).toInt()))
+        }
+        head.addView(row)
+        card.addView(head)
+        card.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+        // ends above the pill, which stays visible: it drives the peek too
+        addView(card, LayoutParams(-1, -1).apply {
+            val side = ctx.dp(8f).toInt()
+            setMargins(side, top + ctx.dp(14f).toInt(), side, bottom + ctx.dp(84f).toInt())
+        })
+        scrim.setOnClickListener { leave(0) }
+        head.setOnTouchListener { _, e -> drag(e); true }
+    }
+
+    fun setSite(icon: Bitmap?, site: String) {
+        if (icon != null) this.icon.setImageBitmap(icon)
+        this.icon.visibility = if (icon != null) VISIBLE else GONE
+        this.site.text = site
+    }
+
+    fun show() {
+        Haptics.open(this)
+        scrim.animate().alpha(1f).setDuration(220).start()
+        card.post {
+            card.translationY = card.height * 0.55f; card.scaleX = 0.9f; card.scaleY = 0.9f
+            card.spring(Spring.TY, 0f, Spring.SOFT, 0.8f)
+            card.spring(Spring.SCALE_X, 1f, Spring.SOFT, 0.8f); card.spring(Spring.SCALE_Y, 1f, Spring.SOFT, 0.8f)
+        }
+        behind.spring(Spring.SCALE_X, 0.92f, Spring.SOFT, 0.9f); behind.spring(Spring.SCALE_Y, 0.92f, Spring.SOFT, 0.9f)
+    }
+
+    /** The card goes: 0 dropped down, 1 grown into the page, 2 tucked into the pill. */
+    fun leave(how: Int, vel: Float = 0f) {
+        if (leaving) return
+        leaving = true
+        head.setOnTouchListener(null)
+        scrim.animate().alpha(0f).setDuration(220).start()
+        when (how) {
+            0 -> {
+                Haptics.tick(this)
+                lean(false)
+                card.spring(Spring.TY, height.toFloat(), Spring.SOFT, 1f, velocity = max(vel, 0f)) { onDone(0) }
+            }
+            1 -> { Haptics.confirm(this); onDone(1) }   // the activity grows the page out of the card's place
+            else -> {
+                Haptics.confirm(this)
+                lean(false)
+                card.pivotY = card.height.toFloat()
+                card.animate().scaleX(0.12f).scaleY(0.12f).translationX(0f).translationY(dp(70f)).alpha(0f)
+                    .setInterpolator(PathInterpolator(0.4f, 0f, 0.2f, 1f)).setDuration(300).withEndAction { onDone(2) }.start()
+            }
+        }
+    }
+
+    private fun lean(on: Boolean) {
+        val s = if (on) 0.92f else 1f
+        behind.spring(Spring.SCALE_X, s, Spring.SOFT, 0.9f); behind.spring(Spring.SCALE_Y, s, Spring.SOFT, 0.9f)
+    }
+
+    /** Where the card sits on screen, for the page to grow out of. */
+    fun cardRect() = Rect(card.left, card.top + head.height, card.right, card.bottom)
+
+    // ---- dragging the card by its top edge
+
+    private var sx = 0f; private var sy = 0f; private var axis = 0  // 0 undecided, 1 vertical, 2 sideways
+    private var vt: VelocityTracker? = null
+
+    private fun drag(e: MotionEvent) {
+        val dx = e.rawX - sx; val dy = e.rawY - sy
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                sx = e.rawX; sy = e.rawY; axis = 0; card.stopSprings()
+                vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
+            }
+            MotionEvent.ACTION_MOVE -> {
+                vt?.addMovement(e)
+                if (axis == 0 && max(abs(dx), abs(dy)) > dp(8f)) axis = if (abs(dx) > abs(dy)) 2 else 1
+                when (axis) {
+                    1 -> {
+                        // down follows the finger; up is held back, a hint that it opens
+                        card.translationY = if (dy > 0) dy else dy * 0.35f
+                        val k = if (dy < 0) 1f + (-dy / height) * 0.25f else 1f - dy / height * 0.15f
+                        card.scaleX = k; card.scaleY = k
+                        scrim.alpha = 1f - (dy / height).coerceIn(0f, 1f)
+                    }
+                    2 -> { card.translationX = dx; card.rotation = dx / 40f; card.alpha = 1f - (abs(dx) / width).coerceIn(0f, 0.6f) }
+                }
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
+                val vx = vt?.xVelocity ?: 0f; val vy = vt?.yVelocity ?: 0f
+                vt?.recycle(); vt = null
+                val fling = dp(1000f)
+                when {
+                    axis == 0 && e.actionMasked == MotionEvent.ACTION_UP -> {}
+                    axis == 1 && (dy > dp(110f) || vy > fling) -> return leave(0, vy)
+                    axis == 1 && (dy < -dp(60f) || vy < -fling) -> return leave(1)
+                    axis == 2 && (abs(dx) > dp(110f) || abs(vx) > fling) -> return leave(2)
+                }
+                card.spring(Spring.TY, 0f); card.spring(Spring.TX, 0f); card.spring(Spring.ROT, 0f)
+                card.spring(Spring.SCALE_X, 1f); card.spring(Spring.SCALE_Y, 1f); card.spring(Spring.ALPHA, 1f)
+                scrim.animate().alpha(1f).setDuration(150).start()
+            }
+        }
+    }
+
+    private fun dp(v: Float) = context.dp(v)
+}
+
+/** The page under the card grows from the card's place to the whole screen ([pad] = the page's top padding). */
+fun growFrom(page: View, r: Rect, pad: Int, done: () -> Unit) {
+    val w = page.width.toFloat()
+    val s0 = r.width() / w
+    page.pivotX = w / 2; page.pivotY = 0f
+    val hh = pad + r.height() / s0
+    ValueAnimator.ofFloat(0f, 1f).apply {
+        duration = 320
+        interpolator = PathInterpolator(0.3f, 0f, 0.1f, 1f)
+        addUpdateListener {
+            val f = it.animatedValue as Float
+            val s = s0 + (1f - s0) * f
+            page.scaleX = s; page.scaleY = s
+            page.translationY = (r.top - pad * s0) * (1f - f)
+            // only the card's window of the page at first, then all of it
+            page.clipBounds = Rect(0, (pad * (1f - f)).toInt(), page.width, (hh + (page.height - hh) * f).toInt())
+        }
+        addListener(object : android.animation.AnimatorListenerAdapter() {
+            override fun onAnimationEnd(a: android.animation.Animator) { page.clipBounds = null; page.translationY = 0f; page.scaleX = 1f; page.scaleY = 1f; done() }
+        })
+        start()
+    }
+}

@@ -858,6 +858,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (!moved) { Haptics.long(card); host.islandOpenActions() }
     }
 
+    /** Something over the page (a peek) answers the pill's tap (0), swipe up (1), down (2) or sideways (3) first. */
+    var takeover: ((Int) -> Boolean)? = null
+
     private fun gesture(e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -887,6 +890,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 val dx = e.rawX - sx; val dy = e.rawY - sy
                 if (e.actionMasked == MotionEvent.ACTION_CANCEL) { brL.hot = false; brR.hot = false; return }
                 val fling = dp(900f)
+                takeover?.let { f ->
+                    val kind = when {
+                        abs(dx) > abs(dy) && (abs(dx) > dp(56f) || (abs(vx) > fling && abs(dx) > dp(20f))) -> 3
+                        dy < -dp(40f) || (vy < -fling && dy < -dp(16f)) -> 1
+                        dy > dp(40f) || (vy > fling && dy > dp(16f)) -> 2
+                        !moved -> 0
+                        else -> -1
+                    }
+                    brL.hot = false; brR.hot = false
+                    if (kind >= 0 && f(kind)) { Haptics.open(card); return }
+                }
                 when {
                     abs(dx) > abs(dy) && (abs(dx) > dp(56f) || (abs(vx) > fling && abs(dx) > dp(20f))) -> {
                         val dir = if (dx < 0) 1 else -1
@@ -1139,9 +1153,54 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val unflash = Runnable { if (face == Face.FLASH) setFace(restingFace()) }
 
     /** Short confirmation ("✓ Copied"). Replaces toasts. */
+    /**
+     * A page saved for later: the card that just dropped into the pill lands as a small page in
+     * it (overshooting, leaning, then settling) next to "Saved · 3 for later".
+     */
+    fun flashSaved(page: android.graphics.Bitmap, count: Int) {
+        if (face == Face.ASK || face == Face.ADDRESS || face == Face.ACTIONS) return
+        flashIcon.apply {
+            visibility = VISIBLE; setImageBitmap(page); imageTintList = null; scaleType = ImageView.ScaleType.CENTER_CROP
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, dp(5f))
+            }
+            clipToOutline = true
+            layoutParams = (layoutParams as LinearLayout.LayoutParams).apply { width = dpi(22f); height = dpi(30f) }
+        }
+        val more = if (count > 1) "  ·  $count for later" else "  ·  read it later"
+        flashText.text = android.text.SpannableString("Saved$more").apply {
+            setSpan(android.text.style.ForegroundColorSpan(soft), 5, length, 0)
+            setSpan(android.text.style.RelativeSizeSpan(0.9f), 5, length, 0)
+            // "Saved" is the one word in Orion's display face
+            if (android.os.Build.VERSION.SDK_INT >= 28) setSpan(android.text.style.TypefaceSpan(Kit.FUNKY), 0, 5, 0)
+        }
+        val sw = resources.displayMetrics.widthPixels.toFloat()
+        flashWidth = (flashText.paint.measureText(flashText.text.toString()) + dp(22f + 8f + 44f)).coerceIn(dp(120f), sw - dp(80f))
+        main.removeCallbacks(unflash)
+        setFace(Face.FLASH)
+        // the page lands: big and tilted, then settles with a bounce; the words slide in after it
+        flashIcon.scaleX = 1.9f; flashIcon.scaleY = 1.9f; flashIcon.rotation = -16f; flashIcon.translationY = -dp(10f)
+        flashIcon.spring(Spring.SCALE_X, 1f, 420f, 0.45f); flashIcon.spring(Spring.SCALE_Y, 1f, 420f, 0.45f)
+        flashIcon.spring(Spring.ROT, -6f, 260f, 0.35f); flashIcon.spring(Spring.TY, 0f, 420f, 0.5f)
+        flashText.alpha = 0f; flashText.translationX = -dp(14f)
+        flashText.animate().alpha(1f).translationX(0f).setStartDelay(90).setDuration(260)
+            .setInterpolator(android.view.animation.DecelerateInterpolator(2f)).start()
+        main.postDelayed(unflash, 1900)
+    }
+
+    /** Back to a line icon after [flashSaved] showed a page there. */
+    private fun plainFlashIcon() {
+        if (!flashIcon.clipToOutline) return
+        flashIcon.stopSprings(); flashIcon.rotation = 0f; flashIcon.scaleX = 1f; flashIcon.scaleY = 1f; flashIcon.translationY = 0f
+        flashIcon.clipToOutline = false; flashIcon.scaleType = ImageView.ScaleType.FIT_CENTER
+        flashIcon.layoutParams = (flashIcon.layoutParams as LinearLayout.LayoutParams).apply { width = dpi(17f); height = dpi(17f) }
+        flashText.animate().cancel(); flashText.alpha = 1f; flashText.translationX = 0f
+    }
+
     fun flash(text: String) {
         if (face == Face.ASK || face == Face.ADDRESS || face == Face.ACTIONS) return
         val (res, msg) = Kit.glyph(text)
+        plainFlashIcon()
         flashText.text = msg
         flashIcon.visibility = if (res != null) VISIBLE else GONE
         res?.let { flashIcon.setImageResource(it) }

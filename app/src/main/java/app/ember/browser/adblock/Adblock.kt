@@ -193,7 +193,8 @@ object Adblock {
     /** Returns an empty response (or a harmless stub) if the request should be blocked, else null. */
     fun intercept(req: WebResourceRequest, pageUrl: String?): WebResourceResponse? {
         if (!Prefs.adblockEnabled || req.isForMainFrame || handle == 0L) return null
-        val url = req.url.toString()
+        // the #part never reaches the server (an SVG sprite's "icons.svg#search"); as uBO, rules don't see it
+        val url = req.url.toString().substringBefore('#')
         if (!url.startsWith("http")) return null
         val source = pageUrl?.takeIf { it.startsWith("http") } ?: url
         if (Prefs.isAdblockDisabledFor(Uri.parse(source).host)) return null
