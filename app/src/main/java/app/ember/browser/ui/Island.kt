@@ -75,6 +75,8 @@ interface IslandHost {
     fun islandOpenActions()
     /** The pill's back (-1) / forward (+1) arrows. */
     fun islandNav(dir: Int)
+    /** Quick actions' text size stepper: -1 smaller, +1 bigger, 0 back to 100%. Returns the new size. */
+    fun islandTextSize(step: Int): Int
 }
 
 /**
@@ -355,7 +357,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun pillButton(text: String, primary: Boolean) = TextView(context).apply {
         this.text = text; gravity = Gravity.CENTER; textSize = 14f
-        typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+        typeface = Kit.BOLD
         setTextColor(if (primary) Palette.ON_ACCENT else Palette.INK)
         background = rounded(if (primary) Palette.ACCENT else Palette.RAISED, dp(21f))
         setOnTouchListener(pressSpring)
@@ -575,7 +577,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             }
             Face.ACTIONS -> {
                 val max = (if (available > 0) available * 0.9f else dp(520f)).coerceAtLeast(dp(200f))
-                big to min(max, dp(48f) + actionRows * dp(88f))
+                big to min(max, dp(48f) + actionRows * dp(88f) + if (stepperOn) dp(STEPPER_H + 14f) else 0f)
             }
             Face.SHIELD -> big to dp(200f)
         }
@@ -1267,17 +1269,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun shortUrl(u: String) = u.removePrefix("https://").removePrefix("http://").removePrefix("www.").removeSuffix("/")
 
     /** Quick actions: a grid that grows out of the pill. */
-    fun openActions(title: String, list: List<Action>) {
+    /**
+     * Hold the pill: the first row is one-tap switches (they stay open and light up), then the
+     * page's text size as a stepper ([textZoom], null on pages without one), then the rest.
+     */
+    fun openActions(title: String, list: List<Action>, textZoom: Int? = null) {
         actionHead.text = title
-        actionGrid.removeAllViews()
-        val perRow = 4
-        actionRows = (list.size + perRow - 1) / perRow
-        list.chunked(perRow).forEach { chunk ->
-            val r = LinearLayout(context).apply { orientation = HORIZONTAL }
-            chunk.forEach { a -> r.addView(actionCell(a), LayoutParams(0, dpi(88f), 1f)) }
-            repeat(perRow - chunk.size) { r.addView(View(context), LayoutParams(0, 1, 1f)) }
-            actionGrid.addView(r)
-        }
+        fillActions(list, textZoom)
         setFace(Face.ACTIONS)
         // cells pop in one after another with a little spin, then each icon does its own move
         var i = 0
@@ -1295,6 +1293,54 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 i++
             }
         }
+    }
+
+    /** A switch in the menu was flipped: show the new states without closing or replaying the menu. */
+    fun refreshActions(list: List<Action>, textZoom: Int?) { if (face == Face.ACTIONS) fillActions(list, textZoom) }
+
+    private var stepperOn = false
+    private fun fillActions(list: List<Action>, textZoom: Int?) {
+        actionGrid.removeAllViews()
+        val perRow = 4
+        actionRows = (list.size + perRow - 1) / perRow
+        stepperOn = textZoom != null
+        list.chunked(perRow).forEachIndexed { n, chunk ->
+            val r = LinearLayout(context).apply { orientation = HORIZONTAL }
+            chunk.forEach { a -> r.addView(actionCell(a), LayoutParams(0, dpi(88f), 1f)) }
+            repeat(perRow - chunk.size) { r.addView(View(context), LayoutParams(0, 1, 1f)) }
+            actionGrid.addView(r)
+            if (n == 0 && textZoom != null) actionGrid.addView(textStepper(textZoom), LayoutParams(-1, dpi(STEPPER_H)).apply { setMargins(dpi(10f), dpi(4f), dpi(10f), dpi(10f)) })
+        }
+    }
+
+    /** A−  100%  A+ : the page's text size, one tap per step; tap the number for 100%. */
+    private fun textStepper(zoom: Int) = LinearLayout(context).apply {
+        gravity = Gravity.CENTER_VERTICAL
+        background = rounded(raised, dp(17f))
+        val value = label(15f, ink, true).apply { gravity = Gravity.CENTER }
+        fun show(z: Int) {
+            value.text = android.text.SpannableString("Text  $z%").apply {
+                setSpan(android.text.style.ForegroundColorSpan(soft), 0, 4, 0)
+                setSpan(android.text.style.RelativeSizeSpan(0.8f), 0, 4, 0)
+            }
+        }
+        show(zoom)
+        fun step(d: Int) {
+            show(host.islandTextSize(d))
+            value.scaleX = 1.12f; value.scaleY = 1.12f
+            value.spring(Spring.SCALE_X, 1f, 600f, 0.45f); value.spring(Spring.SCALE_Y, 1f, 600f, 0.45f)
+        }
+        fun side(sp: Float, d: Int, desc: String) = label(sp, ink, true).apply {
+            text = "A"; gravity = Gravity.CENTER; contentDescription = desc
+            setOnTouchListener(pressSpring)
+            setOnClickListener { Haptics.tick(it); step(d) }
+        }
+        addView(side(13f, -1, "Smaller text"), LayoutParams(dpi(64f), -1))
+        addView(value.apply {
+            contentDescription = "Text size, tap for 100%"
+            setOnClickListener { Haptics.tap(it); step(0) }
+        }, LayoutParams(0, -1, 1f))
+        addView(side(19f, 1, "Bigger text"), LayoutParams(dpi(64f), -1))
     }
 
     private fun actionCell(a: Action) = LinearLayout(context).apply {
@@ -1373,7 +1419,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         list.forEachIndexed { i, (id, text) ->
             val chip = TextView(context).apply {
                 this.text = text; textSize = 12.5f; setTextColor(ink); gravity = Gravity.CENTER
-                typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+                typeface = Kit.BOLD
                 setPadding(dpi(13f), 0, dpi(13f), 0); background = rounded(raised, dp(16f))
                 setOnTouchListener(pressSpring)
                 setOnClickListener { Haptics.tap(it); host.islandCommand(id) }
@@ -1424,6 +1470,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         /** Width of the pill's tile (One UI 9.5: a rounded square, a little wider than tall). */
         /** One UI 9.5 Now Bar proportions: a slim pill, a wide short tile inset 4dp. */
         const val PILL_H = 38f
+        const val STEPPER_H = 48f
         const val TILE_H = 28f
         const val TILE_W = 60f
         /** Title's left edge: past the logo tile plus a breath. */

@@ -1,9 +1,37 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Orion: the constellation (shoulders, belt, feet). -->
+<!-- OSIRIS "Orbit": Bennu drawn as the rubble pile it really is (stones lit from the top left, in the
+     sky gradient), with a thin orbit round it and the probe riding the front half. Generated from the
+     logo canvas (concept 19), scaled into the adaptive-icon safe circle. -->
 <vector xmlns:android="http://schemas.android.com/apk/res/android"
     android:width="108dp" android:height="108dp" android:viewportWidth="108" android:viewportHeight="108">
-    <group android:scaleX="0.36" android:scaleY="0.36" android:translateX="18.0" android:translateY="17.82">
-        <path android:strokeColor="#FF0B1026" android:strokeWidth="4" android:strokeLineCap="round" android:strokeLineJoin="round" android:pathData="M62,44 L140,50 M140,50 L120,94 M120,94 L80,102 M80,102 L62,44 M80,102 L66,156 M120,94 L134,158"/>
-        <path android:fillColor="#FF0B1026" android:pathData="M51,44 a11,11 0 1,0 22,0 a11,11 0 1,0 -22,0 Z M132,50 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0 Z M73,102 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 Z M93,98 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 Z M113,94 a7,7 0 1,0 14,0 a7,7 0 1,0 -14,0 Z M126,158 a8,8 0 1,0 16,0 a8,8 0 1,0 -16,0 Z M56,156 a10,10 0 1,0 20,0 a10,10 0 1,0 -20,0 Z"/>
+    <group android:pivotX="50" android:pivotY="51" android:scaleX="0.76" android:scaleY="0.76" android:translateX="4" android:translateY="3">
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2" android:strokeAlpha="0.55" android:fillColor="#00000000" android:pathData="M8,58 A43,13 -18 0 1 92,44"/>
+        <path android:fillColor="#FF9EA0FF" android:pathData="M32.50,40.00 a8.50,8.50 0 1,0 17.00,0 a8.50,8.50 0 1,0 -17.00,0 Z"/>
+        <path android:fillColor="#FF393E98" android:pathData="M55.00,60.00 a7.00,7.00 0 1,0 14.00,0 a7.00,7.00 0 1,0 -14.00,0 Z"/>
+        <path android:fillColor="#FFABABFF" android:pathData="M44.52,28.50 a4.18,4.18 0 1,0 8.36,0 a4.18,4.18 0 1,0 -8.36,0 Z M24.28,42.00 a3.62,3.62 0 1,0 7.24,0 a3.62,3.62 0 1,0 -7.24,0 Z"/>
+        <path android:fillColor="#FF2E338C" android:pathData="M40.80,73.40 a6.50,6.50 0 1,0 13.00,0 a6.50,6.50 0 1,0 -13.00,0 Z M62.58,70.60 a3.22,3.22 0 1,0 6.44,0 a3.22,3.22 0 1,0 -6.44,0 Z M69.12,64.50 a3.08,3.08 0 1,0 6.16,0 a3.08,3.08 0 1,0 -6.16,0 Z M55.46,71.50 a3.04,3.04 0 1,0 6.08,0 a3.04,3.04 0 1,0 -6.08,0 Z M74.22,59.10 a3.08,3.08 0 1,0 6.16,0 a3.08,3.08 0 1,0 -6.16,0 Z M80.30,54.70 a2.10,2.10 0 1,0 4.20,0 a2.10,2.10 0 1,0 -4.20,0 Z M54.44,77.70 a2.26,2.26 0 1,0 4.52,0 a2.26,2.26 0 1,0 -4.52,0 Z"/>
+        <path android:fillColor="#FF5E62BE" android:pathData="M64.20,42.30 a6.50,6.50 0 1,0 13.00,0 a6.50,6.50 0 1,0 -13.00,0 Z"/>
+        <path android:fillColor="#FF9698F9" android:pathData="M15.90,54.80 a6.50,6.50 0 1,0 13.00,0 a6.50,6.50 0 1,0 -13.00,0 Z"/>
+        <path android:fillColor="#FF9092F2" android:pathData="M55.73,31.20 a6.37,6.37 0 1,0 12.74,0 a6.37,6.37 0 1,0 -12.74,0 Z"/>
+        <path android:fillColor="#FF363B95" android:pathData="M73.20,51.50 a3.40,3.40 0 1,0 6.80,0 a3.40,3.40 0 1,0 -6.80,0 Z"/>
+        <path android:fillColor="#FFBAB8FF" android:pathData="M34.66,28.10 a2.84,2.84 0 1,0 5.68,0 a2.84,2.84 0 1,0 -5.68,0 Z"/>
+        <path android:fillColor="#FF7073D1" android:pathData="M57.30,43.00 a2.90,2.90 0 1,0 5.80,0 a2.90,2.90 0 1,0 -5.80,0 Z"/>
+        <path android:fillColor="#FF7074D1" android:pathData="M51.14,46.80 a3.06,3.06 0 1,0 6.12,0 a3.06,3.06 0 1,0 -6.12,0 Z"/>
+        <path android:fillColor="#FF6A6DCB" android:pathData="M33.10,58.40 a6.50,6.50 0 1,0 13.00,0 a6.50,6.50 0 1,0 -13.00,0 Z"/>
+        <path android:fillColor="#FF9194F4" android:pathData="M51.55,36.10 a2.25,2.25 0 1,0 4.50,0 a2.25,2.25 0 1,0 -4.50,0 Z"/>
+        <path android:fillColor="#FF7275D3" android:pathData="M26.55,62.40 a2.65,2.65 0 1,0 5.30,0 a2.65,2.65 0 1,0 -5.30,0 Z"/>
+        <path android:fillColor="#FF4E52AD" android:pathData="M34.36,69.10 a3.14,3.14 0 1,0 6.28,0 a3.14,3.14 0 1,0 -6.28,0 Z"/>
+        <path android:fillColor="#FF6165C1" android:pathData="M48.90,53.40 a2.90,2.90 0 1,0 5.80,0 a2.90,2.90 0 1,0 -5.80,0 Z"/>
+        <path android:fillColor="#FF494DA8" android:pathData="M46.41,62.70 a3.39,3.39 0 1,0 6.78,0 a3.39,3.39 0 1,0 -6.78,0 Z"/>
+        <path android:fillColor="#FF9295F5" android:pathData="M28.77,49.90 a3.23,3.23 0 1,0 6.46,0 a3.23,3.23 0 1,0 -6.46,0 Z"/>
+        <path android:fillColor="#FF5D61BD" android:pathData="M29.08,68.20 a2.12,2.12 0 1,0 4.24,0 a2.12,2.12 0 1,0 -4.24,0 Z"/>
+        <path android:fillColor="#FF575AB6" android:pathData="M61.40,49.20 a2.30,2.30 0 1,0 4.60,0 a2.30,2.30 0 1,0 -4.60,0 Z"/>
+        <path android:fillColor="#FF353A93" android:pathData="M69.10,55.50 a2.20,2.20 0 1,0 4.40,0 a2.20,2.20 0 1,0 -4.40,0 Z"/>
+        <path android:fillColor="#FFAAAAFF" android:pathData="M53.56,24.10 a2.14,2.14 0 1,0 4.28,0 a2.14,2.14 0 1,0 -4.28,0 Z"/>
+        <path android:fillColor="#FF333891" android:pathData="M80.50,48.70 a2.20,2.20 0 1,0 4.40,0 a2.20,2.20 0 1,0 -4.40,0 Z"/>
+        <path android:fillColor="#FFB7B5FF" android:pathData="M28.26,34.20 a2.34,2.34 0 1,0 4.68,0 a2.34,2.34 0 1,0 -4.68,0 Z"/>
+        <path android:fillColor="#FFAFAFFF" android:pathData="M17.65,44.40 a2.85,2.85 0 1,0 5.70,0 a2.85,2.85 0 1,0 -5.70,0 Z"/>
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="2.4" android:fillColor="#00000000" android:pathData="M92,44 A43,13 -18 0 1 8,58"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M26.40,66.50 a3.60,3.60 0 1,0 7.20,0 a3.60,3.60 0 1,0 -7.20,0 Z"/>
     </group>
 </vector>

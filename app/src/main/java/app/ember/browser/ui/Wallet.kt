@@ -30,6 +30,7 @@ data class CardInfo(
     val home: Boolean = false,
     /** No preview in memory, but one is saved on disk under this key (loaded when the card nears the screen). */
     val thumbKey: String? = null,
+    val pinned: Boolean = false,
 )
 
 /** A page saved for later (swipe the pill down), shown on the Saved shelf. */
@@ -102,6 +103,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private val gatherY get() = (area.height - cardH) / 2f
     private val thumbKeys = HashMap<View, String>()
     private val thumbsShown = HashSet<View>()
+    private val pinnedCards = HashSet<View>()
 
     var showing = false; private set
 
@@ -378,6 +380,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         Haptics.reject(this)
         gathered = null
         cards.forEachIndexed { i, v ->
+            if (v in pinnedCards) return@forEachIndexed   // pinned tabs stay
             v.stopSprings()
             v.animate().translationX(dir * width * 1.1f).rotation(dir * 24f).setStartDelay(min(i, 6) * 12L)
                 .setInterpolator(android.view.animation.AccelerateInterpolator()).setDuration(240).start()
@@ -398,7 +401,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         currentId = current
         area.removeAllViews(); cards.clear()
         mode = Mode.LIST; focused = null; offset = 0f; spread = 0f; gathered = null
-        thumbKeys.clear(); thumbsShown.clear()
+        thumbKeys.clear(); thumbsShown.clear(); pinnedCards.clear()
         visibility = VISIBLE; alpha = 1f
         host.walletCovers(true)
         area.post {
@@ -409,6 +412,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                 v.pivotY = 0f
                 cards += v
                 c.thumbKey?.let { thumbKeys[v] = it }
+                if (c.pinned) pinnedCards += v
             }
             // scroll so the current tab sits near the bottom, fully visible
             val ci = cards.indexOfFirst { it.tag == current }.coerceAtLeast(0)
@@ -682,6 +686,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             else -> FavView(context, 24f, 7f, 12f).apply { set(if (c.icon != null) Color.WHITE else 0x33FFFFFF, c.letter, c.icon) }
         }
         top.addView(logo, LinearLayout.LayoutParams(dpi(24f), dpi(24f)))
+        if (c.pinned) top.addView(Kit.icon(context, app.ember.browser.R.drawable.ic_pin, ink, 14f).apply { alpha = 0.85f; contentDescription = "Pinned" },
+            LinearLayout.LayoutParams(dpi(14f), dpi(14f)).apply { leftMargin = dpi(8f) })
         val brand = when { c.incognito -> "Incognito"; c.home -> "New tab"; else -> c.host.removeSuffix(".com").removeSuffix(".org").substringAfterLast('.', c.host).let { _ ->
             c.host.split('.').let { p -> if (p.size > 2 && (p[0].length == 2 || p[0] == "m" || p[0] == "www")) p[1] else p[0] } } }
         top.addView(TextView(context).apply {
@@ -713,7 +719,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.BOTTOM
             addView(big)
             addView(TextView(context).apply {
-                text = if (c.home || c.incognito) "Orion" else c.host; textSize = 12f; setTextColor((ink and 0x00FFFFFF) or 0x99000000.toInt()); typeface = Kit.MEDIUM
+                text = if (c.home || c.incognito) "OSIRIS" else c.host; textSize = 12f; setTextColor((ink and 0x00FFFFFF) or 0x99000000.toInt()); typeface = Kit.MEDIUM
                 setSingleLine(); ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(6f) })
         }

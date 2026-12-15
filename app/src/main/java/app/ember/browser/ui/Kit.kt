@@ -43,10 +43,17 @@ object Kit {
     private val SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL)
     private val SANS_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL)
     private val SERIF_BOLD = Typeface.create(Typeface.SERIF, Typeface.BOLD)
-    val BOLD: Typeface get() = if (paper) SERIF_BOLD else SANS_BOLD
-    val MEDIUM: Typeface get() = if (paper) Typeface.SERIF else SANS_MEDIUM
-    val LIGHT: Typeface get() = if (paper) Typeface.SERIF else SANS_LIGHT
-    val REGULAR: Typeface get() = if (paper) Typeface.SERIF else Typeface.DEFAULT
+    // Orion's text face is Inter (assets/fonts, also used by its web pages), so it looks the same on
+    // every phone: "sans-serif" by name is plain Roboto on Samsung while the default is the phone's
+    // font, and the two ended up side by side. Set up in [loadFonts]; Roboto until then.
+    private var interBold = SANS_BOLD
+    private var interMedium = SANS_MEDIUM
+    private var interLight = SANS_LIGHT
+    private var interRegular: Typeface = Typeface.DEFAULT
+    val BOLD: Typeface get() = if (paper) SERIF_BOLD else interBold
+    val MEDIUM: Typeface get() = if (paper) Typeface.SERIF else interMedium
+    val LIGHT: Typeface get() = if (paper) Typeface.SERIF else interLight
+    val REGULAR: Typeface get() = if (paper) Typeface.SERIF else interRegular
     /**
      * The home clock's sky colours for this hour (same table as home.html's skyInk): the one bit of
      * colour Orion's own screens use (titles, switches).
@@ -104,6 +111,11 @@ object Kit {
         unbounded = runCatching {
             Typeface.Builder(c.assets, "fonts/Unbounded.ttf").setFontVariationSettings("'wght' 600").build()
         }.getOrDefault(Typeface.DEFAULT_BOLD)
+        fun inter(w: Int, fallback: Typeface) = runCatching {
+            Typeface.Builder(c.assets, "fonts/Inter.ttf").setFontVariationSettings("'wght' $w").setWeight(w).build()
+        }.getOrDefault(fallback)
+        interRegular = inter(400, Typeface.DEFAULT); interMedium = inter(500, SANS_MEDIUM)
+        interBold = inter(700, SANS_BOLD); interLight = inter(300, SANS_LIGHT)
     }
 
     /** Orion's screens are dark only in the Black theme (White and Paper are light). */

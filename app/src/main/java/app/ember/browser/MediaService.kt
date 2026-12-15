@@ -77,7 +77,7 @@ class MediaService : Service() {
             ).build()
             val open = PendingIntent.getActivity(c, 0, Intent(c, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
             return Notification.Builder(c, CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_orion)
+                .setSmallIcon(R.drawable.ic_stat_osiris)
                 .setContentTitle(title).setContentText(site)
                 .setLargeIcon(art)
                 .setContentIntent(open)

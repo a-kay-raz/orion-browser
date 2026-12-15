@@ -1,18 +1,18 @@
 <p align="center">
-  <img src="docs/orion-mark.svg" width="88" alt="Orion">
+  <img src="docs/osiris-mark.svg" width="88" alt="OSIRIS">
 </p>
 
-<h1 align="center">Orion</h1>
+<h1 align="center">OSIRIS</h1>
 <p align="center">A small Android browser with one control at the bottom of the screen.</p>
 
 ---
 
-Orion is about 3 MB. It uses the Android System WebView that is already on your phone and blocks ads with Brave's adblock engine. It has no toolbar. You control it with a single pill at the bottom of the screen, styled after Samsung's One UI live notification pill.
+OSIRIS is about 3 MB. It uses the Android System WebView that is already on your phone and blocks ads with Brave's adblock engine. It has no toolbar. You control it with a single pill at the bottom of the screen, styled after Samsung's One UI live notification pill.
 
 ## Using it
 
 <p align="center">
-  <img src="docs/demo.gif" width="270" alt="Orion demo">
+  <img src="docs/demo.gif" width="270" alt="OSIRIS demo">
   <br><a href="docs/demo.mp4">Watch the full demo (MP4, with smooth playback)</a>
 </p>
 
@@ -76,7 +76,7 @@ You need JDK 17, Gradle 8.14, the Android SDK (platform 35) and Rust with the An
 gradle assembleRelease   # APKs end up in app/build/outputs/apk/release/
 ```
 
-Orion was written and built on an Android phone, inside Alpine Linux. `AGENTS.md` has the notes for that setup.
+OSIRIS was written and built on an Android phone, inside Alpine Linux. `AGENTS.md` has the notes for that setup.
 
 ## Layout
 

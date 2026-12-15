@@ -36,6 +36,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     private var activeId = -1L
     private var activeName = ""
     private var lastDoneId = -1L
+    /** The last file saved from a blob: (not through the system downloader), for "Open". */
+    private var lastBlob: Pair<Uri, String>? = null
 
     fun start(web: WebView, url: String, userAgent: String?, contentDisposition: String?, mime: String?, incognito: Boolean) {
         val referer = web.url?.takeIf { it.startsWith("http") }
@@ -44,7 +46,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             val pageName = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()?.takeIf { it.isNotBlank() }
             val name = FileNames.guess(url, contentDisposition, mime, pageName) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
             when {
-                url.startsWith("blob:") -> fetchBlob(web, url, name, mime)
+                url.startsWith("blob:") -> ui.askDownload(name) { fetchBlob(web, url, name, mime) }
                 url.startsWith("data:") -> ui.askDownload(name) { saveDataUrl(url, name) }
                 else -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) }
             }
@@ -87,7 +89,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
                 when (status) {
                     DownloadManager.STATUS_SUCCESSFUL -> {
-                        lastDoneId = id; activeId = -1
+                        lastDoneId = id; activeId = -1; lastBlob = null
                         ui.downloadState(activeName, 1f, "Done · tap to open", true)
                         main.postDelayed({ if (activeId < 0) ui.downloadState(null, 0f, "", false) }, 4000)
                         return
@@ -128,6 +130,12 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     /** Island tapped on a finished download. */
     fun openLast() {
+        lastBlob?.let { (uri, mime) ->
+            runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
+                .onFailure { ui.say("No app can open this file") }
+            ui.downloadState(null, 0f, "", false)
+            return
+        }
         val id = lastDoneId
         if (id < 0) { (activity as? BrowserActivity)?.openInternal("downloads"); return }
         val uri = dm.getUriForDownloadedFile(id) ?: return
@@ -140,28 +148,107 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     val isActive get() = activeId >= 0
 
+    /**
+     * A blob: file (made by the page, often a video from a downloader site) is read in 2 MB
+     * pieces and each piece goes straight into Downloads, with progress in the pill. (Reading it
+     * all into one string first kept you waiting with nothing on screen, and big videos ran out
+     * of memory.)
+     */
     private fun fetchBlob(web: WebView, url: String, name: String, mime: String?) {
+        val b = "window['${PageScripts.DL}']"
         val js = """
-            (function(){fetch(${q(url)}).then(r=>r.blob()).then(b=>{var f=new FileReader();
-            f.onloadend=function(){window['${PageScripts.DL}'].save(f.result, ${q(name)}, b.type||${q(mime ?: "")});};
-            f.readAsDataURL(b);}).catch(e=>window['${PageScripts.DL}'].fail(String(e)));})();
+            (async function(){try{var B=$b;var b=await (await fetch(${q(url)})).blob();
+            if(!B.begin(${q(name)},b.type||${q(mime ?: "")},b.size))return;var S=2097152;
+            for(var o=0;o<b.size;o+=S){var u=new Uint8Array(await b.slice(o,o+S).arrayBuffer()),s='';
+            for(var i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));
+            if(!B.chunk(btoa(s)))return}B.end()}catch(e){$b.fail(String(e))}})();
         """.trimIndent()
         web.evaluateJavascript(js, null)
     }
 
     private fun q(s: String) = org.json.JSONObject.quote(s)
 
-    /** Receives blob downloads from page JavaScript. */
+    // the blob being written (one at a time); touched only from the page's bridge thread
+    private var sink: java.io.OutputStream? = null
+    private var sinkUri: Uri? = null
+    private var sinkName = ""
+    private var sinkMime = "*/*"
+    private var sinkSize = 0L
+    private var sinkDone = 0L
+    private var lastShown = 0L
+
+    /** Receives blob downloads from page JavaScript, piece by piece. */
     inner class Bridge {
         @JavascriptInterface
-        fun save(dataUrl: String, name: String, mime: String) {
-            activity.runOnUiThread { ui.askDownload(name) { saveDataUrl(dataUrl, name, mime) } }
+        fun begin(name: String, mime: String, size: Double): Boolean {
+            if (sink != null) { activity.runOnUiThread { ui.say("Another file is still saving") }; return false }
+            return runCatching {
+                val type = mime.substringBefore(';').ifBlank { MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "")) ?: "application/octet-stream" }
+                if (Build.VERSION.SDK_INT >= 29) {
+                    val cv = ContentValues().apply {
+                        put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.MIME_TYPE, type)
+                        put(MediaStore.Downloads.IS_PENDING, 1)
+                    }
+                    val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: error("no storage")
+                    sinkUri = uri; sink = activity.contentResolver.openOutputStream(uri)
+                } else {
+                    if (!BrowserActivity.ensureStoragePermission(activity)) error("storage permission needed")
+                    @Suppress("DEPRECATION")
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
+                    sinkUri = null; sink = File(dir, name).outputStream()
+                }
+                sinkName = name; sinkMime = type; sinkSize = size.toLong(); sinkDone = 0; lastShown = 0
+                activity.runOnUiThread { ui.downloadState(name, 0f, "Starting", false) }
+                true
+            }.getOrElse { drop(); activity.runOnUiThread { ui.say("Couldn't save the file") }; false }
+        }
+
+        @JavascriptInterface
+        fun chunk(b64: String): Boolean {
+            val out = sink ?: return false
+            return runCatching {
+                val bytes = Base64.decode(b64, Base64.DEFAULT)
+                out.write(bytes); sinkDone += bytes.size
+                val now = android.os.SystemClock.uptimeMillis()
+                if (now - lastShown > 250) {
+                    lastShown = now
+                    val p = if (sinkSize > 0) sinkDone.toFloat() / sinkSize else 0f
+                    val sub = if (sinkSize > 0) "${mb(sinkDone)} of ${mb(sinkSize)}" else "${mb(sinkDone)} saved"
+                    activity.runOnUiThread { ui.downloadState(sinkName, p, sub, false) }
+                }
+                true
+            }.getOrElse { drop(); activity.runOnUiThread { ui.say("Couldn't save the file") }; false }
+        }
+
+        @JavascriptInterface
+        fun end() {
+            val out = sink ?: return
+            runCatching {
+                out.close(); sink = null
+                sinkUri?.let { activity.contentResolver.update(it, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) }
+                lastBlob = sinkUri?.let { it to sinkMime }
+                sinkUri = null
+                val name = sinkName
+                activity.runOnUiThread {
+                    ui.downloadState(name, 1f, "Saved to Downloads", true)
+                    main.postDelayed({ if (activeId < 0) ui.downloadState(null, 0f, "", false) }, 4000)
+                }
+            }.onFailure { drop(); activity.runOnUiThread { ui.say("Couldn't save the file") } }
         }
 
         @JavascriptInterface
         fun fail(msg: String) {
-            activity.runOnUiThread { ui.say("Download failed") }
+            drop()
+            activity.runOnUiThread { ui.downloadState(null, 0f, "", false); ui.say("Download failed") }
         }
+    }
+
+    /** A blob download stopped halfway: remove the partial file. */
+    private fun drop() {
+        runCatching { sink?.close() }
+        sink = null
+        sinkUri?.let { u -> runCatching { activity.contentResolver.delete(u, null, null) } }
+        sinkUri = null
     }
 
     private fun saveDataUrl(dataUrl: String, name: String, mimeHint: String? = null) {
@@ -191,3 +278,4 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         }
     }
 }
+

@@ -120,6 +120,16 @@ object Prefs {
         get() = p.getString("seenVersion", "") ?: ""
         set(v) = p.edit().putString("seenVersion", v).apply()
 
+    /** Orion always runs full screen: status and navigation bars hidden (an edge swipe shows them for a moment). */
+    var fullscreen: Boolean
+        get() = p.getBoolean("fullscreen", false)
+        set(v) = p.edit().putBoolean("fullscreen", v).apply()
+
+    /** Quick actions (hold the pill) the user took out of the menu. */
+    var hiddenActions: Set<String>
+        get() = p.getStringSet("hiddenActions", emptySet())?.toSet() ?: emptySet()
+        set(v) = p.edit().putStringSet("hiddenActions", v).apply()
+
     var restoreTabs: Boolean
         get() = p.getBoolean("restoreTabs", true)
         set(v) = p.edit().putBoolean("restoreTabs", v).apply()
