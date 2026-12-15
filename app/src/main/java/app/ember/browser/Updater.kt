@@ -26,7 +26,7 @@ import java.net.URL
  * Android's package installer. A background job checks twice a day and posts a notification.
  */
 object Updater {
-    const val REPO = "gouravraghuwanshi/orion-browser"
+    const val REPO = "gouravraghuwanshi/osiris-browser"
     const val ACTION_UPDATE = "app.ember.browser.UPDATE"
     private const val CHANNEL = "updates"
     private const val JOB_ID = 4201
@@ -53,7 +53,7 @@ object Updater {
         val conn = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
         conn.connectTimeout = 8000; conn.readTimeout = 8000
         conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.setRequestProperty("User-Agent", "Orion-Updater")
+        conn.setRequestProperty("User-Agent", "OSIRIS-Updater")
         val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         Prefs.lastUpdateCheck = System.currentTimeMillis()
         val version = o.getString("tag_name").removePrefix("v")
@@ -76,7 +76,7 @@ object Updater {
         val conn = URL(r.apkUrl).openConnection() as HttpURLConnection
         conn.instanceFollowRedirects = true
         conn.connectTimeout = 10000; conn.readTimeout = 20000
-        conn.setRequestProperty("User-Agent", "Orion-Updater")
+        conn.setRequestProperty("User-Agent", "OSIRIS-Updater")
         val total = conn.contentLengthLong.takeIf { it > 0 } ?: r.size
         conn.inputStream.use { input ->
             out.outputStream().use { o ->
@@ -104,7 +104,7 @@ object Updater {
     private fun channel(c: Context) {
         if (Build.VERSION.SDK_INT >= 26) c.getSystemService(NotificationManager::class.java)
             .createNotificationChannel(NotificationChannel(CHANNEL, "Updates", NotificationManager.IMPORTANCE_DEFAULT).apply {
-                description = "When a new version of Orion is out"
+                description = "When a new version of OSIRIS is out"
             })
     }
 
@@ -118,8 +118,8 @@ object Updater {
         val firstLine = r.notes.lineSequence().map { it.trim().trimStart('-', '*', ' ') }
             .firstOrNull { it.isNotEmpty() && !it.startsWith("Download") } ?: "Tap to update"
         val n = android.app.Notification.Builder(c, CHANNEL)
-            .setSmallIcon(R.drawable.ic_stat_orion)
-            .setContentTitle("Orion ${r.version} is available")
+            .setSmallIcon(R.drawable.ic_stat_osiris)
+            .setContentTitle("OSIRIS ${r.version} is available")
             .setContentText(firstLine)
             .setStyle(android.app.Notification.BigTextStyle().bigText(firstLine))
             .setContentIntent(open)

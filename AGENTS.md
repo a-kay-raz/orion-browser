@@ -107,7 +107,7 @@ Views (no AppCompat/Compose) to keep the APK small (~2.7 MB arm64). minSdk 26, t
 - Passkeys: WebView's WEB_AUTHENTICATION_SUPPORT_FOR_BROWSER needs `CREDENTIAL_MANAGER_SET_ORIGIN` (declared in the manifest). If it isn't granted, WebView crashes the app on navigator.credentials — so it's only enabled when checkSelfPermission says granted.
 
 ## Releases & in-app updates
-- Updater.kt checks `api.github.com/repos/gouravraghuwanshi/orion-browser/releases/latest`; the tag (`vX.Y.Z`) must be newer than versionName. It picks the asset whose name contains the CPU ABI (`orion-arm64-v8a.apk`), else `orion-universal.apk` — keep those asset names.
+- Updater.kt checks `api.github.com/repos/gouravraghuwanshi/osiris-browser/releases/latest`; the tag (`vX.Y.Z`) must be newer than versionName. It picks the asset whose name contains the CPU ABI (`orion-arm64-v8a.apk`), else `orion-universal.apk` — keep those asset names.
 - Release = bump versionCode + versionName, build, `gh release create vX.Y.Z` with the three renamed APKs. Phones notice within ~12 h (JobScheduler, id 4201) and on app start (every 6 h).
 - Test the background check now: `rish -c 'cmd jobscheduler run -f app.ember.browser 4201'` (Orion must have been opened once since install).
 - Bottom-bar avoidance: SCROLL_JS samples elementsFromPoint along the bottom 50 px; a fixed/sticky ancestor with buttons → `__emberScroll.bar(heightCssPx)`. `updateLift()` springs the island up (translationY) by that height × webView.scale. Per-site override in Prefs.liftFor ("lift"/"nolift" host sets), toggled from quick actions.

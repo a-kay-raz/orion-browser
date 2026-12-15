@@ -236,9 +236,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val r = Updater.check(this)
             runOnUiThread {
                 when {
-                    r == null -> if (interactive) island.flash("✓ Orion is up to date")
+                    r == null -> if (interactive) island.flash("✓ OSIRIS is up to date")
                     interactive -> startUpdate(r)
-                    r.version != Prefs.skippedVersion -> island.ask("✦", "Orion ${r.version} is out",
+                    r.version != Prefs.skippedVersion -> island.ask("✦", "OSIRIS ${r.version} is out",
                         "Update now? It only takes a moment.", "Later", "Update") { yes ->
                         if (yes) startUpdate(r) else Prefs.skippedVersion = r.version
                     }
@@ -253,7 +253,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (updating) return
         updating = true
         Updater.clearNotification(this)
-        val name = "Orion ${r.version}"
+        val name = "OSIRIS ${r.version}"
         island.setDownload(name, 0f, "Downloading update", false)
         io.execute {
             val apk = Updater.download(this, r) { p ->
@@ -278,6 +278,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onResume() {
         super.onResume()
+        applyFullscreen()
 
         // Settings → Appearance (or the system dark mode) changed: rebuild with the new colours.
         EmberApp.applyTheme(this)
@@ -368,7 +369,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             root.setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
-                applyInsets(bars.top, max(bars.bottom, ime.bottom), bars.bottom)
+                // full screen hides the status bar, but pages still keep clear of the camera hole
+                val cut = insets.getInsets(WindowInsets.Type.displayCutout())
+                applyInsets(max(bars.top, cut.top), max(bars.bottom, ime.bottom), bars.bottom)
                 // the pill sits right on the keyboard: a page's bottom bar is hidden under it anyway
                 val kb = ime.bottom > bars.bottom
                 if (kb != imeOpen) { imeOpen = kb; updateLift() }
@@ -404,7 +407,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // One UI pill: the page's title (without the " - Site name" tail), else the site
         val line: CharSequence = when {
             t.isHome -> if (t.incognito) "Incognito" else "Search"
-            t.internal != null -> INTERNAL_PAGES[t.internal] ?: "Orion"
+            t.internal != null -> INTERNAL_PAGES[t.internal] ?: "OSIRIS"
             else -> pillTitle(t.title) ?: (t.host?.removePrefix("www.")?.removePrefix("m.") ?: t.url)
         }
         val e = Prefs.searchEngine
@@ -463,21 +466,30 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     /** Quick actions for the current page, most used first. */
-    private fun actions(): List<Action> {
+    /** Switches in the menu's first row: they flip in place and the menu stays open. */
+    private val menuSwitches = setOf("bookmark", "pin", "desktop", "reader")
+
+    /** Every quick action that fits the current page, before the user's own choices ([Prefs.hiddenActions]). */
+    private fun allActions(): List<Action> {
         val t = current
-        val onPage = t != null && !t.isHome
-        val all = buildList {
+        val onPage = t != null && !t.isHome && t.internal == null
+        val switches = buildList {
             if (onPage) {
                 val marked = Db.isBookmarked(t!!.url)
                 add(Action("bookmark", if (marked) "Saved" else "Bookmark", R.drawable.ic_star, on = marked))
+                add(Action("pin", if (t.pinned) "Pinned" else "Pin tab", R.drawable.ic_pin, on = t.pinned))
+                add(Action("desktop", "Desktop", R.drawable.ic_desktop, on = t.desktop))
+                add(Action("reader", "Reader", R.drawable.ic_reader, on = t.reader))
+            }
+        }
+        val rest = buildList {
+            if (onPage) {
                 add(Action("share", "Share", R.drawable.ic_share))
                 add(Action("copy", "Copy link", R.drawable.ic_link))
                 add(Action("find", "Find", R.drawable.ic_find))
-                add(Action("reader", if (t.reader) "Original" else "Reader", R.drawable.ic_reader, on = t.reader))
                 add(Action("translate", "Translate", R.drawable.ic_translate))
-                add(Action("textsize", "Text ${Prefs.textZoomFor(t.host)}%", R.drawable.ic_text_size, on = Prefs.textZoomFor(t.host) != 100))
-                add(Action("shield", "Shield", if (Prefs.isAdblockDisabledFor(t.host)) R.drawable.ic_shield_off else R.drawable.ic_shield))
-                add(Action("desktop", "Desktop", R.drawable.ic_desktop, on = t.desktop))
+                add(Action("pdf", "Save PDF", R.drawable.ic_pdf))
+                add(Action("shield", "Shield", if (Prefs.isAdblockDisabledFor(t!!.host)) R.drawable.ic_shield_off else R.drawable.ic_shield))
                 if (t.bottomBar > 0 || Prefs.liftFor(t.host) == false)
                     add(Action("lift", if (liftPx > 0) "Pill down" else "Pill up", if (liftPx > 0) R.drawable.ic_lift_down else R.drawable.ic_lift_up))
                 add(Action("reload", "Reload", R.drawable.ic_reload))
@@ -488,19 +500,41 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             add(Action("bookmarks", "Bookmarks", R.drawable.ic_bookmark))
             add(Action("history", "History", R.drawable.ic_history))
             add(Action("downloads", "Downloads", R.drawable.ic_download))
+            add(Action("passwords", "Passwords", R.drawable.ic_key))
             add(Action("settings", "Settings", R.drawable.ic_settings))
         }
-        // Most-used actions first (stable sort keeps the default order for ties).
-        return all.sortedByDescending { Prefs.cmdUses(it.id) }
+        // most-used first (stable sort keeps the default order for ties)
+        return switches + rest.sortedByDescending { Prefs.cmdUses(it.id) }
     }
 
-    /** For typing ">" in the address bar. */
+    private fun actions(): List<Action> {
+        val hidden = Prefs.hiddenActions
+        return allActions().filter { it.id !in hidden } + Action("edit", "Edit", R.drawable.ic_edit)
+    }
+
+    /** The text size the menu's stepper shows, or null where there's no page to size. */
+    private fun menuZoom(): Int? = current?.takeIf { !it.isHome && it.internal == null }?.host?.let { Prefs.textZoomFor(it) }
+
+    /** Edit: tick what the menu shows. Order stays automatic (most used first). */
+    private fun editMenu() {
+        val hidden = Prefs.hiddenActions.toMutableSet()
+        val s = Sheet(this, "Your menu", "Hold the pill to open it · most used come first")
+        val names = linkedMapOf("bookmark" to "Bookmark", "pin" to "Pin tab", "desktop" to "Desktop site", "reader" to "Reader",
+            "share" to "Share", "copy" to "Copy link", "find" to "Find on page", "translate" to "Translate", "pdf" to "Save as PDF",
+            "shield" to "Shield", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
+            "incognito" to "Incognito tab", "bookmarks" to "Bookmarks", "history" to "History", "downloads" to "Downloads",
+            "passwords" to "Passwords", "settings" to "Settings")
+        names.forEach { (id, label) -> s.check(label, id !in hidden) { on -> if (on) hidden -= id else hidden += id; Prefs.hiddenActions = hidden.toSet() } }
+        s.buttons(null, "Done") { }
+        s.show()
+    }
+
     private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label }
 
     override fun islandOpenActions() {
         val t = current
         val title = if (t == null || t.isHome) "Quick actions" else (t.host?.removePrefix("www.") ?: "Quick actions")
-        island.openActions(title, actions())
+        island.openActions(title, actions(), menuZoom())
     }
 
     override fun islandFaceChanged(face: Face) {
@@ -703,20 +737,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "shield" -> { Prefs.useCmd(id); openShield(); return }
             "find" -> { Prefs.useCmd(id); island.openFind(); return }
         }
+        if (id in menuSwitches) {
+            // a switch flips where it is; the menu stays open and shows the new state
+            Prefs.useCmd(id)
+            when (id) {
+                "bookmark" -> t?.let { if (Db.isBookmarked(it.url)) Db.removeBookmark(it.url) else Db.addBookmark(it.url, it.displayTitle) }
+                "pin" -> t?.let { togglePin(it) }
+                "desktop" -> t?.let {
+                    it.host?.let { h -> Prefs.setDesktopFor(h, !it.desktop) }
+                    applyDesktop(it, !it.desktop); it.webView?.reload()
+                }
+                "reader" -> t?.let { toggleReader(it) }
+            }
+            island.refreshActions(actions(), menuZoom())
+            return
+        }
         Prefs.useCmd(id)
         island.rest()
         when (id) {
             "copy" -> t?.let { copy(it.url) }
-            "bookmark" -> t?.let {
-                if (Db.isBookmarked(it.url)) { Db.removeBookmark(it.url); island.flash("Bookmark removed") }
-                else { Db.addBookmark(it.url, it.displayTitle); island.flash("★ Bookmarked") }
-            }
             "share" -> t?.let { share(it.url, it.title) }
-            "desktop" -> t?.let {
-                it.host?.let { h -> Prefs.setDesktopFor(h, !it.desktop) }
-                applyDesktop(it, !it.desktop); it.webView?.reload()
-                island.flash(if (it.desktop) "🖥 Desktop site" else "📱 Mobile site")
-            }
             "lift" -> t?.let {
                 val on = liftPx == 0
                 it.host?.let { h -> Prefs.setLiftFor(h, on) }
@@ -724,9 +764,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 island.flash(if (on) "⤒ Island sits above this site's buttons" else "⤓ Island stays down on this site")
             }
             "reload" -> t?.webView?.reload()
-            "reader" -> t?.let { toggleReader(it) }
             "translate" -> t?.let { translate(it) }
-            "textsize" -> t?.let { cycleTextSize(it) }
+            "pdf" -> t?.let { savePdf(it) }
+            "passwords" -> Passwords.sheet(this)
+            "edit" -> editMenu()
             "forward" -> { t?.jump = true; t?.webView?.goForward() }
             "newtab" -> newTab(false)
             "incognito" -> newTab(true)
@@ -803,33 +844,37 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // =================================================================== wallet
 
     private fun cardInfo(t: Tab) = if (t.internal != null) CardInfo(
-        t.id, INTERNAL_PAGES[t.internal] ?: "Orion", "Orion", Kit.sky()[1], "O", internalIcon(t.internal!!), t.thumb, false,
+        t.id, INTERNAL_PAGES[t.internal] ?: "OSIRIS", "OSIRIS", Kit.sky()[1], "O", internalIcon(t.internal!!), t.thumb, false,
     ) else CardInfo(
         t.id, if (t.isHome) "New tab" else pillTitle(t.title) ?: (t.host?.removePrefix("www.") ?: t.displayTitle), if (t.isHome) (if (t.incognito) "Nothing is saved" else "Home") else (t.host?.removePrefix("www.") ?: t.url),
         if (t.isHome) Palette.ACCENT else (if (t.color != 0) t.color else Palette.forHost(t.host)),
         if (t.isHome) "✦" else t.letter, if (t.isHome) null else t.favicon, if (t.isHome) null else t.thumb, t.incognito,
         playing = t === mediaTab && mediaPlaying, home = t.isHome,
         thumbKey = t.key.takeIf { t.thumb == null && !t.isHome && !t.incognito && Thumbs.has(this, it) },
+        pinned = t.pinned,
     )
 
     override fun walletPick(id: Long) { tabs.firstOrNull { it.id == id }?.let { select(it) } }
     override fun walletClose(id: Long) { tabs.firstOrNull { it.id == id }?.let { closeTab(it) } }
     override fun walletCloseAll() {
-        val gone = tabs.toList()
+        val gone = tabs.filter { !it.pinned }   // pinned tabs stay
+        if (gone.isEmpty()) { wallet.dismiss(); return }
         val was = current
+        val kept = tabs.size - gone.size
         wallet.dismiss {
-            gone.forEach { closeTab(it, keepThumb = true) } // the last one leaves a fresh new tab
+            gone.forEach { closeTab(it, keepThumb = true) } // with nothing pinned, the last one leaves a fresh new tab
             val fresh = current
-            island.ask("🗑", "Closed ${gone.size} tabs", "Every tab is gone", "OK", "Undo", timeoutMs = 7000) { undo ->
+            island.ask("🗑", "Closed ${gone.size} tabs", if (kept > 0) "Pinned tabs stay" else "Every tab is gone", "OK", "Undo", timeoutMs = 7000) { undo ->
                 if (!undo) { gone.forEach { Thumbs.delete(this, it.key) }; return@ask }
                 // incognito tabs stay closed: their data is already wiped
                 val back = gone.filter { !it.incognito }.map { o ->
                     Tab(nextId++, o.url, o.title).apply { color = o.color; key = o.key; lastUsed = o.lastUsed; favicon = o.favicon }
                 }
                 if (back.isEmpty()) return@ask
-                tabs.addAll(0, back)
+                tabs.addAll(tabs.count { it.pinned }, back)
                 island.rest()
-                select(back.firstOrNull { it.key == was?.key } ?: back.last())
+                // you were on a pinned tab (it never closed): stay there
+                select(was?.takeIf { it in tabs } ?: back.firstOrNull { it.key == was?.key } ?: back.last())
                 fresh?.takeIf { it.isHome && it in tabs }?.let { closeTab(it) }
                 saveTabs()
                 island.flash("✓ Tabs are back")
@@ -993,7 +1038,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!Prefs.restoreTabs) { Prefs.savedTabs = ""; return }
         val arr = JSONArray()
         val keep = tabs.filter { !it.incognito }
-        keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed).put("key", it.key)) }
+        keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed).put("key", it.key).put("pinned", it.pinned)) }
         Prefs.savedTabs = JSONObject().put("tabs", arr).put("current", keep.indexOf(current)).toString()
     }
 
@@ -1004,12 +1049,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val arr = o.getJSONArray("tabs")
             for (i in 0 until arr.length()) {
                 val j = arr.getJSONObject(i)
-                tabs += Tab(nextId++, j.getString("url"), j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0); j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k } }
+                tabs += Tab(nextId++, j.getString("url"), j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0); j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k }; pinned = j.optBoolean("pinned") }
             }
             Thumbs.keepOnly(this, tabs.map { it.key }.toSet())
             // a week untouched: tidy it away (the one you were on stays)
             val cur = tabs.getOrNull(o.optInt("current", tabs.size - 1))
-            val old = tabs.filter { it !== cur && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > 7 * 86_400_000L }
+            val old = tabs.filter { it !== cur && !it.pinned && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > 7 * 86_400_000L }
             if (old.isNotEmpty() && old.size < tabs.size) {
                 tabs.removeAll(old)
                 main.postDelayed({
@@ -1153,9 +1198,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val fresh = seen != v && info.firstInstallTime == info.lastUpdateTime
         if (!fresh && introOpen) { introOpen = false; askNotifications() }
         if (seen == v || isFinishing) return
-        // a fresh install (installed = last updated) has nothing "new": show how Orion works instead
+        // a fresh install (installed = last updated) has nothing "new": show how OSIRIS works instead
         if (fresh) {
-            tileSheet("How Orion works", "One pill does it all", "Got it", listOf(
+            tileSheet("How OSIRIS works", "One pill does it all", "Got it", listOf(
                 Triple(R.drawable.ic_search, "Tap the pill", "Search or type an address"),
                 Triple(R.drawable.ic_tabs, "Swipe it sideways", "Switch between your tabs"),
                 Triple(R.drawable.ic_more, "Hold it", "Quick actions: share, reader, find, shield"),
@@ -1163,11 +1208,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             )) { introOpen = false; askNotifications() }
             return
         }
-        tileSheet("What's new", "Orion $v", "Let's go", listOf(
-            Triple(R.drawable.ic_tabs, "A livelier tab deck", "Pull it down to spread your tabs out; hold the front card to gather them, swipe to close all"),
-            Triple(R.drawable.ic_external, "Peek at links", "Hold a link: it opens as a card over your page. Swipe up to keep it, down to drop it"),
-            Triple(R.drawable.ic_bookmark, "Saved shelf", "Pages you saved for later now live on the tabs page, one tap away"),
-            Triple(R.drawable.ic_shield, "Fewer broken sites", "Icons that went missing on some sites are back, and downloads keep their real names"),
+        tileSheet("What's new", "OSIRIS $v", "Let's go", listOf(
+            Triple(R.drawable.ic_more, "Orion is now OSIRIS", "New name and icon, after NASA's mission to the asteroid Bennu. Same browser"),
+            Triple(R.drawable.ic_pin, "A better hold menu", "Hold the pill: page switches on top, text size right there, pin tabs, Save PDF. Edit hides what you don't use"),
+            Triple(R.drawable.ic_download, "Faster video downloads", "Asks right away and saves as it goes, with progress in the pill"),
+            Triple(R.drawable.ic_fullscreen, "Full screen", "Settings → Full screen hides the status and navigation bars"),
         ))
     }
 
@@ -1206,8 +1251,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val host = Uri.parse(url).host?.removePrefix("www.") ?: url
         val act = if (button == "Go back") "history.length>1?history.back():location.replace('about:blank')" else "location.replace(" + JSONObject.quote(url) + ")"
         val html = "<!doctype html><title>${android.text.Html.escapeHtml(word)} · ${android.text.Html.escapeHtml(host)}</title><meta name=viewport content='width=device-width,initial-scale=1'><style>" +
-            "@font-face{font-family:U;src:url(fonts/Unbounded.ttf)}" +
-            "html,body{height:100%;margin:0;background:${hex(c.bg)};color:${hex(c.ink)};font-family:system-ui}" +
+            "@font-face{font-family:U;src:url(fonts/Unbounded.ttf)}@font-face{font-family:I;src:url(fonts/Inter.ttf);font-weight:100 900}" +
+            "html,body{height:100%;margin:0;background:${hex(c.bg)};color:${hex(c.ink)};font-family:I,system-ui}" +
             "body{display:flex;flex-direction:column;justify-content:center;padding:0 32px;box-sizing:border-box}" +
             "h1{font:800 54px/1 U;margin:0 0 14px;letter-spacing:-2px;background:linear-gradient(160deg,${hex(sky[0])},${hex(sky[1])});-webkit-background-clip:text;color:transparent}" +
             "p{margin:0 0 6px;font-size:17px;line-height:1.45}.h{color:${hex(c.soft)};font-size:14px;margin-bottom:28px}" +
@@ -1231,13 +1276,32 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         load(t, "https://translate.google.com/translate?sl=auto&tl=$lang&u=" + Uri.encode(t.url))
     }
 
-    private fun cycleTextSize(t: Tab) {
-        val host = t.host ?: return
-        val steps = listOf(100, 115, 130, 150, 85)
-        val next = steps[(steps.indexOf(Prefs.textZoomFor(host)).coerceAtLeast(0) + 1) % steps.size]
+    /** The menu's text stepper: 10% a step, 50–300%, remembered per site; 0 = back to 100%. */
+    override fun islandTextSize(step: Int): Int {
+        val t = current ?: return 100
+        val host = t.host ?: return 100
+        val now = Prefs.textZoomFor(host)
+        val next = if (step == 0) 100 else ((now / 10 + step) * 10).coerceIn(50, 300)
         Prefs.setTextZoomFor(host, next)
         t.webView?.settings?.textZoom = next
-        island.flash("Aa Text $next% on ${host.removePrefix("www.")}")
+        return next
+    }
+
+    /** Save as PDF: Android's print screen, with "Save as PDF" as the printer. */
+    private fun savePdf(t: Tab) {
+        val w = t.webView ?: return
+        val name = (pillTitle(t.title) ?: t.host ?: "Page").replace(Regex("[\\\\/:*?\"<>|]"), " ").trim()
+        runCatching {
+            getSystemService(android.print.PrintManager::class.java)
+                .print(name, w.createPrintDocumentAdapter(name), android.print.PrintAttributes.Builder().build())
+        }.onFailure { island.flash("Can't save this page") }
+    }
+
+    /** Pinned tabs stay at the front of the deck and "close all" leaves them. */
+    private fun togglePin(t: Tab) {
+        t.pinned = !t.pinned
+        if (t.pinned) { tabs.remove(t); tabs.add(tabs.count { it.pinned }, t) }
+        saveTabs(); updateIsland()
     }
 
     // ---- HTTPS first
@@ -1746,7 +1810,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             handler.cancel()
             if (error.url == t.pageUrl && httpsFailed(t, view, error.url)) return
-            if (t === current) errorPage(view, error.url, "Not safe", "This site's security certificate isn't valid, so Orion didn't open it.", "Go back")
+            if (t === current) errorPage(view, error.url, "Not safe", "This site's security certificate isn't valid, so OSIRIS didn't open it.", "Go back")
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
@@ -1849,11 +1913,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.visibility = View.VISIBLE
         customView = null
         customCallback?.onCustomViewHidden(); customCallback = null
-        setSystemBars(true)
+        setSystemBars(!Prefs.fullscreen)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
     @Suppress("DEPRECATION")
+    /** Settings → Full screen: the bars stay hidden (an edge swipe brings them for a moment). */
+    fun applyFullscreen() { if (customView == null) setSystemBars(!Prefs.fullscreen) }
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        // a sheet or the keyboard can bring the bars back: hide them again
+        if (hasFocus && Prefs.fullscreen) applyFullscreen()
+    }
+
     private fun setSystemBars(show: Boolean) {
         if (Build.VERSION.SDK_INT >= 30) {
             window.insetsController?.let {
@@ -1915,7 +1988,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (onFail != null) onFail() else island.flash("No app can open this link")
             return
         }
-        island.ask("↗", if (app == "app") "Open in an app?" else "Open in $app?", "This link wants to leave Orion", "Stay", "Open") { ok ->
+        island.ask("↗", if (app == "app") "Open in an app?" else "Open in $app?", "This link wants to leave OSIRIS", "Stay", "Open") { ok ->
             if (ok) { try { startActivity(i) } catch (e: Exception) { onFail?.invoke() } } else onFail?.invoke()
         }
     }

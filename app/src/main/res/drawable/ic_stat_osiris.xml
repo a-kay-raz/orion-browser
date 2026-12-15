@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- OSIRIS Orbit, one colour for the status bar: Bennu's outline, its orbit and the probe -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp" android:viewportWidth="100" android:viewportHeight="100"
+    android:tint="#FFFFFFFF">
+    <group android:pivotX="50" android:pivotY="51" android:scaleX="0.92" android:scaleY="0.92" android:translateX="0" android:translateY="-1">
+        <path android:fillColor="#FFFFFFFF" android:pathData="M50.00,19.61 C51.74,19.43 53.02,20.06 55.31,20.88 C57.61,21.70 61.03,22.71 63.77,24.51 C66.51,26.32 69.20,29.27 71.74,31.71 C74.28,34.15 76.96,36.70 79.01,39.13 C81.06,41.56 83.07,44.30 84.02,46.28 C84.97,48.26 84.75,49.43 84.72,51.00 C84.69,52.57 84.75,53.71 83.84,55.70 C82.93,57.70 81.18,60.46 79.25,62.97 C77.32,65.47 74.95,68.56 72.24,70.73 C69.53,72.90 65.83,74.35 62.99,75.99 C60.15,77.63 57.38,79.66 55.22,80.59 C53.05,81.53 51.77,81.42 50.00,81.60 C48.23,81.78 46.86,82.41 44.60,81.65 C42.34,80.90 39.07,79.06 36.45,77.07 C33.84,75.08 31.65,72.01 28.91,69.71 C26.17,67.41 22.33,65.58 20.03,63.27 C17.73,60.96 16.07,57.90 15.09,55.85 C14.11,53.80 13.98,52.60 14.12,51.00 C14.26,49.40 14.65,48.20 15.92,46.27 C17.18,44.34 19.54,41.75 21.71,39.42 C23.88,37.09 26.47,34.69 28.95,32.32 C31.43,29.95 33.95,26.96 36.60,25.23 C39.25,23.50 42.64,22.87 44.87,21.93 C47.10,20.99 48.26,19.79 50.00,19.61Z"/>
+        <path android:strokeColor="#FFFFFFFF" android:strokeWidth="6" android:fillColor="#00000000" android:pathData="M92,44 A43,13 -18 0 1 8,58"/>
+        <path android:fillColor="#FFFFFFFF" android:pathData="M23.00,66.50 a7.00,7.00 0 1,0 14.00,0 a7.00,7.00 0 1,0 -14.00,0 Z"/>
+    </group>
+</vector>

@@ -86,6 +86,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_reader, ORANGE, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
         toggle(R.drawable.ic_play, ORANGE, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
         toggle(R.drawable.ic_moon, GREY, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it }
+        toggle(R.drawable.ic_fullscreen, GREY, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }
 
         section()
         row(R.drawable.ic_search, BLUE, "Search engine", Prefs.searchEngine.label) { pickEngine() }
@@ -96,6 +97,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_cookie, YELLOW, "Hide cookie banners", Prefs.hideCookieBanners) { Prefs.hideCookieBanners = it; Adblock.update() }
         toggle(R.drawable.ic_lock, BLUE, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
         toggle(R.drawable.ic_eye_off, PURPLE, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
+        row(R.drawable.ic_key, BLUE, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
         row(R.drawable.ic_refresh, GREEN, "Filter lists", listsStatus()) { Adblock.update(); toast("Updating filter lists…") }
         row(R.drawable.ic_trash, RED, "Clear browsing data", null) { clearData() }
 
@@ -105,8 +107,8 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         row(R.drawable.ic_app, BLUE, "Default browser", null) { makeDefault() }
         row(R.drawable.ic_download, GREEN, "Updates", if (Prefs.updateNotify) "Notify me" else "Off") { pickUpdates() }
 
-        // about: the ORION mark, then one quiet line
-        col.addView(Kit.text(this, "ORION", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
+        // about: the OSIRIS mark, then one quiet line
+        col.addView(Kit.text(this, "OSIRIS", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(32f) })
         col.addView(Kit.text(this, "${Updater.installedVersion(this)} · WebView ${webViewVersion().substringBefore('.')}", 12f, c.soft).apply {
             gravity = Gravity.CENTER; alpha = 0.7f
@@ -123,7 +125,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     }
 
     private fun pickUpdates() {
-        Sheet(act, "Updates", "Orion ${Updater.installedVersion(this)} · new versions come from GitHub")
+        Sheet(act, "Updates", "OSIRIS ${Updater.installedVersion(this)} · new versions come from GitHub")
             .check("Tell me when there's a new version", Prefs.updateNotify) { Prefs.updateNotify = it; Updater.schedule(this); build() }
             .buttons(null, "Check now") {
                 startActivity(Intent(this, BrowserActivity::class.java).setAction(Updater.ACTION_UPDATE).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
@@ -177,7 +179,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     /** Three looks: the swatch shows the pill on its page. */
     private fun pickTheme() {
-        val s = Sheet(act, "Theme", "The pill, your tabs and every Orion page follow it")
+        val s = Sheet(act, "Theme", "The pill, your tabs and every OSIRIS page follow it")
         Theme.values().forEach { t ->
             val sw = when (t) { Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt(); Theme.PAPER -> 0xFFE9D8B4.toInt() }
             s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme) {
@@ -238,7 +240,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             if (rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
                 startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER), 1); return
             }
-            if (rm.isRoleHeld(RoleManager.ROLE_BROWSER)) { toast("Orion is already your default browser"); return }
+            if (rm.isRoleHeld(RoleManager.ROLE_BROWSER)) { toast("OSIRIS is already your default browser"); return }
         }
         runCatching { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
     }

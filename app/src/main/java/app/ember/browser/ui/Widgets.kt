@@ -139,7 +139,7 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, bo
 /** Site icon: favicon if we have one, else the first letter on the site color. */
 class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, widthDp: Float = sizeDp) : FrameLayout(ctx) {
     private val letter = TextView(ctx).apply {
-        gravity = Gravity.CENTER; setTextColor(Color.WHITE); textSize = textSp; typeface = Typeface.DEFAULT_BOLD
+        gravity = Gravity.CENTER; setTextColor(Color.WHITE); textSize = textSp; typeface = Kit.BOLD
     }
     private val img = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
     /** Full-bleed picture (album-art style): the page's own image, or a soft wash made from the icon. */
