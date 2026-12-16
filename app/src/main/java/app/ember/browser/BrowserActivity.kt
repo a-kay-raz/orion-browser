@@ -5,7 +5,9 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
+import android.app.PendingIntent
 import android.app.PictureInPictureParams
+import android.app.RemoteAction
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -275,6 +277,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onResume() {
         super.onResume()
+        holdMedia(false)
         applyFullscreen()
 
         // Settings → Appearance (or the system dark mode) changed: rebuild with the new colours.
@@ -294,7 +297,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         } }
         refreshScriptlets()
         applyFullscreen()
-        if (!Prefs.mediaPopup) detachBackgroundMedia(force = true)
+        // the visibility spoof reads the toggle live now: pages already open follow it
+        tabs.forEach { it.webView?.evaluateJavascript(
+            "window['${PageScripts.TOGGLE}b']&&window['${PageScripts.TOGGLE}b'](${Prefs.mediaPopup})", null) }
+        if (!Prefs.mediaPopup) { holdMedia(false); detachBackgroundMedia(force = true) }
         updateMediaIsland()  // background-play toggle starts/stops the media service now
         updateIsland()  // dark-pages toggle flips the glass pill's ink too
     }
@@ -332,6 +338,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onPause() {
         super.onPause()
+        // hold NOW, before the page sees itself hidden and pauses (YouTube does it in the
+        // visibility transition): waiting for onStop was too late, the pause already landed
+        holdMedia(true)
         current?.let { captureThumb(it) }
         saveTabs()
         val blocked = sessionBlocked.getAndSet(0); if (blocked > 0) Prefs.totalBlocked += blocked
@@ -347,7 +356,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h']($on)", null)
     }
     override fun onStop() { super.onStop(); holdMedia(true) }
-    override fun onStart() { super.onStart(); holdMedia(false) }
 
     override fun onDestroy() {
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
@@ -366,6 +374,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
+        holdMedia(true)  // before any PiP attempt: if PiP is refused, playback still survives
         if (customView != null && Build.VERSION.SDK_INT >= 26) {
             runCatching { enterPictureInPictureMode(pipParams(Rational(16, 9))) }
             return
@@ -381,12 +390,25 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
+    private var inPip = false
+
     private fun pipParams(ratio: Rational) = PictureInPictureParams.Builder().setAspectRatio(ratio).apply {
         if (Build.VERSION.SDK_INT >= 31) { setAutoEnterEnabled(true); setSeamlessResizeEnabled(true) }
+        // play/pause right in the PiP window (goes through MediaService like the notification)
+        if (Build.VERSION.SDK_INT >= 26) {
+            val icon = android.graphics.drawable.Icon.createWithResource(
+                this@BrowserActivity, if (mediaPlaying) R.drawable.ic_pause else R.drawable.ic_play)
+            val label = if (mediaPlaying) "Pause" else "Play"
+            setActions(listOf(RemoteAction(icon, label, label, PendingIntent.getService(
+                this@BrowserActivity, 42,
+                Intent(this@BrowserActivity, MediaService::class.java).setAction("toggle"),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))))
+        }
     }.build()
 
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(inPip, config)
+        this.inPip = inPip
         if (customView != null) { island.visibility = View.INVISIBLE; return }
         island.visibility = if (inPip) View.INVISIBLE else View.VISIBLE
         if (!inPip) {
@@ -503,6 +525,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val sub = (m.host?.removePrefix("www.") ?: "") + if (m !== current) " · another tab" else ""
         val title = (Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }
         island.setMedia(title, sub, mediaPlaying, m.color, m.letter, m.favicon, m.art)
+        // a not-visible WebView's renderer is normally waived (frozen/throttled in the
+        // background, which starves YouTube's segment fetches): keep the playing tab's
+        // renderer important even while hidden, hand it back when playback stops
+        m.webView?.let { w ->
+            if (mediaPlaying && Prefs.mediaPopup)
+                w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
+            else w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
+        }
+        if (inPip && m.videoW > 0 && m.videoH > 0) {
+            val r = (m.videoW.toFloat() / m.videoH).coerceIn(1 / 2.39f, 2.39f)
+            val ratio = if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
+            runCatching { setPictureInPictureParams(pipParams(ratio)) }
+        }
         // incognito stays off the lock screen
         if (Prefs.mediaPopup && !m.incognito) {
             if (mediaPlaying && Build.VERSION.SDK_INT >= 33 &&
@@ -1040,6 +1075,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val prev = current
         if (prev != null && prev !== t && prev.internal == "settings") main.post { refreshFromSettings() }
         if (prev === t && t.webView?.parent != null) return
+        if (prev != null && prev !== t && prev === mediaTab && mediaPlaying) holdMedia(true)
+        if (t === mediaTab) holdMedia(false)
         prev?.let { p ->
             captureThumb(p)
             p.screen?.let { sc -> if (p !== t) { sc.onHide(); webContainer.removeView(sc.root) } }

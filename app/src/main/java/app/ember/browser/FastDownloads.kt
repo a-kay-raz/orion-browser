@@ -64,10 +64,11 @@ object FastDownloads {
         val running get() = state == State.RUNNING || state == State.QUEUED
     }
 
-    private const val MAX_JOBS = 2          // downloads at once
-    private const val MAX_CHUNKS = 8        // connections per download
-    private const val MIN_CHUNK = 2L shl 20 // don't split below 2 MB pieces
-    private const val BUFFER = 256 * 1024
+    private const val MAX_JOBS = 2           // downloads at once
+    private const val MAX_CONNS = 16         // connections per download (large files)
+    private const val MIN_SEGMENT = 512L shl 10  // smallest piece a worker claims
+    private const val MAX_SEGMENT = 4L shl 20    // biggest piece: bounds the slow-connection tail
+    private const val BUFFER = 512 * 1024
     private val main = Handler(Looper.getMainLooper())
     private val pool = Executors.newCachedThreadPool { r -> Thread(r, "fast-dl").apply { isDaemon = true } }
     val jobs = Collections.synchronizedList(mutableListOf<Job>())
@@ -208,7 +209,7 @@ object FastDownloads {
 
     // ------------------------------------------------------------------ engine
 
-    private fun open(j: Job, url: String, range: String?): HttpURLConnection {
+    private fun open(j: Job, url: String, range: String?, ifRange: String? = null): HttpURLConnection {
         val orig = URL(url)
         var u = url
         var hops = 0
@@ -216,7 +217,7 @@ object FastDownloads {
             val target = URL(u)
             val conn = target.openConnection() as HttpURLConnection
             conn.instanceFollowRedirects = false
-            conn.connectTimeout = 15_000; conn.readTimeout = 30_000
+            conn.connectTimeout = 10_000; conn.readTimeout = 20_000 // a connection silent 20s is dead: retry resumes at pos
             conn.setRequestProperty("Accept-Encoding", "identity") // ranges need raw bytes
             j.ua?.let { conn.setRequestProperty("User-Agent", it) }
             // cookie/referer belong to the original site: same host (or its sub/parent
@@ -229,6 +230,7 @@ object FastDownloads {
                 j.referer?.let { conn.setRequestProperty("Referer", it) }
             }
             range?.let { conn.setRequestProperty("Range", it) }
+            ifRange?.let { conn.setRequestProperty("If-Range", it) }
             j.conns.add(conn)
             val code = try { conn.responseCode } catch (e: Exception) {
                 j.conns.remove(conn); runCatching { conn.disconnect() }; throw e
@@ -262,24 +264,39 @@ object FastDownloads {
             val raf = RandomAccessFile(part, "rw")
             val channel = raf.channel
             val errors = Collections.synchronizedList(mutableListOf<Exception>())
-            val threads = j.starts.indices.map { i ->
+            // Workers claim segments from a queue (partial ones first, so a resume finishes
+            // what it started): a slow connection simply claims fewer segments, and the
+            // tail it can hold up is one segment (<= 4 MB), not an eighth of the file.
+            val queue = j.starts.indices.filter { j.pos[it] <= j.ends[it] }
+                .sortedByDescending { j.pos[it] > j.starts[it] }.toIntArray()
+            val cursor = java.util.concurrent.atomic.AtomicInteger(0)
+            val workers = workerCount(j, queue.size)
+            val threads = (0 until workers).map {
                 Thread {
-                    try { chunk(j, channel, i) } catch (e: Exception) {
-                        if (!j.cancel && !j.pause && !j.abort) {
-                            errors.add(e); j.abort = true // one chunk failed: stop the siblings now
-                            j.conns.toList().forEach { runCatching { it.disconnect() } }
+                    while (!j.cancel && !j.pause && !j.abort) {
+                        val k = cursor.getAndIncrement()
+                        if (k >= queue.size) break
+                        try { chunk(j, channel, queue[k]) } catch (e: Exception) {
+                            if (!j.cancel && !j.pause && !j.abort) {
+                                errors.add(e); j.abort = true // one segment failed: stop the siblings now
+                                j.conns.toList().forEach { runCatching { it.disconnect() } }
+                            }
+                            break
                         }
                     }
                 }.apply { isDaemon = true; start() }
             }
-            // progress + speed ticker while chunks run
-            var lastBytes = j.done.get(); var lastAt = System.currentTimeMillis(); var lastSave = 0L
+            // progress + speed ticker while segments run: speed over a rolling 3 s window
+            // (steady ETA, no EMA lag after a stall or a burst)
+            val window = ArrayDeque<Pair<Long, Long>>() // (time, bytes)
+            var lastSave = 0L
             while (threads.any { it.isAlive }) {
                 Thread.sleep(250)
                 val now = System.currentTimeMillis(); val bytes = j.done.get()
-                val inst = (bytes - lastBytes) * 1000.0 / maxOf(1, now - lastAt)
-                j.speed = if (j.speed == 0.0) inst else j.speed * 0.7 + inst * 0.3
-                lastBytes = bytes; lastAt = now
+                window.addLast(now to bytes)
+                while (window.size > 2 && now - window.first().first > 3000) window.removeFirst()
+                val (t0, b0) = window.first()
+                j.speed = if (now > t0) (bytes - b0) * 1000.0 / (now - t0) else 0.0
                 if (now - lastSave > 2000) { lastSave = now; saveMeta(c, j) }
                 notifyUi(j); DownloadService.refresh(c)
             }
@@ -309,30 +326,32 @@ object FastDownloads {
         notifyUi(j); pump(c)
     }
 
-    /** One 1-byte range request tells us size + whether the server honours Range at all. */
+    /**
+     * First request asks for the first segment-sized slice (up to 4 MB), not 1 byte: the
+     * answer tells us size + Range support AND its body is already the file's first bytes,
+     * so a small file finishes in this one request and a big one starts at full speed
+     * with no throwaway probe. A 200 (no Range) body is the whole file: stream it too.
+     */
     private fun probe(c: Context, j: Job) {
-        val conn = open(j, j.url, "bytes=0-0")
+        val conn = open(j, j.url, "bytes=0-${MAX_SEGMENT - 1}")
         try {
             when (conn.responseCode) {
                 206 -> {
-                    val total = conn.getHeaderField("Content-Range")?.substringAfterLast('/')?.toLongOrNull() ?: -1
-                    j.total = total; adoptValidators(j, conn)
-                    adoptName(j, conn)
+                    val cr = conn.getHeaderField("Content-Range")
+                        ?.let { Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)").find(it) }
+                    val total = cr?.groupValues?.get(3)?.toLongOrNull() ?: -1
+                    j.total = total; adoptValidators(j, conn); adoptName(j, conn)
                     val enc = conn.getHeaderField("Content-Encoding")
-                    if (!enc.isNullOrBlank() && !enc.equals("identity", true)) single(j) // ranges of a gzipped entity don't assemble
-                    else
-                    if (total > 0) {
-                        val n = minOf(MAX_CHUNKS.toLong(), maxOf(1, total / MIN_CHUNK)).toInt()
-                        val size = (total + n - 1) / n
-                        j.starts = LongArray(n) { it * size }
-                        j.ends = LongArray(n) { minOf(total - 1, (it + 1) * size - 1) }
-                        j.pos = j.starts.copyOf()
-                    } else single(j)
+                    val encoded = !enc.isNullOrBlank() && !enc.equals("identity", true)
+                    if (encoded) single(j) // ranges of a gzipped entity don't assemble
+                    else if (total > 0) layout(j, total) else single(j)
+                    if (!encoded && (j.starts.size > 1 || (total > 0 && conn.contentLengthLong in 1..total)))
+                        streamProbeBody(c, j, conn, if (total > 0) minOf(total, MAX_SEGMENT) else MAX_SEGMENT)
                 }
-                200 -> { // no Range support: single stream, size may still be known
-                    j.total = conn.contentLengthLong; adoptValidators(j, conn)
-                    adoptName(j, conn)
+                200 -> { // no Range support: this body IS the download, stream it now
+                    j.total = conn.contentLengthLong; adoptValidators(j, conn); adoptName(j, conn)
                     single(j)
+                    streamProbeBody(c, j, conn, Long.MAX_VALUE)
                 }
                 405, 416 -> { // Range refused outright: plain single stream
                     j.conns.remove(conn); conn.disconnect()
@@ -342,6 +361,7 @@ object FastDownloads {
                         j.total = plain.contentLengthLong; adoptValidators(j, plain); adoptName(j, plain); single(j)
                         if (j.mime == "*/*" || j.mime.isBlank())
                             plain.contentType?.substringBefore(';')?.takeIf { it.isNotBlank() }?.let { j.mime = it }
+                        streamProbeBody(c, j, plain, Long.MAX_VALUE)
                     } finally { j.conns.remove(plain); plain.disconnect() }
                     saveMeta(c, j); return
                 }
@@ -359,10 +379,77 @@ object FastDownloads {
         saveMeta(c, j)
     }
 
+    /**
+     * Write the probe response body at offset 0 and mark the segments it covers done.
+     * Pause/cancel/error mid-body keep the bytes: pos/done are distributed in finally,
+     * so resume continues from exactly here.
+     */
+    private fun streamProbeBody(c: Context, j: Job, conn: HttpURLConnection, cap: Long) {
+        val part = partFile(c, j.id)
+        var written = 0L; var eof = false
+        // distribute the contiguous prefix over the segment layout (idempotent)
+        fun distribute() {
+            for (i in j.starts.indices) {
+                val covered = minOf(written, j.ends[i] + 1)
+                if (covered > j.pos[i]) { j.done.addAndGet(covered - j.pos[i]); j.pos[i] = covered }
+            }
+        }
+        val raf = RandomAccessFile(part, "rw")
+        try {
+            if (j.total > 0) raf.setLength(j.total) else raf.setLength(0)
+            val channel = raf.channel
+            // a no-Range body can be the whole file: keep island/notification/speed live
+            var lastTick = System.currentTimeMillis(); var lastBytes = 0L; var lastSave = 0L
+            conn.inputStream.use { input ->
+                val buf = ByteArray(BUFFER)
+                while (written < cap) {
+                    if (j.cancel || j.pause) break
+                    val read = input.read(buf, 0, minOf(buf.size.toLong(), cap - written).toInt())
+                    if (read < 0) { eof = true; break }
+                    var off = 0
+                    while (off < read) off += channel.write(ByteBuffer.wrap(buf, off, read - off), written + off)
+                    written += read
+                    val now = System.currentTimeMillis()
+                    if (now - lastTick >= 250) {
+                        distribute()
+                        val inst = (written - lastBytes) * 1000.0 / maxOf(1, now - lastTick)
+                        j.speed = if (j.speed == 0.0) inst else j.speed * 0.6 + inst * 0.4
+                        lastTick = now; lastBytes = written
+                        if (now - lastSave > 2000) { lastSave = now; saveMeta(c, j) }
+                        notifyUi(j); DownloadService.refresh(c)
+                    }
+                }
+            }
+        } finally {
+            runCatching { raf.close() }
+            distribute()
+            if (eof && j.starts.size == 1 && j.total < 0) { j.total = written; j.ends[0] = written - 1 }
+            else if (eof && j.total > 0 && written >= j.total && j.starts.size == 1) j.ends[0] = j.total - 1
+        }
+    }
+
     private fun single(j: Job) {
         j.starts = longArrayOf(0)
         j.ends = longArrayOf(if (j.total > 0) j.total - 1 else Long.MAX_VALUE)
         j.pos = longArrayOf(0)
+    }
+
+    /** Connections for this size: 1 under 2 MB, then +1 per 2 MB up to 16. */
+    private fun connTarget(total: Long): Int =
+        if (total < (2L shl 20)) 1 else minOf(MAX_CONNS, maxOf(2, (total / (2L shl 20)).toInt()))
+
+    private fun workerCount(j: Job, queued: Int): Int =
+        if (j.starts.size <= 1) 1 else maxOf(1, minOf(connTarget(j.total), queued))
+
+    /** Split the file into claimable segments (~4 per connection, 512 KB..4 MB each). */
+    private fun layout(j: Job, total: Long) {
+        val conns = connTarget(total)
+        if (conns <= 1) { single(j); return }
+        val seg = (total / (conns * 4)).coerceIn(MIN_SEGMENT, MAX_SEGMENT)
+        val n = ((total + seg - 1) / seg).toInt()
+        j.starts = LongArray(n) { it * seg }
+        j.ends = LongArray(n) { minOf(total - 1, (it + 1) * seg - 1) }
+        j.pos = j.starts.copyOf()
     }
 
     private fun adoptName(j: Job, conn: HttpURLConnection) {
@@ -403,13 +490,18 @@ object FastDownloads {
             try {
                 val ranged = j.starts.size > 1 || j.pos[i] > 0
                 val want = j.pos[i]
-                val conn = open(j, j.url, if (ranged) "bytes=$want-${if (j.ends[i] == Long.MAX_VALUE) "" else j.ends[i].toString()}" else null)
+                // resuming held bytes: If-Range makes the server answer 200 (not a slice of
+                // a changed file) when the file changed under the partial
+                val ifRange = if (want > j.starts[i]) (j.etag?.takeIf { !it.startsWith("W/") } ?: j.lastMod) else null
+                val conn = open(j, j.url, if (ranged) "bytes=$want-${if (j.ends[i] == Long.MAX_VALUE) "" else j.ends[i].toString()}" else null, ifRange)
                 try {
                     val code = conn.responseCode
                     if (code == 200 && ranged) {
-                        // server ignored Range: a chunk of a split download can never take
+                        // server ignored Range: a segment of a split download can never take
                         // the whole body (it would overwrite its neighbours); a single
                         // stream restarts from zero, truncating the old partial
+                        if (ifRange != null && j.starts.size > 1)
+                            throw Fail("File changed on the site — delete it and download again")
                         if (j.starts.size > 1) throw Fail("Site refused the download")
                         checkValidators(j, conn, want > j.starts[i])
                         j.done.addAndGet(-(j.pos[i] - j.starts[i])); j.pos[i] = j.starts[i]
@@ -432,8 +524,10 @@ object FastDownloads {
                         checkValidators(j, conn, want > j.starts[i])
                     } else if (code != 200 && code != 206) {
                         throw Fail(when (code) {
-                            401, 403 -> "Download refused by the site"
-                            404, 410 -> "File not found on the site"
+                            // a signed link that worked before and now refuses = expired
+                            401, 403, 410 -> if (want > j.starts[i] || j.done.get() > 0)
+                                "Link expired — open the page and download again" else "Download refused by the site"
+                            404 -> "File not found on the site"
                             in 500..599 -> "Site error ($code), try again"
                             else -> "Download failed ($code)"
                         })
@@ -469,7 +563,7 @@ object FastDownloads {
                 if (j.pos[i] > mark) attempt = 0
                 mark = j.pos[i]
                 if (++attempt > 3) throw e
-                Thread.sleep(1000L shl attempt) // 2s, 4s, 8s — resume from pos, not from zero
+                Thread.sleep((500L shl attempt) + (0..250).random()) // 1s, 2s, 4s + jitter — resume from pos, not from zero
             }
         }
     }

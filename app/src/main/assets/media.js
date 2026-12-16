@@ -13,16 +13,35 @@
   var last = null;
 
   // Background play: pages that pause when they think nobody's looking (YouTube) keep playing.
+  // The spoof is always installed but gated by bgOn, so flipping the Settings toggle takes
+  // effect on pages already open (the app pushes the new value in) instead of needing a reload.
+  // While off, every getter answers with the real value.
+  var bgOn = false;
   try {
-    if (bridge.bg && bridge.bg()) {
-      Object.defineProperty(Document.prototype, 'hidden', { get: function () { return false; }, configurable: true });
-      Object.defineProperty(Document.prototype, 'visibilityState', { get: function () { return 'visible'; }, configurable: true });
-      Object.defineProperty(Document.prototype, 'webkitHidden', { get: function () { return false; }, configurable: true });
-      Object.defineProperty(Document.prototype, 'webkitVisibilityState', { get: function () { return 'visible'; }, configurable: true });
-      Document.prototype.hasFocus = function () { return true; };
-      ['visibilitychange', 'webkitvisibilitychange'].forEach(function (t) { document.addEventListener(t, function (e) { e.stopImmediatePropagation(); }, true); });
-      ['blur', 'pagehide', 'freeze'].forEach(function (t) { window.addEventListener(t, function (e) { if (e.target === window || e.target === document) e.stopImmediatePropagation(); }, true); });
+    bgOn = !!(bridge.bg && bridge.bg());
+    var real = {};
+    ['hidden', 'visibilityState', 'webkitHidden', 'webkitVisibilityState'].forEach(function (p) {
+      var d = Object.getOwnPropertyDescriptor(Document.prototype, p);
+      if (d && d.get) real[p] = d.get;
+    });
+    var realFocus = Document.prototype.hasFocus;
+    function spoof(p, v) {
+      if (!real[p]) return;
+      Object.defineProperty(Document.prototype, p, {
+        get: function () { return bgOn ? v : real[p].call(this); }, configurable: true
+      });
     }
+    spoof('hidden', false); spoof('visibilityState', 'visible');
+    spoof('webkitHidden', false); spoof('webkitVisibilityState', 'visible');
+    Document.prototype.hasFocus = function () { return bgOn ? true : realFocus.call(this); };
+    ['visibilitychange', 'webkitvisibilitychange'].forEach(function (t) {
+      document.addEventListener(t, function (e) { if (bgOn) e.stopImmediatePropagation(); }, true);
+    });
+    ['blur', 'pagehide', 'freeze'].forEach(function (t) {
+      window.addEventListener(t, function (e) {
+        if (bgOn && (e.target === window || e.target === document)) e.stopImmediatePropagation();
+      }, true);
+    });
   } catch (_) {}
 
   // Remember the page's own next / previous / play / pause handlers for the notification buttons.
@@ -111,7 +130,13 @@
   var letGo = 0;
   function hold(on) {
     clearTimeout(letGo);
-    if (on) held = true; else letGo = setTimeout(function () { held = false; }, 1500);
+    if (on) {
+      held = true;
+      // The app only holds while it believes media is playing: if the page still managed
+      // to pause in the leave transition, start it again (a pause the user asked for
+      // clears the app's playing state first, so this never overrides the user).
+      if (last && last.paused && !last.ended) last.play().catch(function () {});
+    } else letGo = setTimeout(function () { held = false; }, 1500);
   }
 
   function toggle() {
@@ -121,6 +146,7 @@
     // no last = the media lives in another frame; never start a random element here
   }
   function act(a) {
+    if (a === 'toggle') { toggle(); return; }   // PiP window button
     if (handlers[a]) { try { mine(function () { handlers[a]({ action: a }); }); return; } catch (_) {} }
     var m = last;
     if (!m) return;
@@ -194,5 +220,6 @@
     Object.defineProperty(window, __emberToggleKey + 'a', { value: act });
     Object.defineProperty(window, __emberToggleKey + 'p', { value: pop });
     Object.defineProperty(window, __emberToggleKey + 'h', { value: hold });
+    Object.defineProperty(window, __emberToggleKey + 'b', { value: function (on) { bgOn = !!on; } });
   } catch (e) {}
 })();

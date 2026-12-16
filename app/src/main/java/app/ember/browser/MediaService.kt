@@ -31,15 +31,36 @@ class MediaService : Service() {
         private var session: MediaSession? = null
         private var focus: android.media.AudioFocusRequest? = null
         @Volatile private var focusHeld = false
+        // We paused for a transient loss (a call): keep the focus request so the GAIN
+        // callback can resume playback instead of leaving YouTube paused for good.
+        @Volatile private var pausedByFocus = false
+        // Screen off, the CPU sleeps and the page's segment fetches stall: a partial
+        // wake lock while playing is what actually keeps background audio alive.
+        private var wake: android.os.PowerManager.WakeLock? = null
+        private fun setWake(c: Context, on: Boolean) {
+            if (on) {
+                val w = wake ?: (c.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager)
+                    .newWakeLock(android.os.PowerManager.PARTIAL_WAKE_LOCK, "osiris:media")
+                    .apply { setReferenceCounted(false) }.also { wake = it }
+                if (!w.isHeld) runCatching { w.acquire() }
+            } else wake?.let { if (it.isHeld) runCatching { it.release() } }
+        }
         private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
-            // a call / another app took audio: pause instead of playing over it.
-            // CAN_DUCK too: there is no volume knob for page media here, so pause.
-            // Focus is re-requested when playback resumes (update with playing=true).
-            if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
-                change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
-                change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
-                focusHeld = false
-                onAction?.invoke("pause")
+            when (change) {
+                // a call / another app took audio for a moment: pause, then resume on GAIN
+                android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT -> {
+                    pausedByFocus = true; onAction?.invoke("pause")
+                }
+                // another app took audio for good: pause, don't resume over it
+                android.media.AudioManager.AUDIOFOCUS_LOSS -> {
+                    focusHeld = false; pausedByFocus = false; onAction?.invoke("pause")
+                }
+                android.media.AudioManager.AUDIOFOCUS_GAIN -> {
+                    focusHeld = true
+                    if (pausedByFocus) { pausedByFocus = false; onAction?.invoke("play") }
+                }
+                // CAN_DUCK (a notification ding): no volume knob for page media, and
+                // pausing YouTube for every ding reads as broken — keep playing.
             }
         }
         private var title = ""; private var site = ""; private var playing = false; private var art: Bitmap? = null
@@ -53,8 +74,8 @@ class MediaService : Service() {
             val s = session ?: MediaSession(c.applicationContext, "orion").also { s ->
                 session = s
                 s.setCallback(object : MediaSession.Callback() {
-                    override fun onPlay() { onAction?.invoke("play") }
-                    override fun onPause() { onAction?.invoke("pause") }
+                    override fun onPlay() { pausedByFocus = false; onAction?.invoke("play") }
+                    override fun onPause() { pausedByFocus = false; onAction?.invoke("pause") }
                     override fun onSkipToNext() { onAction?.invoke("nexttrack") }
                     override fun onSkipToPrevious() { onAction?.invoke("previoustrack") }
                     override fun onStop() { onAction?.invoke("pause") }
@@ -71,7 +92,9 @@ class MediaService : Service() {
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
                 .build())
             s.isActive = true
+            setWake(c, playing)
             val am = c.getSystemService(android.media.AudioManager::class.java)
+            if (playing) pausedByFocus = false
             if (playing && !focusHeld) {
                 val req = focus ?: android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(android.media.AudioAttributes.Builder()
@@ -79,7 +102,8 @@ class MediaService : Service() {
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build())
                     .setOnAudioFocusChangeListener(focusListener).build().also { focus = it }
                 focusHeld = am.requestAudioFocus(req) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
-            } else if (!playing) {
+            } else if (!playing && !pausedByFocus) {
+                // a focus pause keeps its request: abandoning it would cancel the GAIN resume
                 focus?.let { am.abandonAudioFocusRequest(it) }; focus = null; focusHeld = false
             }
             if (running) c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
@@ -93,7 +117,7 @@ class MediaService : Service() {
         }
 
         fun stop(c: Context) {
-            wantRunning = false; startPending = false
+            wantRunning = false; startPending = false; pausedByFocus = false; setWake(c, false)
             title = ""; site = ""; playing = false; art = null
             focus?.let { c.getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(it) }
             focus = null; focusHeld = false
@@ -105,7 +129,7 @@ class MediaService : Service() {
 
         /** Service destroyed (by stop() or the system): drop every static it owned. */
         private fun onServiceGone(c: Context) {
-            running = false; startPending = false
+            running = false; startPending = false; pausedByFocus = false; setWake(c, false)
             focus?.let { runCatching { c.getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(it) } }
             focus = null; focusHeld = false
             session?.let { runCatching { it.isActive = false; it.release() } }; session = null
@@ -147,6 +171,8 @@ class MediaService : Service() {
             running = false; stopSelf(startId); return START_NOT_STICKY
         }
         running = true
+        // a pause the user pressed themselves cancels any focus-resume
+        if (intent?.action == "pause") pausedByFocus = false
         intent?.action?.let { onAction?.invoke(it) }
         return START_NOT_STICKY
     }
