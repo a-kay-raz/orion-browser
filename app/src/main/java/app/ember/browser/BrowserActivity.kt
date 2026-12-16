@@ -1034,6 +1034,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         } else updateIsland()
     }
 
+    /** A popup tab matched the filter lists: close it and go back to the page that opened it. */
+    private fun blockPopup(t: Tab) {
+        // Posted: destroying the WebView inside its own navigation callback is asking for trouble.
+        // closeTab already handles the last-tab case (opens home) and reselecting the opener.
+        main.post {
+            if (t !in tabs) return@post
+            sessionBlocked++
+            closeTab(t)
+            island.flash("🛡 Popup blocked")
+        }
+    }
+
     private fun saveTabs() {
         if (!Prefs.restoreTabs) { Prefs.savedTabs = ""; return }
         val arr = JSONArray()
@@ -1364,6 +1376,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.settings.textZoom = Prefs.textZoomFor(Uri.parse(u).host)
         t.url = u; t.pageUrl = u
         t.fresh = true; t.backedHome = false
+        t.popupFrom = null; t.popupFirstHost = null // app/user-chosen address: an ordinary tab now
         w.loadUrl(u)
         if (t === current) updateIsland()
     }
@@ -1694,6 +1707,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 main.post { if (view.canGoBack()) { t.backAt = SystemClock.uptimeMillis(); view.goBack() } else if (!back(t)) moveTaskToBack(true) }
                 return true
             }
+            // Popup/popunder check: a tab a page opened must pass the filter lists before
+            // it lands, and so must a quick cross-host hop right after landing (ad
+            // redirectors). A legit target=_blank (download host…) only dies if a list
+            // actually matches it as a popup. Once the window passes, the tab is ordinary.
+            if (req.isForMainFrame && t.popupFrom != null && (uri.scheme == "http" || uri.scheme == "https")) {
+                val now = SystemClock.uptimeMillis()
+                val landed = t.popupLandedAt
+                when {
+                    landed == 0L -> {
+                        if (Adblock.isPopupBlocked(uri.toString(), t.popupFrom)) { blockPopup(t); return true }
+                        t.popupLandedAt = now; t.popupFirstHost = uri.host
+                    }
+                    req.hasGesture() || now - landed > 2000 -> { t.popupFrom = null; t.popupFirstHost = null }
+                    uri.host != t.popupFirstHost && Adblock.isPopupBlocked(uri.toString(), t.popupFrom) -> {
+                        blockPopup(t); return true
+                    }
+                }
+            }
             if (req.isForMainFrame && uri.scheme == "http" && req.method == "GET") {
                 // A site that redirects https back to http doesn't have a working secure version.
                 if (req.isRedirect && t.upgradedHost == uri.host) { uri.host?.let { Prefs.setHttpOnly(it) }; t.upgradedHost = null; return false }
@@ -1853,6 +1884,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (!isUserGesture) return false // popup blocker
             val nt = openTab("", parent = t, incognito = t.incognito, select = true, load = false)
+            // A gesture can still be a popunder (the tap was on the page, not on the ad):
+            // remember who opened this tab so its first navigation can be checked
+            // against the filter lists in shouldOverrideUrlLoading.
+            nt.popupFrom = view.url ?: t.pageUrl
             (resultMsg.obj as WebView.WebViewTransport).webView = nt.webView
             resultMsg.sendToTarget()
             return true

@@ -35,6 +35,13 @@ class Tab(
     var jump = false
     /** Opened by another app: Back at the start of its history returns to that app. */
     var fromApp = false
+    /** Opened by a page (window.open / target=_blank): the opener page URL, until the popup
+     *  check has passed and the redirect window has closed. Null for ordinary tabs. */
+    var popupFrom: String? = null
+    /** When the popup's first allowed page started loading (0 = not landed yet). */
+    var popupLandedAt = 0L
+    /** Host of that first page: a quick cross-host hop from it is still part of the popup. */
+    var popupFirstHost: String? = null
     /** Back reached the start and showed home: the next Back leaves instead of looping. */
     var backedHome = false
     /** When Back last went back a page, to spot a page that bounces straight forward again. */

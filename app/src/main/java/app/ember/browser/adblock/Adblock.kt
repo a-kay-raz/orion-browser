@@ -207,6 +207,22 @@ object Adblock {
         return WebResourceResponse("text/plain", "utf-8", 200, "OK", CORS, ByteArrayInputStream(EMPTY))
     }
 
+    /**
+     * Should a popup/popunder tab headed to [url] (opened from [sourceUrl]) be blocked?
+     * Checked as type "popup": $popup rules match, and so do plain domain rules
+     * (||ads.example^ matches every type). A redirect stub counts as blocked too —
+     * a popup has nowhere to serve a stub. Main-frame loads in ordinary tabs are
+     * never checked; this is only for tabs a page opened.
+     */
+    fun isPopupBlocked(url: String, sourceUrl: String?): Boolean {
+        if (!Prefs.adblockEnabled || handle == 0L) return false
+        val u = url.substringBefore('#')
+        if (!u.startsWith("http")) return false
+        val source = sourceUrl?.takeIf { it.startsWith("http") } ?: u
+        if (Prefs.isAdblockDisabledFor(Uri.parse(source).host)) return false
+        return lock.read { handle != 0L && AdblockNative.check(handle, u, source, "popup") != null }
+    }
+
     /** Stubs are fetched cross-origin by the page, so let it read them. */
     private val CORS = mapOf("Access-Control-Allow-Origin" to "*")
 
