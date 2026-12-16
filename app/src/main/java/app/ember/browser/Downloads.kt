@@ -92,8 +92,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         val def = Prefs.downloadApp
         if (def.isNotEmpty() && def != activity.packageName) {
             // some download managers don't declare BROWSABLE: try with, then without
-            val tries = listOf(Intent(intent).setPackage(def),
-                Intent(intent).setPackage(def).removeCategory(Intent.CATEGORY_BROWSABLE))
+            val noBrowsable = Intent(intent).setPackage(def)
+            noBrowsable.removeCategory(Intent.CATEGORY_BROWSABLE)
+            val tries = listOf(Intent(intent).setPackage(def), noBrowsable)
             val direct = tries.firstOrNull { t ->
                 runCatching {
                     val ai = activity.packageManager.getApplicationInfo(def, 0)
