@@ -21,7 +21,6 @@ import android.widget.TextView
 import app.ember.browser.BrowserActivity
 import app.ember.browser.EmberApp
 import app.ember.browser.R
-import app.ember.browser.Updater
 import app.ember.browser.adblock.Adblock
 import app.ember.browser.data.Db
 import app.ember.browser.data.Prefs
@@ -106,16 +105,18 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_home, ORANGE, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
         toggle(R.drawable.ic_tabs, TEAL, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
         row(R.drawable.ic_app, BLUE, "Default browser", null) { makeDefault() }
-        row(R.drawable.ic_download, GREEN, "Updates", if (Prefs.updateNotify) "Notify me" else "Off") { pickUpdates() }
 
         // about: the OSIRIS mark, then one quiet line
         col.addView(Kit.text(this, "OSIRIS", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(32f) })
-        col.addView(Kit.text(this, "${Updater.installedVersion(this)} · WebView ${webViewVersion().substringBefore('.')}", 12f, c.soft).apply {
+        col.addView(Kit.text(this, "${appVersion()} · WebView ${webViewVersion().substringBefore('.')}", 12f, c.soft).apply {
             gravity = Gravity.CENTER; alpha = 0.7f
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(4f) })
         scroll.post { scroll.scrollTo(0, y) }
     }
+
+    private fun appVersion(): String =
+        runCatching { act.packageManager.getPackageInfo(act.packageName, 0).versionName }.getOrNull() ?: "?"
 
     private fun listsStatus() = Adblock.status.let {
         when {
@@ -123,14 +124,6 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             it.startsWith("Updating") -> "Updating…"
             else -> it
         }
-    }
-
-    private fun pickUpdates() {
-        Sheet(act, "Updates", "OSIRIS ${Updater.installedVersion(this)} · new versions come from GitHub")
-            .check("Tell me when there's a new version", Prefs.updateNotify) { Prefs.updateNotify = it; Updater.schedule(this); build() }
-            .buttons(null, "Check now") {
-                startActivity(Intent(this, BrowserActivity::class.java).setAction(Updater.ACTION_UPDATE).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))
-            }.show()
     }
 
     // ------------------------------------------------------------------ rows

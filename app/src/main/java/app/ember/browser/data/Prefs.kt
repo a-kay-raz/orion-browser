@@ -98,23 +98,6 @@ object Prefs {
         return true
     }
 
-    // ---- updates (GitHub releases) ----
-    var updateNotify: Boolean
-        get() = p.getBoolean("updateNotify", true)
-        set(v) = p.edit().putBoolean("updateNotify", v).apply()
-    var lastUpdateCheck: Long
-        get() = p.getLong("lastUpdateCheck", 0)
-        set(v) = p.edit().putLong("lastUpdateCheck", v).apply()
-    var notifiedVersion: String
-        get() = p.getString("notifiedVersion", "") ?: ""
-        set(v) = p.edit().putString("notifiedVersion", v).apply()
-    var skippedVersion: String
-        get() = p.getString("skippedVersion", "") ?: ""
-        set(v) = p.edit().putString("skippedVersion", v).apply()
-    var askedNotifications: Boolean
-        get() = p.getBoolean("askedNotif", false)
-        set(v) = p.edit().putBoolean("askedNotif", v).apply()
-
     /** Start on the home screen when Orion is opened fresh (tabs are still kept). */
     var homeOnStart: Boolean
         get() = p.getBoolean("homeOnStart", true)

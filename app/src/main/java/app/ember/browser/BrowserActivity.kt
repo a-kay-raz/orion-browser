@@ -93,7 +93,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     companion object {
         private const val REQ_FILE = 1
         private const val REQ_LIST = 2
-        private const val PERM_NOTIF = 77
         private const val PERM_WEB = 10
         private const val PERM_GEO = 11
         private const val PERM_STORAGE = 12
@@ -221,52 +220,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             else if (tabs.isEmpty()) openTab(HOME_URL)
         }
         if (current == null) select(tabs.last())
-        Updater.schedule(this)
-        introOpen = Prefs.seenVersion.isEmpty() // maybe a fresh install: hold the notification ask for the intro
         main.postDelayed({ whatsNew() }, 900)
-        if (System.currentTimeMillis() - Prefs.lastUpdateCheck > 6 * 3600_000L) checkForUpdate(interactive = false)
-    }
-
-    // =================================================================== updates
-
-    /** interactive = the user asked (Settings / notification): report "up to date" too. */
-    fun checkForUpdate(interactive: Boolean) {
-        if (interactive) island.flash("Checking for updates…")
-        io.execute {
-            val r = Updater.check(this)
-            runOnUiThread {
-                when {
-                    r == null -> if (interactive) island.flash("✓ OSIRIS is up to date")
-                    interactive -> startUpdate(r)
-                    r.version != Prefs.skippedVersion -> island.ask("✦", "OSIRIS ${r.version} is out",
-                        "Update now? It only takes a moment.", "Later", "Update") { yes ->
-                        if (yes) startUpdate(r) else Prefs.skippedVersion = r.version
-                    }
-                }
-            }
-        }
-    }
-
-    private var updating = false
-
-    private fun startUpdate(r: Updater.Release) {
-        if (updating) return
-        updating = true
-        Updater.clearNotification(this)
-        val name = "OSIRIS ${r.version}"
-        island.setDownload(name, 0f, "Downloading update", false)
-        io.execute {
-            val apk = Updater.download(this, r) { p ->
-                runOnUiThread { island.setDownload(name, p, "Downloading update · ${(p * 100).toInt()}%", false) }
-            }
-            runOnUiThread {
-                updating = false
-                if (apk == null) { island.setDownload(null, 0f, "", false); island.flash("Update failed · try again"); return@runOnUiThread }
-                island.setDownload(name, 1f, "Ready to install", true)
-                runCatching { Updater.install(this, apk) }.onFailure { island.flash("Couldn't open the installer") }
-                main.postDelayed({ island.setDownload(null, 0f, "", false) }, 4000)
-            }
-        }
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -283,21 +237,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // Settings → Appearance (or the system dark mode) changed: rebuild with the new colours.
         EmberApp.applyTheme(this)
         if (Palette.version != themeVersion) recreate()
-        // ask once for notifications (update alerts); a fresh install asks after the intro instead
-        if (!introOpen) askNotifications()
+        refreshFromSettings()
         // widgets may have been switched on/off in Settings
         current?.takeIf { it.isHome }?.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
     }
 
-    private var introOpen = false
-
-    private fun askNotifications() {
-        if (Build.VERSION.SDK_INT >= 33 && !Prefs.askedNotifications &&
-            checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
-            Prefs.askedNotifications = true
-            main.postDelayed({ requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_NOTIF) }, 1500)
-        }
-        // Settings may have changed dark pages / ad blocking
+    private fun refreshFromSettings() {
         tabs.forEach { it.webView?.let { w -> applyDarkPages(w) } }
         refreshScriptlets()
     }
@@ -1208,7 +1153,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val seen = Prefs.seenVersion
         Prefs.seenVersion = v
         val fresh = seen != v && info.firstInstallTime == info.lastUpdateTime
-        if (!fresh && introOpen) { introOpen = false; askNotifications() }
         if (seen == v || isFinishing) return
         // a fresh install (installed = last updated) has nothing "new": show how OSIRIS works instead
         if (fresh) {
@@ -1217,7 +1161,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 Triple(R.drawable.ic_tabs, "Swipe it sideways", "Switch between your tabs"),
                 Triple(R.drawable.ic_more, "Hold it", "Quick actions: share, reader, find, shield"),
                 Triple(R.drawable.ic_bookmark, "Swipe it down", "Save the page to read later"),
-            )) { introOpen = false; askNotifications() }
+            ))
             return
         }
         tileSheet("What's new", "OSIRIS $v", "Let's go", listOf(
@@ -2036,11 +1980,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      */
     private fun handleIntent(intent: Intent?, coldStart: Boolean = false): Boolean {
         intent ?: return false
-        if (intent.action == Updater.ACTION_UPDATE) {
-            intent.action = null
-            main.postDelayed({ checkForUpdate(interactive = true) }, 500)
-            return false
-        }
         val target: String = when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString
             Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { UrlUtil.fromInput(it) }
