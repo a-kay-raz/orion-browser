@@ -42,5 +42,6 @@ jobs:
         run: |
           APK=$(ls app/build/outputs/apk/release/*arm64-v8a*.apk | head -1)
           cp "$APK" orion-arm64-v8a.apk
-          TAG="v$(grep -m1 versionName app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')-${{ github.run_number }}"
+          TAG="v$(grep -m1 versionName app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')"
+          gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
           gh release create "$TAG" orion-arm64-v8a.apk --title "OSIRIS $TAG" --notes "AdGuard Mobile + IndianList added."

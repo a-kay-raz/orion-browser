@@ -39,8 +39,8 @@ object Updater {
 
     /** a > b for dotted versions ("0.10.0" > "0.9.1"). */
     fun isNewer(a: String, b: String): Boolean {
-        val x = a.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-        val y = b.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val x = a.substringBefore('-').split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        val y = b.substringBefore('-').split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
         for (i in 0 until maxOf(x.size, y.size)) {
             val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
             if (d != 0) return d > 0
