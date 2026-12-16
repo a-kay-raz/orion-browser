@@ -57,6 +57,9 @@ class Tab(
 
     /** Site color (page theme-color, or a stable warm color per host). */
     var color: Int = 0
+    /** Page background (computed body/html colour, else theme-color); null until first load.
+     *  The glass pill flips its ink black/white from this. */
+    var pageBg: Int? = null
     var favicon: Bitmap? = null
     /** The page's own picture (og:image), shown full-bleed in the island tile. */
     var art: Bitmap? = null

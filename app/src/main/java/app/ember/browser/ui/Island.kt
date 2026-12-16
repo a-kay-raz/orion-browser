@@ -162,10 +162,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
+    /** The pill's effective background is light (white/paper theme, or clear glass over a
+     *  light page): ink must be black. Incognito on a light theme stays dark. */
+    private val pillLight get() = (Palette.light && !incognito) || (Palette.glass && pageLight)
+
     private fun loaderColor(): Int {
         val c = siteColor
-        val l = (0.2126 * Color.red(c) + 0.7152 * Color.green(c) + 0.0722 * Color.blue(c)) / 255
-        return if (!Palette.light && l < 0.3) Palette.ACCENT else if (Palette.light && l > 0.8) Palette.ACCENT else c
+        val l = Kit.luminance(c)
+        return if (!pillLight && l < 0.3) cols[3] else if (pillLight && l > 0.8) cols[3] else c
     }
 
     val card = Card(ctx)
@@ -615,7 +619,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private var cardColor = 0
     private fun tintCard() {
-        val to = if (incognito) Palette.SOLID_INCOG else if (face.big) Palette.SOLID_BIG else Palette.SOLID
+        val to = pillFill(face.big)
         if (to == cardColor) return
         val from = if (cardColor == 0) to else cardColor
         cardColor = to
@@ -838,7 +842,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             p2x + cos(a2 + pi / 2) * h1, p2y + sin(a2 + pi / 2) * h1, p2x, p2y)
         rimPaint.strokeWidth = dp(1f)
         if (Palette.RIM) rimPaint.shader = android.graphics.LinearGradient(0f, cy - r1, 0f, cy + r1,
-            intArrayOf(0xB8FFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+            if (pageLight) intArrayOf(0x66000000, 0x33000000, 0x14000000, 0x00000000)
+            else intArrayOf(0xB8FFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
             android.graphics.Shader.TileMode.CLAMP)
         else { rimPaint.shader = null; rimPaint.color = Palette.BORDER }
         if (stretch < 0.85f) c.drawPath(edge, rimPaint)
@@ -956,27 +961,88 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
-    // Island text/field colours. Incognito makes the island dark even in the white theme,
-    // so every view built with the normal colours is switched over (and back).
-    private var cols = intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED)
+    // Island text/field colours: ink, soft, raised, accent, on-accent. Two things flip them:
+    // incognito (dark even in the white theme) and clear glass over a light page (black ink,
+    // else white text vanishes on a white site). Every view built with the old colours is
+    // switched over by matching exact colour values.
+    private var cols = intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED, Palette.ACCENT, Palette.ON_ACCENT)
     val ink get() = cols[0]
     val soft get() = cols[1]
     val raised get() = cols[2]
+    val accent get() = cols[3]
+    val onAccent get() = cols[4]
 
-    private fun colorsFor(incog: Boolean) =
-        if (incog && Palette.light) intArrayOf(0xFFF5F5F7.toInt(), 0xFFB4ACC6.toInt(), 0x24FFFFFF)
-        else intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED)
+    /** Clear glass over a light page: black ink. Set from the page background (setPageBg). */
+    private var pageLight = false
+
+    private fun colorsFor(incog: Boolean) = when {
+        Palette.glass && pageLight ->
+            intArrayOf(0xFF111113.toInt(), 0xFF3F3F46.toInt(), 0x1A000000, 0xFF111113.toInt(), 0xFFFFFFFF.toInt())
+        incog && Palette.light ->
+            intArrayOf(0xFFF5F5F7.toInt(), 0xFFB4ACC6.toInt(), 0x24FFFFFF, Palette.ACCENT, Palette.ON_ACCENT)
+        else -> intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED, Palette.ACCENT, Palette.ON_ACCENT)
+    }
 
     fun softFor(incog: Boolean) = colorsFor(incog)[1]
+
+    /**
+     * The page behind the pill (computed background, read on page finish; null = unknown).
+     * Only Glass cares: its frost is mostly transparent, so a light page needs black ink and
+     * a stronger frost; a dark page keeps white ink. Flips only when the page colour changes,
+     * never per frame. Unknown (first load) assumes a light page — the WebView default —
+     * with the stronger frost guaranteeing contrast either way until the real colour lands.
+     */
+    fun setPageBg(c: Int?) {
+        if (!Palette.glass) { if (pageLight) { pageLight = false; applyColors() }; return }
+        val a = Palette.panelAlpha
+        val eff = if (c == null) 1.0 else a + (1 - a) * Kit.luminance(c)  // white frost over the page
+        val light = eff > 0.6
+        if (light == pageLight) return
+        pageLight = light
+        applyColors()
+        tintCard()
+    }
+
+    /** Push the current colour set onto every pill surface. */
+    private fun applyColors() {
+        val next = colorsFor(incognito)
+        if (!next.contentEquals(cols)) {
+            recolor(card, cols, next); cols = next
+            (miniTabs.background as GradientDrawable).setStroke(dpi(1.6f), ink)
+            suggestList.selector = rounded(raised, dp(14f))
+            shStats.forEach { it.setTextColor(if (incognito && Palette.light) ink else cols[3]) }
+        }
+        plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
+        for (r in arrayOf(slotRing, bubbleRing)) { r.ink = ink; r.trackColor = raised }
+        val darkRim = Palette.glass && pageLight
+        card.bg.darkRim = darkRim; addrBg.darkRim = darkRim
+        (bubble.background as? Glass)?.darkRim = darkRim
+        (plus.background as? Glass)?.darkRim = darkRim
+        brL.darkInk = darkRim; brR.darkInk = darkRim
+        miniFill.color = if (pillLight) 0x14000000 else 0x29FFFFFF
+    }
+
+    /** Pill fill: on a light page the clear frost gets stronger so black ink always reads. */
+    private fun pillFill(big: Boolean = false): Int {
+        val base = if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
+        if (!Palette.glass || !pageLight) return base
+        val a = (Color.alpha(base) / 255f + 0.35f).coerceAtMost(0.85f)
+        return Color.argb((a * 255).toInt(), Color.red(base), Color.green(base), Color.blue(base))
+    }
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {
             val i = from.indexOf(v.currentTextColor)
-            if (i == 0 || i == 1) v.setTextColor(to[i])
+            if (i == 0 || i == 1 || i == 4) v.setTextColor(to[i])
             if (v is EditText) v.setHintTextColor(to[1])
         }
         if (v is ImageView && v.imageTintList?.defaultColor == from[0]) v.imageTintList = android.content.res.ColorStateList.valueOf(to[0])
-        (v.background as? GradientDrawable)?.let { g -> if (g.color?.defaultColor == from[2]) g.setColor(to[2]) }
+        (v.background as? GradientDrawable)?.let { g ->
+            when (g.color?.defaultColor) {
+                from[2] -> g.setColor(to[2])
+                from[3] -> g.setColor(to[3])
+            }
+        }
         if (v is android.view.ViewGroup) for (i in 0 until v.childCount) recolor(v.getChildAt(i), from, to)
     }
 
@@ -993,24 +1059,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         idleText.show(line); miniText.text = line
         if (face == Face.IDLE) resize()
         brL.hotColor = loaderColor(); brR.hotColor = loaderColor()
+        applyColors()
         tintCard()
-        val next = colorsFor(incog)
-        if (!next.contentEquals(cols)) {
-            recolor(card, cols, next); cols = next
-            (miniTabs.background as GradientDrawable).setStroke(dpi(1.6f), ink)
-            suggestList.selector = rounded(raised, dp(14f))
-            shStats.forEach { it.setTextColor(if (incog && Palette.light) ink else Palette.ACCENT) }
-        }
-        (bubble.background as GradientDrawable).setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
-        (plus.background as GradientDrawable).setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
-        neckPaint.color = if (incog) Palette.SOLID_INCOG else Palette.SOLID
-        addrBg.setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
-        plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
+        (bubble.background as GradientDrawable).setColor(pillFill())
+        (plus.background as GradientDrawable).setColor(pillFill())
+        neckPaint.color = pillFill()
+        addrBg.setColor(pillFill())
         // the site's colour, lifted a little so it glows on the black pill
         val glow = loaderColor().let { c ->
             Color.argb(0xB3, Color.red(c) + (255 - Color.red(c)) / 5, Color.green(c) + (255 - Color.green(c)) / 5, Color.blue(c) + (255 - Color.blue(c)) / 5)
         }
-        miniFill.color = if (Palette.light && !incog) 0x14000000 else 0x29FFFFFF; dlFill.color = glow
+        dlFill.color = glow
         idleFill.color = loaderColor().let { c -> Color.argb(0x8C, Color.red(c), Color.green(c), Color.blue(c)) }
         dlTile.setIcon(loaderColor(), if (dlDone) R.drawable.ic_check else R.drawable.ic_download)
         bubbleRing.color = loaderColor(); slotRing.color = loaderColor()

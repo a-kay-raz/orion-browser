@@ -247,6 +247,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun refreshFromSettings() {
         tabs.forEach { it.webView?.let { w -> applyDarkPages(w) } }
         refreshScriptlets()
+        updateIsland()  // dark-pages toggle flips the glass pill's ink too
     }
 
     /** Android is short of memory: put every tab but the one on screen (and playing media) to sleep. */
@@ -363,6 +364,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setEngine(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo)
         island.engineOnIdle = t.isHome
         island.setHomeKey(if (t.isHome) t.id else -1L)
+        // glass pill ink flips from what's behind it: home/internal sit on black (glass),
+        // dark pages are pure black, web pages report their background on load
+        island.setPageBg(when {
+            t.isHome || t.internal != null -> if (Palette.glass) Color.BLACK else null
+            Prefs.darkPages -> Color.BLACK
+            else -> t.pageBg
+        })
         updateNav()
         island.setTabCount(tabs.size)
         swipe.isEnabled = !t.isHome && t.internal == null
@@ -370,6 +378,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
         else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
         suggestions.ink = island.ink; suggestions.soft = island.soft; suggestions.raised = island.raised
+        suggestions.accent = island.accent; suggestions.onAccent = island.onAccent
         if (tabs.size > 1) {
             val i = tabs.indexOf(t)
             fun col(x: Tab) = if (x.isHome) Prefs.searchEngine.color else if (x.color != 0) x.color else Palette.forHost(x.host)
@@ -1357,17 +1366,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
-    /** Reads theme-color and word count once a page has loaded. */
+    /** Reads theme-color, page background and word count once a page has loaded. */
     private fun readPageInfo(t: Tab, w: WebView) {
+        // bg: computed body/html background (walking up past transparent layers) — the glass
+        // pill flips its ink black/white from it. Read once per load, never on scroll.
         val js = "(function(){var m=document.querySelector('meta[name=\"theme-color\"]');" +
+            "function bg(e){while(e){var c=getComputedStyle(e).backgroundColor;var n=c.match(/[\\d.]+/g);" +
+            "if(n&&(n.length<4||+n[3]>0.5))return c;e=e.parentElement}return ''}" +
+            "var b=bg(document.body)||bg(document.documentElement);" +
             "var w=((document.body&&document.body.innerText)||'').split(/\\s+/).length;" +
             "var g=document.querySelector('meta[property=\"og:image\"],meta[name=\"twitter:image\"],meta[property=\"og:image:url\"]');" +
-            "return JSON.stringify({c:m?m.content:'',w:w,g:g?g.content:''});})()"
+            "return JSON.stringify({c:m?m.content:'',b:b,w:w,g:g?g.content:''});})()"
         w.evaluateJavascript(js) { res ->
             runCatching {
                 val o = JSONObject(JSONTokener(res).nextValue() as String)
                 t.readMinutes = (o.optInt("w") / 230).coerceAtLeast(0)
                 val c = parseCssColor(o.optString("c"))
+                // no painted background = white, like any browser (see onPageCommitVisible)
+                t.pageBg = parseCssColor(o.optString("b")) ?: c ?: Color.WHITE
                 t.color = if (c != null && Palette.usable(c)) c else Palette.forHost(t.host)
                 if (t === current) updateIsland()
                 // Only videos get a picture in the pill (a page's share image reads as a blur there).
@@ -1409,8 +1425,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun parseCssColor(s: String): Int? {
         val v = s.trim()
         if (v.isEmpty()) return null
-        Regex("rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)").find(v)?.let {
-            val (r, g, b) = it.destructured
+        Regex("rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([\\d.]+))?").find(v)?.let {
+            val (r, g, b, a) = it.destructured
+            if (a.isNotEmpty() && (a.toFloatOrNull() ?: 1f) <= 0.5f) return null
             return Color.rgb(r.toInt(), g.toInt(), b.toInt())
         }
         return runCatching { Color.parseColor(if (v.length == 4 && v.startsWith("#")) "#" + v.drop(1).map { "$it$it" }.joinToString("") else v) }.getOrNull()

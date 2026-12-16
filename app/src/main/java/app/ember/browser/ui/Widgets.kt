@@ -136,6 +136,8 @@ fun rounded(color: Int, radius: Float) = GradientDrawable().apply { setColor(col
  * away down the sides (light catching the top of the bar). Light styles get a plain hairline.
  */
 class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER) : GradientDrawable() {
+    /** Light page behind clear glass: the rim/sheen flip dark so the edge still reads. */
+    var darkRim = false; set(v) { if (field != v) { field = v; key = -1; invalidateSelf() } }
     private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
     }
@@ -157,13 +159,18 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
         val b = bounds
         if (b.top * 100000 + b.height() != key) {
             key = b.top * 100000 + b.height()
+            val rimCols = if (darkRim) intArrayOf(0x8C000000.toInt(), 0x40000000, 0x14000000, 0x00000000)
+                else intArrayOf(0xF2FFFFFF.toInt(), 0x66FFFFFF, 0x1AFFFFFF, 0x00FFFFFF)
             p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
-                intArrayOf(0xF2FFFFFF.toInt(), 0x66FFFFFF, 0x1AFFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+                rimCols, floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
                 android.graphics.Shader.TileMode.CLAMP)
             // frosted sheen: light washing down from the top edge, gone by mid-panel
+            val sheenCols = if (darkRim) intArrayOf(0x1F000000, 0x0A000000, 0x00000000)
+                else intArrayOf(0x40FFFFFF, 0x14FFFFFF, 0x00FFFFFF)
             sheen.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
-                intArrayOf(0x40FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.35f, 0.65f),
+                sheenCols, floatArrayOf(0f, 0.35f, 0.65f),
                 android.graphics.Shader.TileMode.CLAMP)
+            hairline.color = if (darkRim) 0x33000000 else border
         }
         rf.set(b)
         val r = maxOf(cornerRadius, radiiMax).coerceAtLeast(0f)
@@ -277,6 +284,9 @@ class RingView(ctx: Context) : View(ctx) {
     var progress = 0f; set(v) { field = v; invalidate() }
     var glyph = "⬇"; set(v) { field = v; invalidate() }
     var color = Palette.ACCENT; set(v) { field = v; invalidate() }
+    /** Glyph/track follow the pill's ink (auto-contrast flips them on light pages). */
+    var ink = Palette.INK; set(v) { field = v; invalidate() }
+    var trackColor = Palette.RAISED; set(v) { field = v; invalidate() }
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.INK; textAlign = Paint.Align.CENTER }
@@ -285,7 +295,7 @@ class RingView(ctx: Context) : View(ctx) {
     override fun onDraw(c: Canvas) {
         val s = dp(3.5f)
         track.strokeWidth = s; arc.strokeWidth = s; arc.color = color
-        track.color = Palette.RAISED or 0x10000000; text.color = Palette.INK
+        track.color = trackColor or 0x10000000; text.color = ink
         r.set(s, s, width - s, height - s)
         c.drawOval(r, track)
         c.drawArc(r, -90f, 360f * progress.coerceIn(0f, 1f), false, arc)
@@ -303,6 +313,8 @@ class BracketView(ctx: Context, private val left: Boolean) : View(ctx) {
     var hotColor = Palette.ACCENT
     /** Colour of the tab this bracket leads to (null = plain grey). */
     var tint: Int? = null; set(v) { field = v; invalidate() }
+    /** Light page behind clear glass: brackets go dark instead of white. */
+    var darkInk = false; set(v) { if (field != v) { field = v; invalidate() } }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val r = RectF()
 
@@ -312,11 +324,10 @@ class BracketView(ctx: Context, private val left: Boolean) : View(ctx) {
         p.strokeWidth = s
         // the neighbour tab's colour, lifted toward white so even dark sites stay visible
         val base = tint?.let {
-            val r = (Color.red(it) + (255 - Color.red(it)) * 0.45f).toInt()
-            val g = (Color.green(it) + (255 - Color.green(it)) * 0.45f).toInt()
-            val b = (Color.blue(it) + (255 - Color.blue(it)) * 0.45f).toInt()
-            Color.argb(0xD0, r, g, b)
-        } ?: Palette.BRACKET
+            // toward white on dark, toward black on a light page: visible either way
+            fun mix(c: Int) = if (darkInk) (c * 0.55f).toInt() else (c + (255 - c) * 0.45f).toInt()
+            Color.argb(0xD0, mix(Color.red(it)), mix(Color.green(it)), mix(Color.blue(it)))
+        } ?: if (darkInk) 0x66000000 else Palette.BRACKET
         p.color = if (hot) hotColor else base
         // a short slice of a tall ellipse, hugging the pill like One UI's activity hint
         val inset = s / 2 + dp(1f)
@@ -347,6 +358,9 @@ class TopCropImageView(ctx: Context) : ImageView(ctx) {
 class FillView(ctx: Context) : View(ctx) {
     var p = 0f; set(v) { field = v; invalidate() }
     var color = Palette.ACCENT; set(v) { field = v; invalidate() }
+    /** Glyph/track follow the pill's ink (auto-contrast flips them on light pages). */
+    var ink = Palette.INK; set(v) { field = v; invalidate() }
+    var trackColor = Palette.RAISED; set(v) { field = v; invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val rr = RectF()
     private var anim: android.animation.ValueAnimator? = null

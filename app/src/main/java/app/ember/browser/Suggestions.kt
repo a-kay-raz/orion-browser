@@ -33,6 +33,8 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
     var ink = Palette.INK
     var soft = Palette.SOFT
     var raised = Palette.RAISED
+    var accent = Palette.ACCENT
+    var onAccent = Palette.ON_ACCENT
 
     /** A logo for a site we already know (an open tab's favicon, the search engine's logo), or null. */
     var iconFor: (host: String) -> android.graphics.Bitmap? = { null }
@@ -109,7 +111,7 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
         val uri = s.url?.let { runCatching { android.net.Uri.parse(it) }.getOrNull() }
         val host = uri?.host?.removePrefix("www.")?.removePrefix("m.")
         when {
-            s.cmd != null -> tile.setIcon(Palette.ACCENT, R.drawable.ic_chevron_right)
+            s.cmd != null -> tile.setIcon(accent, R.drawable.ic_chevron_right, onAccent)
             // searches: just a magnifier, no block
             host.isNullOrEmpty() -> tile.setIcon(0, R.drawable.ic_search, soft)
             else -> {
