@@ -32,9 +32,10 @@ import java.util.concurrent.Executors
 class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private data class Item(
         val id: Long, val name: String, val size: Long, val done: Long, val status: Int,
-        val time: Long, val mime: String, val uri: Uri?,
+        val time: Long, val mime: String, val uri: Uri?, val fast: Boolean = false,
     ) {
-        val running get() = status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING || status == DownloadManager.STATUS_PAUSED
+        val running get() = status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING
+        val paused get() = status == DownloadManager.STATUS_PAUSED
         val failed get() = status == DownloadManager.STATUS_FAILED
         val ext get() = name.substringAfterLast('.', "").uppercase().take(4).ifEmpty { "FILE" }
     }
@@ -108,12 +109,23 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 }
             }
         }
+        // fast-engine downloads (running, paused, failed, just finished) sit with the rest
+        app.ember.browser.FastDownloads.init(this)
+        for (j in synchronized(app.ember.browser.FastDownloads.jobs) { app.ember.browser.FastDownloads.jobs.toList() }) {
+            val st = when (j.state) {
+                app.ember.browser.FastDownloads.State.RUNNING, app.ember.browser.FastDownloads.State.QUEUED -> DownloadManager.STATUS_RUNNING
+                app.ember.browser.FastDownloads.State.PAUSED -> DownloadManager.STATUS_PAUSED
+                app.ember.browser.FastDownloads.State.FAILED -> DownloadManager.STATUS_FAILED
+                app.ember.browser.FastDownloads.State.DONE -> DownloadManager.STATUS_SUCCESSFUL
+            }
+            list += Item(j.id, j.name, j.total, j.done.get(), st, j.created, j.mime, j.uri, fast = true)
+        }
         list.sortByDescending { it.time }
         items.clear(); items.addAll(list)
         adapter.notifyDataSetChanged()
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
         main.removeCallbacks(tick)
-        if (items.any { it.running }) main.postDelayed(tick, 700)
+        if (items.any { it.running }) main.postDelayed(tick, 500)
     }
 
     // ------------------------------------------------------------------ the card
@@ -167,13 +179,14 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         }
         v.name.text = i.name
         v.meta.text = when {
-            i.failed -> "Didn't finish · tap to retry"
+            i.failed -> "Didn't finish · hold to retry"
+            i.paused -> "Paused · ${Formatter.formatShortFileSize(this, i.done)} saved"
             i.running -> "${if (i.size > 0) (100 * i.done / i.size) else 0}% · ${Formatter.formatShortFileSize(this, i.done)}"
             else -> "${Formatter.formatShortFileSize(this, i.size)} · ${DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
         }
         // progress: the card fills with light, like the pill
         v.fill.color = 0x26FFFFFF
-        v.fill.p = if (i.running && i.size > 0) i.done.toFloat() / i.size else 0f
+        v.fill.p = if ((i.running || i.paused) && i.size > 0) i.done.toFloat() / i.size else 0f
         // pictures show themselves
         v.forId = i.id
         if (i.mime.startsWith("image/") && i.uri != null) {
@@ -217,7 +230,17 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 }
             }
         }
-        s.option(if (i.running) "Cancel" else "Delete", null, R.drawable.ic_trash) { dm.remove(i.id); thumbs.remove(i.id); reload() }
+        if (i.fast && i.running) s.option("Pause", null, R.drawable.ic_download) { app.ember.browser.FastDownloads.pause(i.id); reload() }
+        if (i.fast && (i.paused || i.failed)) s.option(if (i.failed) "Retry" else "Resume", null, R.drawable.ic_download) {
+            app.ember.browser.FastDownloads.resume(this, i.id); reload()
+        }
+        s.option(if (i.running || i.paused) "Cancel" else "Delete", null, R.drawable.ic_trash) {
+            if (i.fast) {
+                if (i.running || i.paused) app.ember.browser.FastDownloads.cancel(this, i.id)
+                else app.ember.browser.FastDownloads.forget(this, i.id)
+            } else dm.remove(i.id)
+            thumbs.remove(i.id); reload()
+        }
         s.show()
     }
 

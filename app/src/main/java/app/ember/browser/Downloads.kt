@@ -19,8 +19,8 @@ import android.webkit.WebView
 import java.io.File
 
 /**
- * Downloads via Android's DownloadManager (pause/resume/retry handled by the system);
- * blob: and data: URLs are saved directly. UI goes through [Ui] (the island).
+ * Downloads via the fast parallel engine ([FastDownloads]); blob: and data: URLs are saved
+ * directly. UI goes through [Ui] (the island).
  */
 class Downloads(private val activity: Activity, private val ui: Ui) {
 
@@ -57,73 +57,52 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         if (Build.VERSION.SDK_INT < 29 && !BrowserActivity.ensureStoragePermission(activity)) {
             ui.say("Allow storage access, then try again"); return
         }
-        runCatching {
-            val r = DownloadManager.Request(Uri.parse(url))
-                .setTitle(name)
-                // the file's own type when the server only says "binary", so it opens in the right app
-                .setMimeType(MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-                    ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() })
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-            if (!incognito) CookieManager.getInstance().getCookie(url)?.let { r.addRequestHeader("Cookie", it) }
-            ua?.let { r.addRequestHeader("User-Agent", it) }
-            // file hosts often refuse a download that doesn't say which page it came from
-            referer?.let { r.addRequestHeader("Referer", it) }
-            activeId = dm.enqueue(r)
-            activeName = name
-            main.removeCallbacks(poll)
-            main.post(poll)
-        }.onFailure { ui.say("Download failed") }
+        val type = android.webkit.MimeTypeMap.getSingleton()
+            .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+            ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() } ?: "*/*"
+        // cookies only outside incognito, as before; hosts often refuse without UA/Referer
+        val cookie = if (incognito) null else CookieManager.getInstance().getCookie(url)
+        val j = FastDownloads.start(activity, url, name, type, ua, cookie, referer, incognito)
+        activeId = j.id; activeName = name
+        ui.downloadState(name, 0f, "Starting", false)
     }
 
-    /** Polls the system download for the island's progress ring. */
-    private val poll = object : Runnable {
-        override fun run() {
-            val id = activeId
-            if (id < 0) return
-            val c = dm.query(DownloadManager.Query().setFilterById(id)) ?: return
-            c.use {
-                if (!it.moveToFirst()) { ui.downloadState(null, 0f, "", false); activeId = -1; return }
-                val status = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_STATUS))
-                val done = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR))
-                val total = it.getLong(it.getColumnIndexOrThrow(DownloadManager.COLUMN_TOTAL_SIZE_BYTES))
-                when (status) {
-                    DownloadManager.STATUS_SUCCESSFUL -> {
-                        lastDoneId = id; activeId = -1; lastBlob = null
-                        ui.downloadState(activeName, 1f, "Done · tap to open", true)
-                        main.postDelayed({ if (activeId < 0) ui.downloadState(null, 0f, "", false) }, 4000)
-                        return
-                    }
-                    DownloadManager.STATUS_FAILED -> {
-                        val reason = it.getInt(it.getColumnIndexOrThrow(DownloadManager.COLUMN_REASON))
-                        activeId = -1; ui.downloadState(null, 0f, "", false); ui.say(failText(reason)); return
-                    }
-                    else -> {
-                        val p = if (total > 0) done.toFloat() / total else 0f
-                        val sub = when {
-                            status == DownloadManager.STATUS_PAUSED -> "Paused · waiting for network"
-                            total > 0 -> "${mb(done)} of ${mb(total)}"
-                            else -> "${mb(done)} downloaded"
-                        }
-                        ui.downloadState(activeName, p, sub, false)
-                    }
-                }
+    /** Engine progress for the island: percent ring + size, speed and ETA in the sub line. */
+    private fun onJob(j: FastDownloads.Job) {
+        if (j.id != activeId) {
+            // another download took the pill, or this one was cancelled from the shelf
+            if (j.state == FastDownloads.State.DONE) { lastDoneId = j.id; lastBlob = null }
+            return
+        }
+        when (j.state) {
+            FastDownloads.State.DONE -> {
+                lastDoneId = j.id; activeId = -1; lastBlob = null
+                ui.downloadState(j.name, 1f, "Done · tap to open", true)
+                main.postDelayed({ if (activeId < 0) ui.downloadState(null, 0f, "", false) }, 4000)
             }
-            main.postDelayed(this, 400)
+            FastDownloads.State.FAILED -> {
+                activeId = -1; ui.downloadState(null, 0f, "", false); ui.say(j.error.ifBlank { "Download failed" })
+            }
+            FastDownloads.State.PAUSED -> ui.downloadState(j.name, progress(j), "Paused · ${mb(j.done.get())} saved", false)
+            else -> {
+                val speed = if (j.speed > 0) " · ${mb(j.speed.toLong())}/s" else ""
+                val eta = if (j.total > 0 && j.speed > 0) {
+                    val s = ((j.total - j.done.get()) / j.speed).toLong()
+                    " · " + if (s < 60) "${s}s left" else "${s / 60}m ${s % 60}s left"
+                } else ""
+                val sub = if (j.total > 0) "${mb(j.done.get())} of ${mb(j.total)}$speed$eta"
+                          else "${mb(j.done.get())} downloaded$speed"
+                ui.downloadState(j.name, progress(j), sub, false)
+            }
         }
     }
 
-    /** Why a download failed, in words: HTTP status codes or DownloadManager's ERROR_* reasons. */
-    private fun failText(reason: Int) = when (reason) {
-        401, 403 -> "Download refused by the site"
-        404, 410 -> "File not found on the site"
-        in 400..499 -> "Site refused the download ($reason)"
-        in 500..599 -> "Site error ($reason), try again"
-        DownloadManager.ERROR_INSUFFICIENT_SPACE -> "Not enough storage"
-        DownloadManager.ERROR_FILE_ALREADY_EXISTS -> "A file with that name already exists"
-        DownloadManager.ERROR_TOO_MANY_REDIRECTS -> "Download failed: too many redirects"
-        DownloadManager.ERROR_HTTP_DATA_ERROR, DownloadManager.ERROR_CANNOT_RESUME -> "Connection dropped, try again"
-        else -> "Download failed"
+    private fun progress(j: FastDownloads.Job) =
+        if (j.total > 0) (j.done.get().toFloat() / j.total).coerceIn(0f, 1f) else 0f
+
+    init {
+        FastDownloads.init(activity)
+        FastDownloads.listener = { onJob(it) }
     }
 
     private fun mb(b: Long) = if (b < 1_000_000) "${b / 1000} KB" else String.format("%.1f MB", b / 1_000_000.0)
@@ -138,8 +117,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         }
         val id = lastDoneId
         if (id < 0) { (activity as? BrowserActivity)?.openInternal("downloads"); return }
-        val uri = dm.getUriForDownloadedFile(id) ?: return
-        val mime = dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
+        val job = FastDownloads.jobs.firstOrNull { it.id == id }
+        val uri = job?.uri ?: dm.getUriForDownloadedFile(id) ?: return
+        val mime = job?.mime?.takeIf { it.isNotBlank() && it != "*/*" } ?: dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
         runCatching {
             activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.onFailure { ui.say("No app can open this file") }
