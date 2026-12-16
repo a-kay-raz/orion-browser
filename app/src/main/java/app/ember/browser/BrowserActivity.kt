@@ -5,9 +5,7 @@ import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.AlertDialog
 import android.app.DownloadManager
-import android.app.PendingIntent
 import android.app.PictureInPictureParams
-import android.app.RemoteAction
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
 import android.content.ClipData
@@ -160,11 +158,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
         val k = PageScripts.TOGGLE
-        MediaService.onAction = { a -> runOnUiThread {
-            if (a != "pause") mediaTab?.takeIf { it !== current }?.let { attachBackgroundMedia(it) }
-            mediaTab?.mediaCmd = a
-            mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null)
-        } }
+        MediaService.onAction = { a -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null) } }
         root = findViewById(R.id.root)
         EmberApp.applyTheme(this)
         root.background = Kit.Colors(this).background()   // behind the status bar too: black, white or paper
@@ -277,7 +271,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onResume() {
         super.onResume()
-        holdMedia(false)
         applyFullscreen()
 
         // Settings → Appearance (or the system dark mode) changed: rebuild with the new colours.
@@ -297,31 +290,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         } }
         refreshScriptlets()
         applyFullscreen()
-        // the visibility spoof reads the toggle live now: pages already open follow it
-        tabs.forEach { it.webView?.evaluateJavascript(
-            "window['${PageScripts.TOGGLE}b']&&window['${PageScripts.TOGGLE}b'](${Prefs.mediaPopup})", null) }
-        if (!Prefs.mediaPopup) { holdMedia(false); detachBackgroundMedia(force = true) }
-        updateMediaIsland()  // background-play toggle starts/stops the media service now
         updateIsland()  // dark-pages toggle flips the glass pill's ink too
-    }
-
-    /** A background tab's WebView stays attached (invisible) only while its media is
-     *  actually playing; paused/replaced/navigated-away media is detached and paused. */
-    /** Put a background media tab back (invisible, resumed) so playback can continue. */
-    private fun attachBackgroundMedia(t: Tab) {
-        val w = t.webView ?: return
-        if (w.parent == null) webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
-        w.visibility = View.INVISIBLE
-        w.onResume()
-    }
-
-    private fun detachBackgroundMedia(force: Boolean = false) {
-        tabs.forEach { t ->
-            val w = t.webView ?: return@forEach
-            if (t !== current && w.parent === webContainer && (force || t !== mediaTab || !mediaPlaying)) {
-                w.onPause(); webContainer.removeView(w)
-            }
-        }
     }
 
     /** Android is short of memory: put every tab but the one on screen (and playing media) to sleep. */
@@ -338,9 +307,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onPause() {
         super.onPause()
-        // hold NOW, before the page sees itself hidden and pauses (YouTube does it in the
-        // visibility transition): waiting for onStop was too late, the pause already landed
-        holdMedia(true)
         current?.let { captureThumb(it) }
         saveTabs()
         val blocked = sessionBlocked.getAndSet(0); if (blocked > 0) Prefs.totalBlocked += blocked
@@ -352,10 +318,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun holdMedia(on: Boolean) {
         val w = mediaTab?.webView ?: return
         if (on && (!Prefs.mediaPopup || !mediaPlaying)) return
-        mediaTab?.mediaCmd = if (on) "hold1" else "hold0"
         w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h']($on)", null)
     }
     override fun onStop() { super.onStop(); holdMedia(true) }
+    override fun onStart() { super.onStart(); holdMedia(false) }
 
     override fun onDestroy() {
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
@@ -374,9 +340,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
-        holdMedia(true)  // before any PiP attempt: if PiP is refused, playback still survives
         if (customView != null && Build.VERSION.SDK_INT >= 26) {
-            runCatching { enterPictureInPictureMode(pipParams(Rational(16, 9))) }
+            runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()) }
             return
         }
         // any video playing on the page pops out into a little window as you leave
@@ -384,37 +349,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (Prefs.mediaPopup && mediaPlaying && mediaTab === t && t.videoW > 0 && t.videoH > 0) {
             val r = (t.videoW.toFloat() / t.videoH).coerceIn(1 / 2.39f, 2.39f)
             val ratio = if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
-            t.mediaCmd = "pop1"
             t.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](true)", null)
-            runCatching { enterPictureInPictureMode(pipParams(ratio)) }
+            runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build()) }
         }
     }
 
-    private var inPip = false
-
-    private fun pipParams(ratio: Rational) = PictureInPictureParams.Builder().setAspectRatio(ratio).apply {
-        if (Build.VERSION.SDK_INT >= 31) { setAutoEnterEnabled(true); setSeamlessResizeEnabled(true) }
-        // play/pause right in the PiP window (goes through MediaService like the notification)
-        if (Build.VERSION.SDK_INT >= 26) {
-            val icon = android.graphics.drawable.Icon.createWithResource(
-                this@BrowserActivity, if (mediaPlaying) R.drawable.ic_pause else R.drawable.ic_play)
-            val label = if (mediaPlaying) "Pause" else "Play"
-            setActions(listOf(RemoteAction(icon, label, label, PendingIntent.getService(
-                this@BrowserActivity, 42,
-                Intent(this@BrowserActivity, MediaService::class.java).setAction("toggle"),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT))))
-        }
-    }.build()
-
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(inPip, config)
-        this.inPip = inPip
-        if (customView != null) { island.visibility = View.INVISIBLE; return }
+        if (customView != null) return
         island.visibility = if (inPip) View.INVISIBLE else View.VISIBLE
-        if (!inPip) {
-            current?.mediaCmd = "pop0"
-            current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
-        }
+        if (!inPip) current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
     }
 
     private fun setupInsets() {
@@ -532,11 +476,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (mediaPlaying && Prefs.mediaPopup)
                 w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             else w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
-        }
-        if (inPip && m.videoW > 0 && m.videoH > 0) {
-            val r = (m.videoW.toFloat() / m.videoH).coerceIn(1 / 2.39f, 2.39f)
-            val ratio = if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
-            runCatching { setPictureInPictureParams(pipParams(ratio)) }
         }
         // incognito stays off the lock screen
         if (Prefs.mediaPopup && !m.incognito) {
@@ -820,8 +759,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandMediaToggle() {
         val m = mediaTab ?: return
-        if (m !== current) attachBackgroundMedia(m)
-        m.mediaCmd = "toggle"
         m.webView?.evaluateJavascript(PageScripts.toggleMediaJs(), null)
     }
 
@@ -1075,16 +1012,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val prev = current
         if (prev != null && prev !== t && prev.internal == "settings") main.post { refreshFromSettings() }
         if (prev === t && t.webView?.parent != null) return
-        if (prev != null && prev !== t && prev === mediaTab && mediaPlaying) holdMedia(true)
-        if (t === mediaTab) holdMedia(false)
         prev?.let { p ->
             captureThumb(p)
             p.screen?.let { sc -> if (p !== t) { sc.onHide(); webContainer.removeView(sc.root) } }
             p.webView?.let { w ->
-                // Keep a tab that is playing media running in the background: not paused, and
-                // still attached (invisible) — a detached WebView's renderer suspends media.
-                if (p === mediaTab && mediaPlaying) w.visibility = View.INVISIBLE
-                else { w.onPause(); webContainer.removeView(w) }
+                // Keep a tab that is playing media running in the background.
+                if (p !== mediaTab) w.onPause()
+                webContainer.removeView(w)
             }
         }
         current = t
@@ -1121,7 +1055,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun sleepTabs(keep: Int) {
         var live = tabs.count { it.webView != null }
         if (live <= keep) return
-        val candidates = tabs.filter { it.webView != null && it !== current && !(it === mediaTab && mediaPlaying) && it.progress !in 1..99 }
+        val candidates = tabs.filter { it.webView != null && it !== current && it !== mediaTab && it.progress !in 1..99 }
             .sortedBy { it.lastUsed }
         for (t in candidates) {
             if (live <= keep) break
@@ -1245,18 +1179,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            // Players call play() after async work (fetching the stream, ad checks): with a
-            // gesture requirement that play() is rejected and the video never starts.
-            mediaPlaybackRequiresUserGesture = false
+            mediaPlaybackRequiresUserGesture = true
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
             loadWithOverviewMode = true
             useWideViewPort = true
             setSupportMultipleWindows(true)
-            // Async player windows (open after a fetch) need this; onCreateWindow still gates
-            // every window (no gesture = refused, gesture popups pass the filter lists).
-            javaScriptCanOpenWindowsAutomatically = true
+            javaScriptCanOpenWindowsAutomatically = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             allowFileAccess = false
             allowContentAccess = true
@@ -1854,20 +1784,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
 
     private inner class MediaBridge(val t: Tab) {
-        /** The frame owning the playing media polls for island/notification commands. */
-        @JavascriptInterface fun poll(): String { val p = t.mediaCmd; t.mediaCmd = ""; return p }
         /** Is background play on? (media.js then keeps the page thinking it's on screen) */
         @JavascriptInterface fun bg() = Prefs.mediaPopup
         @JavascriptInterface fun video(w: Int, h: Int) { t.videoW = w; t.videoH = h }
 
         @JavascriptInterface
         fun state(playing: Boolean, title: String) {
-            t.mediaCmd = ""   // a top-frame command already landed; don't replay it in an iframe later
             runOnUiThread {
                 if (tabs.indexOf(t) < 0) return@runOnUiThread
-                if (playing) { mediaTab = t; mediaTitle = title; mediaPlaying = true; if (t !== current) attachBackgroundMedia(t) }
+                if (playing) { mediaTab = t; mediaTitle = title; mediaPlaying = true }
                 else if (mediaTab === t) { mediaPlaying = false; mediaTitle = title }
-                detachBackgroundMedia()  // paused, or another tab took over: old one lets go
                 updateMediaIsland()
             }
         }
@@ -1933,7 +1859,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             t.readMinutes = 0
             // a new page starts with no bottom bar: the last page's bar must not keep the pill up
             if (t.bottomBar > 0) { t.bottomBar = 0; if (barOffTab === t) main.removeCallbacks(barOff); if (t === current) updateLift() }
-            if (t === mediaTab) { mediaTab = null; mediaPlaying = false; detachBackgroundMedia(); updateMediaIsland() }
+            if (t === mediaTab) { mediaTab = null; mediaPlaying = false; updateMediaIsland() }
             val wantDesktop = Prefs.isDesktopFor(t.host)
             if (wantDesktop != t.desktop && url.startsWith("http")) {
                 applyDesktop(t, wantDesktop); view.stopLoading(); view.loadUrl(url); return

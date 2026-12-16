@@ -48,9 +48,6 @@ class Tab(
     var backAt = 0L
     /** Size of the video playing in this tab (0 = none / just audio), for the popup window. */
     var videoW = 0; var videoH = 0
-    /** Command waiting for the frame that owns the playing media (iframe players poll this;
-     *  evaluateJavascript only reaches the top frame). */
-    @Volatile var mediaCmd = ""
 
     /** Current top-level page URL, read from WebView IO threads for adblock decisions. */
     @Volatile var pageUrl: String? = url
