@@ -171,6 +171,11 @@ object Prefs {
         get() = runCatching { DownloadMethod.valueOf(p.getString("downloadMethod", "IN_APP")!!) }.getOrDefault(DownloadMethod.IN_APP)
         set(v) = p.edit().putString("downloadMethod", v.name).apply()
 
+    /** Default external download app (package name); "" = system chooser every time. */
+    var downloadApp: String
+        get() = p.getString("downloadApp", "") ?: ""
+        set(v) = p.edit().putString("downloadApp", v).apply()
+
     /** Media keeps playing in the background with a notification, and videos pop out when you leave. */
     var mediaPopup: Boolean
         get() = p.getBoolean("mediaPopup", true)

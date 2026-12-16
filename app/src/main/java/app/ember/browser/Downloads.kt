@@ -71,22 +71,41 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         }
     }
 
-    private fun typeOf(name: String, mime: String?) = MimeTypeMap.getSingleton()
-        .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-        ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() } ?: "*/*"
+    private fun typeOf(name: String, mime: String?) = Companion.typeOf(name, mime)
 
     /**
-     * Hand the link to another app (ADM, 1DM, a browser…) via the system chooser.
+     * Hand the link to another app (ADM, 1DM…). The user's default download app
+     * (Settings → Downloads) takes it directly when set and still installed;
+     * otherwise the system chooser (OSIRIS itself excluded, picking it would loop).
      * Referer/UA/filename go as the extras download managers read; cookies never leave the app.
      * No app to take it → fall back to the in-app engine, never lose the download.
      */
     private fun external(url: String, name: String, ua: String?, mime: String?, referer: String?) {
         val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(url), typeOf(name, mime))
             .addCategory(Intent.CATEGORY_BROWSABLE)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         referer?.let { intent.putExtra("Referer", it); intent.putExtra("referer", it) }
         ua?.let { intent.putExtra("User-Agent", it); intent.putExtra("userAgent", it) }
         intent.putExtra("filename", name); intent.putExtra("fileName", name)
         intent.putExtra(Intent.EXTRA_TITLE, name)
+        // default app first: only if still installed, enabled, and able to take this link
+        val def = Prefs.downloadApp
+        if (def.isNotEmpty() && def != activity.packageName) {
+            // some download managers don't declare BROWSABLE: try with, then without
+            val tries = listOf(Intent(intent).setPackage(def),
+                Intent(intent).setPackage(def).removeCategory(Intent.CATEGORY_BROWSABLE))
+            val direct = tries.firstOrNull { t ->
+                runCatching {
+                    val ai = activity.packageManager.getApplicationInfo(def, 0)
+                    ai.enabled && activity.packageManager.resolveActivity(t, 0) != null
+                }.getOrDefault(false)
+            }
+            if (direct != null && runCatching { activity.startActivity(direct) }.isSuccess) {
+                appLabel(activity, def)?.let { ui.say("Downloading with $it") }
+                return
+            }
+            // app gone/disabled or refused: fall through to the chooser below
+        }
         val handlers = runCatching {
             activity.packageManager.queryIntentActivities(intent, 0)
                 .filter { it.activityInfo.packageName != activity.packageName }
@@ -95,11 +114,68 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             ui.say("No download app found — downloading in app")
             enqueue(url, name, ua, mime, false, referer); return
         }
-        runCatching { activity.startActivity(Intent.createChooser(intent, "Download with")) }
+        val chooser = Intent.createChooser(intent, "Download with")
+        if (Build.VERSION.SDK_INT >= 24) chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
+            arrayOf(android.content.ComponentName(activity, BrowserActivity::class.java)))
+        runCatching { activity.startActivity(chooser) }
             .onFailure {
                 ui.say("No download app found — downloading in app")
                 enqueue(url, name, ua, mime, false, referer)
             }
+    }
+
+    companion object {
+        // extensions MimeTypeMap misses on many phones; a wrong */* or octet-stream
+        // type makes download managers and "open file" pickers refuse the file
+        private val EXTRA_TYPES = mapOf(
+            "mkv" to "video/x-matroska", "webm" to "video/webm", "avi" to "video/x-msvideo",
+            "flac" to "audio/flac", "opus" to "audio/opus", "m4a" to "audio/mp4",
+            "apk" to "application/vnd.android.package-archive", "xapk" to "application/vnd.android.package-archive",
+            "rar" to "application/vnd.rar", "7z" to "application/x-7z-compressed",
+            "tar" to "application/x-tar", "gz" to "application/gzip", "xz" to "application/x-xz",
+            "epub" to "application/epub+zip", "mobi" to "application/x-mobipocket-ebook",
+            "iso" to "application/x-iso9660-image", "torrent" to "application/x-bittorrent",
+            "srt" to "application/x-subrip", "ass" to "text/x-ssa",
+        )
+
+        /** Best MIME for a file: its extension first, then a non-generic server type. */
+        fun typeOf(name: String, mime: String?): String {
+            val ext = name.substringAfterLast('.', "").lowercase()
+            MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext)?.let { return it }
+            EXTRA_TYPES[ext]?.let { return it }
+            val m = mime?.substringBefore(';')?.trim()?.lowercase()
+            return if (!m.isNullOrBlank() && m != "application/octet-stream" && m != "binary/octet-stream") m else "*/*"
+        }
+
+        /** Label of an installed, enabled app; null when it is gone or disabled. */
+        fun appLabel(c: Context, pkg: String): String? = runCatching {
+            val ai = c.packageManager.getApplicationInfo(pkg, 0)
+            if (!ai.enabled) null else c.packageManager.getApplicationLabel(ai).toString()
+        }.getOrNull()
+
+        /**
+         * Apps that can take a download link, for the default-app picker: union of
+         * ACTION_VIEW https handlers for common download types (download managers
+         * register these; plain browsers, which only claim web pages, stay out).
+         * Package to label, sorted by label, OSIRIS itself excluded.
+         */
+        fun downloadApps(c: Context): List<Pair<String, String>> {
+            val types = listOf("application/octet-stream", "application/zip",
+                "application/vnd.android.package-archive", "video/mp4", "audio/mpeg", "application/pdf")
+            val found = LinkedHashMap<String, String>()
+            for (t in types) {
+                // no BROWSABLE: several download managers don't declare it
+                val i = Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(Uri.parse("https://example.com/file"), t)
+                runCatching { c.packageManager.queryIntentActivities(i, 0) }.getOrDefault(emptyList())
+                    .forEach { r ->
+                        val pkg = r.activityInfo.packageName
+                        if (pkg != c.packageName && pkg !in found)
+                            found[pkg] = r.loadLabel(c.packageManager).toString()
+                    }
+            }
+            return found.entries.map { it.key to it.value }.sortedBy { it.second.lowercase() }
+        }
     }
 
     private fun enqueue(url: String, name: String, ua: String?, mime: String?, incognito: Boolean, referer: String?) {
@@ -172,7 +248,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         if (id < 0) { (activity as? BrowserActivity)?.openInternal("downloads"); return }
         val job = synchronized(FastDownloads.jobs) { FastDownloads.jobs.firstOrNull { it.id == id } }
         val uri = job?.uri ?: dm.getUriForDownloadedFile(id) ?: return
-        val mime = job?.mime?.takeIf { it.isNotBlank() && it != "*/*" } ?: dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
+        // extension beats a generic server type, else no app offers to open the file
+        val mime = job?.let { typeOf(it.name, it.mime) }?.takeIf { it != "*/*" }
+            ?: dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
         runCatching {
             activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.onFailure { ui.say("No app can open this file") }

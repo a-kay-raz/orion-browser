@@ -194,7 +194,9 @@ object FastDownloads {
         synchronized(jobs) {
             val active = jobs.count { it.state == State.RUNNING }
             var slots = MAX_JOBS - active
-            for (j in jobs) {
+            // shelf shows newest first, but the queue runs oldest first: a steady
+            // stream of new downloads must not starve one already waiting
+            for (j in jobs.asReversed()) {
                 if (slots <= 0) break
                 if (j.state == State.QUEUED && !j.pause) {
                     j.state = State.RUNNING; slots--
@@ -248,12 +250,32 @@ object FastDownloads {
 
     private class Fail(msg: String) : Exception(msg)
 
+    /** 429/503: the host asked us to slow down — wait (Retry-After), then resume, not fail. */
+    private class Throttled(val waitMs: Long) : Exception()
+
+    private fun retryAfterMs(conn: HttpURLConnection): Long {
+        val v = conn.getHeaderField("Retry-After")?.trim() ?: return 5_000
+        val secs = v.toLongOrNull()
+            ?: runCatching { java.time.ZonedDateTime.parse(v, java.time.format.DateTimeFormatter.RFC_1123_DATE_TIME)
+                .toInstant().toEpochMilli() }.getOrNull()
+                ?.let { (it - System.currentTimeMillis()) / 1000 }
+            ?: 5
+        return (secs.coerceIn(1, 30)) * 1000
+    }
+
     private fun run(c: Context, j: Job) {
         try {
             if (j.cancel || j.pause) return finish(c, j) // paused while queued: no probe until resume
             j.abort = false
             if (j.starts.isEmpty()) probe(c, j)
             if (j.cancel || j.pause) return finish(c, j)
+            // fail fast with the real reason instead of dying mid-file as "connection dropped":
+            // the part file plus the published copy both need room
+            if (j.total > 0) {
+                val need = (j.total - j.done.get()) + j.total
+                val free = runCatching { android.os.StatFs(dir(c).path).availableBytes }.getOrDefault(Long.MAX_VALUE)
+                if (free < need) throw Fail("Not enough storage")
+            }
             val part = partFile(c, j.id)
             if (j.starts.size == 1 && j.pos[0] == 0L) {
                 // single stream (re)starting from zero: drop any stale tail of an older attempt
@@ -333,6 +355,18 @@ object FastDownloads {
      * with no throwaway probe. A 200 (no Range) body is the whole file: stream it too.
      */
     private fun probe(c: Context, j: Job) {
+        var attempt = 0
+        while (true) {
+            try { probeOnce(c, j); return }
+            catch (e: Throttled) {
+                if (j.cancel || j.pause) return
+                if (++attempt > 3) throw Fail("Site is busy, try again later")
+                Thread.sleep(e.waitMs)
+            }
+        }
+    }
+
+    private fun probeOnce(c: Context, j: Job) {
         val conn = open(j, j.url, "bytes=0-${MAX_SEGMENT - 1}")
         try {
             when (conn.responseCode) {
@@ -365,6 +399,7 @@ object FastDownloads {
                     } finally { j.conns.remove(plain); plain.disconnect() }
                     saveMeta(c, j); return
                 }
+                429, 503 -> throw Throttled(retryAfterMs(conn))
                 401, 403 -> throw Fail("Download refused by the site")
                 404, 410 -> throw Fail("File not found on the site")
                 in 400..499 -> throw Fail("Site refused the download (${conn.responseCode})")
@@ -438,8 +473,14 @@ object FastDownloads {
     private fun connTarget(total: Long): Int =
         if (total < (2L shl 20)) 1 else minOf(MAX_CONNS, maxOf(2, (total / (2L shl 20)).toInt()))
 
-    private fun workerCount(j: Job, queued: Int): Int =
-        if (j.starts.size <= 1) 1 else maxOf(1, minOf(connTarget(j.total), queued))
+    private fun workerCount(j: Job, queued: Int): Int {
+        if (j.starts.size <= 1) return 1
+        // two downloads share one connection budget: 2 x 16 sockets to (often) the
+        // same host just gets throttled harder and drains the radio
+        val active = synchronized(jobs) { maxOf(1, jobs.count { it.state == State.RUNNING }) }
+        val budget = maxOf(4, MAX_CONNS / active)
+        return maxOf(1, minOf(connTarget(j.total), budget, queued))
+    }
 
     /** Split the file into claimable segments (~4 per connection, 512 KB..4 MB each). */
     private fun layout(j: Job, total: Long) {
@@ -522,6 +563,8 @@ object FastDownloads {
                             if (j.total < 0) { j.total = crTotal; if (j.starts.size == 1) j.ends[i] = crTotal - 1 }
                         }
                         checkValidators(j, conn, want > j.starts[i])
+                    } else if (code == 429 || code == 503) {
+                        throw Throttled(retryAfterMs(conn))
                     } else if (code != 200 && code != 206) {
                         throw Fail(when (code) {
                             // a signed link that worked before and now refuses = expired
@@ -558,8 +601,13 @@ object FastDownloads {
                 if (j.pos[i] <= j.ends[i] && j.ends[i] != Long.MAX_VALUE) throw java.io.IOException("short read")
             } catch (e: Fail) {
                 throw e
+            } catch (e: Throttled) {
+                if (j.cancel || j.pause || j.abort) return
+                if (++attempt > 5) throw Fail("Site is busy, try again later")
+                Thread.sleep(e.waitMs) // host's own Retry-After, capped in retryAfterMs
             } catch (e: Exception) {
                 if (j.cancel || j.pause || j.abort) return
+                if (e.message?.contains("No space", true) == true) throw Fail("Not enough storage")
                 if (j.pos[i] > mark) attempt = 0
                 mark = j.pos[i]
                 if (++attempt > 3) throw e
@@ -570,7 +618,8 @@ object FastDownloads {
 
     /** Move the finished part file into public Downloads (MediaStore auto-renames on clash). */
     private fun publish(c: Context, j: Job, part: File) {
-        val type = j.mime.substringBefore(';').ifBlank { "application/octet-stream" }
+        val type = j.mime.substringBefore(';').trim()
+            .takeIf { it.isNotBlank() && it != "*/*" } ?: "application/octet-stream"
         val safeName = FileNames.clean(j.name) ?: "download"
         if (Build.VERSION.SDK_INT >= 29) {
             val cv = ContentValues().apply {
@@ -609,8 +658,12 @@ class DownloadService : Service() {
     override fun onDestroy() { up = false; super.onDestroy() }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        if (intent?.action == ACTION_CANCEL) {
-            intent.getLongExtra("id", -1).takeIf { it >= 0 }?.let { FastDownloads.cancel(this, it) }
+        val id = intent?.getLongExtra("id", -1)?.takeIf { it >= 0 }
+        when (intent?.action) {
+            ACTION_CANCEL -> { keepForPaused = false; id?.let { FastDownloads.cancel(this, it) } }
+            // paused from the notification: keep it (with Resume) instead of vanishing
+            ACTION_PAUSE -> { keepForPaused = true; id?.let { FastDownloads.pause(it) } }
+            ACTION_RESUME -> { keepForPaused = false; id?.let { FastDownloads.resume(this, it) } }
         }
         // started via startForegroundService: startForeground must happen before any
         // stopSelf, even if the last download just finished or was cancelled
@@ -629,6 +682,10 @@ class DownloadService : Service() {
         private const val CHANNEL = "downloads"
         private const val ID = 9
         private const val ACTION_CANCEL = "app.ember.browser.DL_CANCEL"
+        private const val ACTION_PAUSE = "app.ember.browser.DL_PAUSE"
+        private const val ACTION_RESUME = "app.ember.browser.DL_RESUME"
+        /** Notification Pause was tapped: keep showing it (Resume/Cancel) while paused. */
+        @Volatile private var keepForPaused = false
 
         private var lastEnsure = 0L
 
@@ -647,7 +704,10 @@ class DownloadService : Service() {
         @Volatile var up = false
 
         fun refresh(c: Context) {
-            val active = synchronized(FastDownloads.jobs) { FastDownloads.jobs.any { it.running } }
+            val active = synchronized(FastDownloads.jobs) {
+                FastDownloads.jobs.any { it.running } ||
+                    (keepForPaused && FastDownloads.jobs.any { it.state == FastDownloads.State.PAUSED })
+            }
             if (active) {
                 if (!up) ensure(c)
                 else build(c)?.let {
@@ -671,15 +731,18 @@ class DownloadService : Service() {
 
         private fun build(c: Context): Notification? {
             val active = synchronized(FastDownloads.jobs) { FastDownloads.jobs.filter { it.running } }
-            if (active.isEmpty()) return null
+            val paused = if (active.isEmpty() && keepForPaused)
+                synchronized(FastDownloads.jobs) { FastDownloads.jobs.firstOrNull { it.state == FastDownloads.State.PAUSED } }
+                else null
+            val j = active.firstOrNull() ?: paused ?: return null
             channel(c)
-            val j = active.first()
             val open = PendingIntent.getActivity(c, 0,
                 Intent(c, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
                 PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
-            val cancel = PendingIntent.getService(c, j.id.toInt(),
-                Intent(c, DownloadService::class.java).setAction(ACTION_CANCEL).putExtra("id", j.id),
-                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+            fun action(action: String, label: String) = Notification.Action.Builder(null, label,
+                PendingIntent.getService(c, j.id.toInt(),
+                    Intent(c, DownloadService::class.java).setAction(action).putExtra("id", j.id),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)).build()
             val pct = if (j.total > 0) (100 * j.done.get() / j.total).toInt() else 0
             val b = Notification.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_download)
@@ -688,10 +751,15 @@ class DownloadService : Service() {
                     j.incognito -> "Downloading" // incognito names stay off the lock screen
                     else -> j.name
                 })
-                .setContentText(if (j.total > 0) "$pct%" else "Downloading")
+                .setContentText(when {
+                    paused != null -> if (j.total > 0) "Paused · $pct%" else "Paused"
+                    j.total > 0 -> "$pct%"
+                    else -> "Downloading"
+                })
                 .setOngoing(true).setOnlyAlertOnce(true)
                 .setContentIntent(open)
-                .addAction(Notification.Action.Builder(null, "Cancel", cancel).build())
+                .addAction(if (paused != null) action(ACTION_RESUME, "Resume") else action(ACTION_PAUSE, "Pause"))
+                .addAction(action(ACTION_CANCEL, "Cancel"))
             if (j.total > 0) b.setProgress(100, pct, false) else b.setProgress(0, 0, true)
             return b.build()
         }

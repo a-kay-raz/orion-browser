@@ -47,7 +47,9 @@ object FileNames {
         if (s.isEmpty()) return null
         if (s.length > 120) {
             val ext = s.substringAfterLast('.', "").take(10)
-            s = s.take(120 - ext.length - 1).trimEnd() + if (ext.isNotEmpty()) ".$ext" else ""
+            var head = s.take(120 - ext.length - 1).trimEnd()
+            if (head.isNotEmpty() && head.last().isHighSurrogate()) head = head.dropLast(1) // never split an emoji/unicode pair
+            s = head + if (ext.isNotEmpty()) ".$ext" else ""
         }
         return s
     }

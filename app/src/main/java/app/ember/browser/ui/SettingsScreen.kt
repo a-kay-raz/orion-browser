@@ -115,6 +115,9 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
         section()
         row(R.drawable.ic_download, "Downloads", Prefs.downloadMethod.label) { pickDownloadMethod() }
+        if (Prefs.downloadMethod != DownloadMethod.IN_APP)
+            row(R.drawable.ic_external, "Default download app",
+                app.ember.browser.Downloads.appLabel(this, Prefs.downloadApp) ?: "Ask every time") { pickDownloadApp() }
 
         section()
         toggle(R.drawable.ic_home, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
@@ -261,6 +264,36 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 null, m == Prefs.downloadMethod) {
                 Prefs.downloadMethod = m; build()
             }
+        }
+        s.show()
+    }
+
+    /** Which app external downloads go to directly; none = system chooser each time. */
+    private fun pickDownloadApp() {
+        val apps = app.ember.browser.Downloads.downloadApps(this)
+        val s = Sheet(act, "Default download app",
+            if (apps.isEmpty()) "No download app found on this phone. External downloads will use the system chooser, or download in app."
+            else "External downloads go straight to this app, with no chooser.")
+        s.option("Ask every time", "System chooser for each download", R.drawable.ic_external, null,
+            Prefs.downloadApp.isEmpty() ||
+                app.ember.browser.Downloads.appLabel(this, Prefs.downloadApp) == null) {
+            Prefs.downloadApp = ""; build()
+        }
+        apps.forEach { (pkg, label) ->
+            val row = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL; minimumHeight = dpi(56f)
+                setPadding(dpi(16f), dpi(8f), dpi(16f), dpi(8f))
+                background = rounded(android.graphics.Color.TRANSPARENT, dp(18f))
+                foreground = rippleRounded(this@SettingsScreen, c)
+                setOnClickListener { Haptics.tap(it); s.dismiss(); Prefs.downloadApp = pkg; build() }
+            }
+            row.addView(android.widget.ImageView(this).apply {
+                runCatching { setImageDrawable(packageManager.getApplicationIcon(pkg)) }
+            }, LinearLayout.LayoutParams(dpi(34f), dpi(34f)))
+            row.addView(Kit.text(this, label, 16f, c.ink, Kit.MEDIUM).apply { setPadding(dpi(14f), 0, dpi(8f), 0) },
+                LinearLayout.LayoutParams(0, -2, 1f))
+            if (pkg == Prefs.downloadApp) row.addView(Kit.icon(this, R.drawable.ic_check, c.accent, 22f))
+            s.add(row)
         }
         s.show()
     }

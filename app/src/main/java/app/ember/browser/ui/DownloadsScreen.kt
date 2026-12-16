@@ -232,7 +232,9 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun open(i: Item) {
         if (i.uri == null) { if (i.running) toast("Still downloading…"); return }
         runCatching {
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(i.uri, i.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            // extension beats a generic server type, else no app offers to open it
+            val type = app.ember.browser.Downloads.typeOf(i.name, i.mime)
+            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(i.uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.onFailure { toast("No app can open this file") }
     }
 

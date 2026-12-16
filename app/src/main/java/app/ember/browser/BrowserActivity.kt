@@ -878,9 +878,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.ask("⬇", name, "Download this file?", "Cancel", "Download") { if (it) go() }
 
     override fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit) {
+        val def = Downloads.appLabel(this, app.ember.browser.data.Prefs.downloadApp)
         Sheet(this, name, "Download this file?")
             .option("In app", "Fast parallel downloading inside OSIRIS", R.drawable.ic_download) { go(false) }
-            .option("External app", "Hand the link to a download app (ADM, 1DM…)", R.drawable.ic_external) { go(true) }
+            .option("External app",
+                if (def != null) "Hand the link to $def" else "Hand the link to a download app (ADM, 1DM…)",
+                R.drawable.ic_external) { go(true) }
             .show()
     }
 
