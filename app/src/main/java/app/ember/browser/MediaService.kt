@@ -29,6 +29,12 @@ class MediaService : Service() {
         var onAction: ((String) -> Unit)? = null
 
         private var session: MediaSession? = null
+        private var focus: android.media.AudioFocusRequest? = null
+        private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
+            // a call / another app took audio: pause instead of playing over it
+            if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
+                change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onAction?.invoke("pause")
+        }
         private var title = ""; private var site = ""; private var playing = false; private var art: Bitmap? = null
         private var running = false
 
@@ -55,6 +61,17 @@ class MediaService : Service() {
                 .setState(if (playing) PlaybackState.STATE_PLAYING else PlaybackState.STATE_PAUSED, PlaybackState.PLAYBACK_POSITION_UNKNOWN, 1f)
                 .build())
             s.isActive = true
+            val am = c.getSystemService(android.media.AudioManager::class.java)
+            if (playing && focus == null) {
+                val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+                    .setAudioAttributes(android.media.AudioAttributes.Builder()
+                        .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
+                        .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build())
+                    .setOnAudioFocusChangeListener(focusListener).build()
+                if (am.requestAudioFocus(req) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = req
+            } else if (!playing) {
+                focus?.let { am.abandonAudioFocusRequest(it) }; focus = null
+            }
             if (!running) {
                 running = true
                 runCatching { c.startForegroundService(Intent(c, MediaService::class.java)) }
@@ -62,6 +79,8 @@ class MediaService : Service() {
         }
 
         fun stop(c: Context) {
+            focus?.let { c.getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(it) }
+            focus = null
             session?.let { it.isActive = false; it.release() }; session = null
             if (running) { running = false; c.stopService(Intent(c, MediaService::class.java)) }
             c.getSystemService(NotificationManager::class.java).cancel(ID)

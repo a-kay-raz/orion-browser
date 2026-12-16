@@ -1,10 +1,13 @@
 // Orion media watcher: tells the island when the page plays or pauses audio/video,
-// and lets the island toggle playback. Top frame only (the island can only control that).
+// and lets the island toggle playback. Runs in EVERY frame: most players live in an
+// iframe, and a top-frame-only watcher meant no island, no PiP and no background play
+// for them. Island commands reach the owning frame by polling the bridge (native
+// evaluateJavascript only runs in the top frame).
 // Runs inside the page-script wrapper (PageScripts.kt): `__emberMedia` is the private bridge,
 // `__emberToggleKey` the hidden name the app calls to play / pause.
 (function () {
   'use strict';
-  if (window.top !== window) return;
+  var isTop = window.top === window;
   var bridge = __emberMedia;
   if (!bridge) return;
   var last = null;
@@ -48,16 +51,28 @@
     } catch (_) {}
   }
 
+  function bigEnough(m) {
+    if (!(m instanceof HTMLVideoElement)) return true;   // audio has no picture to measure
+    var r = m.getBoundingClientRect();
+    return r.width >= 160 && r.height >= 90;   // feeds/ads/previews are smaller than a player
+  }
+  function reportSize(m) {
+    try { if (bridge.video) bridge.video(m instanceof HTMLVideoElement ? m.videoWidth : 0, m instanceof HTMLVideoElement ? m.videoHeight : 0); } catch (_) {}
+  }
   function onEvent(e) {
     var m = e.target;
     if (!(m instanceof HTMLMediaElement)) return;
     // Ignore muted autoplay previews (feeds, hover previews).
     if (m.muted && (e.type === 'play' || e.type === 'playing')) return;
     if (e.type === 'play' || e.type === 'playing') {
-      last = m; bridge.state(true, title()); setTimeout(sendArt, 800); watch();
-      try { if (bridge.video) bridge.video(m instanceof HTMLVideoElement ? m.videoWidth : 0, m instanceof HTMLVideoElement ? m.videoHeight : 0); } catch (_) {}
+      if (!bigEnough(m)) return;
+      last = m; bridge.state(true, title()); setTimeout(sendArt, 800); watch(); pollCmds();
+      reportSize(m);
     }
-    else if (!anyPlaying()) bridge.state(false, title());
+    else {
+      if (e.type === 'ended' && last === m) last = null;
+      if (!anyPlaying()) bridge.state(false, title());
+    }
   }
   // music players change track (and artwork) without a new play event: check while playing
   var timer = 0, lastTitle = '';
@@ -71,6 +86,11 @@
     }, 2000);
   }
   ['play', 'playing', 'pause', 'ended'].forEach(function (t) { document.addEventListener(t, onEvent, true); });
+  // videoWidth is often still 0 at 'play' (metadata not in yet): report again when it lands,
+  // else PiP never learns the aspect ratio and refuses to pop out.
+  ['loadedmetadata', 'canplay', 'resize'].forEach(function (t) {
+    document.addEventListener(t, function (e) { if (e.target === last) reportSize(e.target); }, true);
+  });
   // sites like YouTube start muted and you unmute: that's when it really starts playing for you
   document.addEventListener('volumechange', function (e) {
     var m = e.target;
@@ -95,15 +115,16 @@
   }
 
   function toggle() {
-    var playing = all().filter(function (m) { return !m.paused && !m.ended; });
+    var playing = all().filter(function (m) { return !m.paused && !m.ended && bigEnough(m); });
     if (playing.length) mine(function () { playing.forEach(function (m) { m.pause(); }); });
-    else { var m = last || all()[0]; if (m) m.play(); }
+    else if (last) last.play().catch(function () {});
+    // no last = the media lives in another frame; never start a random element here
   }
   function act(a) {
     if (handlers[a]) { try { mine(function () { handlers[a]({ action: a }); }); return; } catch (_) {} }
-    var m = last || all()[0];
+    var m = last;
     if (!m) return;
-    if (a === 'play') m.play(); else if (a === 'pause') mine(function () { m.pause(); });
+    if (a === 'play') m.play().catch(function () {}); else if (a === 'pause') mine(function () { m.pause(); });
     else if (a === 'nexttrack') m.currentTime = Math.min((m.duration || 1e9), m.currentTime + 10);
     else if (a === 'previoustrack') m.currentTime = Math.max(0, m.currentTime - 10);
   }
@@ -111,6 +132,15 @@
   // The video fills the window for the popup (picture-in-picture), and goes back after.
   var popped = null, oldCss = '', oldRoot = '', home = null;
   function pop(on) {
+    if (!isTop) {
+      // An iframe can't fill the window itself; hold playback and ask for fullscreen,
+      // which the app shows inside the PiP window. If refused, the page pops as-is.
+      hold(on);
+      var fv = last instanceof HTMLVideoElement ? last : null;
+      if (on && fv && fv.requestFullscreen) fv.requestFullscreen().catch(function () {});
+      if (!on && document.fullscreenElement) document.exitFullscreen().catch(function () {});
+      return;
+    }
     if (on) {
       var v = last instanceof HTMLVideoElement ? last : all().filter(function (x) { return x instanceof HTMLVideoElement && !x.paused; })[0];
       if (!v) return;
@@ -136,6 +166,24 @@
       if (going) [60, 500].forEach(function (d) { setTimeout(function () { if (p.paused) p.play().catch(function () {}); }, d); });
       p.style.cssText = oldCss; document.documentElement.style.cssText = oldRoot; home = null;
     }
+  }
+  // Island/notification commands for the frame that owns the media. The top frame also
+  // gets them directly from native; polling there too would double-toggle, so top skips.
+  var pollTimer = 0;
+  function pollCmds() {
+    if (isTop || pollTimer || !bridge.poll) return;
+    pollTimer = setInterval(function () {
+      if (!last) { clearInterval(pollTimer); pollTimer = 0; return; }
+      var c = '';
+      try { c = bridge.poll() || ''; } catch (_) {}
+      if (!c) return;
+      if (c === 'toggle') toggle();
+      else if (c === 'hold1') hold(true);
+      else if (c === 'hold0') hold(false);
+      else if (c === 'pop1') pop(true);
+      else if (c === 'pop0') pop(false);
+      else act(c);
+    }, 400);
   }
   try {
     Object.defineProperty(window, __emberToggleKey, { value: toggle });

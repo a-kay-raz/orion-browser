@@ -152,7 +152,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
         val k = PageScripts.TOGGLE
-        MediaService.onAction = { a -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null) } }
+        MediaService.onAction = { a -> runOnUiThread {
+            mediaTab?.mediaCmd = a
+            mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null)
+        } }
         root = findViewById(R.id.root)
         EmberApp.applyTheme(this)
         root.background = Kit.Colors(this).background()   // behind the status bar too: black, white or paper
@@ -169,7 +172,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         fullscreen.bringToFront()
 
         scrim.setOnClickListener { island.rest() }
-        swipe.setColorSchemeColors(Palette.ACCENT)
+        swipe.setColorSchemeColors(0xFFFF6B35.toInt())   // vivid in every theme (ACCENT is near-black/white)
         swipe.setOnRefreshListener { current?.webView?.reload() ?: run { swipe.isRefreshing = false } }
         swipe.setOnChildScrollUpCallback { _, _ ->
             val t = current
@@ -275,6 +278,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun holdMedia(on: Boolean) {
         val w = mediaTab?.webView ?: return
         if (on && (!Prefs.mediaPopup || !mediaPlaying)) return
+        mediaTab?.mediaCmd = if (on) "hold1" else "hold0"
         w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h']($on)", null)
     }
     override fun onStop() { super.onStop(); holdMedia(true) }
@@ -292,7 +296,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (customView != null && Build.VERSION.SDK_INT >= 26) {
-            runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(Rational(16, 9)).build()) }
+            runCatching { enterPictureInPictureMode(pipParams(Rational(16, 9))) }
             return
         }
         // any video playing on the page pops out into a little window as you leave
@@ -300,16 +304,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (Prefs.mediaPopup && mediaPlaying && mediaTab === t && t.videoW > 0 && t.videoH > 0) {
             val r = (t.videoW.toFloat() / t.videoH).coerceIn(1 / 2.39f, 2.39f)
             val ratio = if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
+            t.mediaCmd = "pop1"
             t.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](true)", null)
-            runCatching { enterPictureInPictureMode(PictureInPictureParams.Builder().setAspectRatio(ratio).build()) }
+            runCatching { enterPictureInPictureMode(pipParams(ratio)) }
         }
     }
 
+    private fun pipParams(ratio: Rational) = PictureInPictureParams.Builder().setAspectRatio(ratio).apply {
+        if (Build.VERSION.SDK_INT >= 31) { setAutoEnterEnabled(true); setSeamlessResizeEnabled(true) }
+    }.build()
+
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(inPip, config)
-        if (customView != null) return
+        if (customView != null) { island.visibility = View.INVISIBLE; return }
         island.visibility = if (inPip) View.INVISIBLE else View.VISIBLE
-        if (!inPip) current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
+        if (!inPip) {
+            current?.mediaCmd = "pop0"
+            current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
+        }
     }
 
     private fun setupInsets() {
@@ -668,6 +680,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandMediaToggle() {
         val m = mediaTab ?: return
+        m.mediaCmd = "toggle"
         m.webView?.evaluateJavascript(PageScripts.toggleMediaJs(), null)
     }
 
@@ -1054,14 +1067,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
-            mediaPlaybackRequiresUserGesture = true
+            // Players call play() after async work (fetching the stream, ad checks): with a
+            // gesture requirement that play() is rejected and the video never starts.
+            mediaPlaybackRequiresUserGesture = false
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
             loadWithOverviewMode = true
             useWideViewPort = true
             setSupportMultipleWindows(true)
-            javaScriptCanOpenWindowsAutomatically = false
+            // Async player windows (open after a fetch) need this; onCreateWindow still gates
+            // every window (no gesture = refused, gesture popups pass the filter lists).
+            javaScriptCanOpenWindowsAutomatically = true
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             allowFileAccess = false
             allowContentAccess = true
@@ -1651,12 +1668,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
 
     private inner class MediaBridge(val t: Tab) {
+        /** The frame owning the playing media polls for island/notification commands. */
+        @JavascriptInterface fun poll(): String { val p = t.mediaCmd; t.mediaCmd = ""; return p }
         /** Is background play on? (media.js then keeps the page thinking it's on screen) */
         @JavascriptInterface fun bg() = Prefs.mediaPopup
         @JavascriptInterface fun video(w: Int, h: Int) { t.videoW = w; t.videoH = h }
 
         @JavascriptInterface
         fun state(playing: Boolean, title: String) {
+            t.mediaCmd = ""   // a top-frame command already landed; don't replay it in an iframe later
             runOnUiThread {
                 if (tabs.indexOf(t) < 0) return@runOnUiThread
                 if (playing) { mediaTab = t; mediaTitle = title; mediaPlaying = true }
@@ -1887,11 +1907,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {
             if (customView != null) { callback.onCustomViewHidden(); return }
             customView = view; customCallback = callback
+            (view.parent as? ViewGroup)?.removeView(view)   // already-parented views crash addView
+            view.setBackgroundColor(Color.BLACK)
+            fullscreen.setBackgroundColor(Color.BLACK)
             fullscreen.addView(view, FrameLayout.LayoutParams(-1, -1))
             fullscreen.visibility = View.VISIBLE
             island.visibility = View.INVISIBLE
             setSystemBars(false)
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+            // portrait video stays portrait; landscape (or unknown) goes landscape
+            requestedOrientation = if (t.videoW > 0 && t.videoH > t.videoW)
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
         }
 
         override fun onHideCustomView() = exitFullscreen()
@@ -1930,12 +1957,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun exitFullscreen() {
-        val v = customView ?: return
+        val v = customView
+        if (v == null) { island.visibility = View.VISIBLE; setSystemBars(!Prefs.fullscreen); return }
         fullscreen.removeView(v)
         fullscreen.visibility = View.GONE
         island.visibility = View.VISIBLE
         customView = null
-        customCallback?.onCustomViewHidden(); customCallback = null
+        window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        val cb = customCallback; customCallback = null   // null first: the callback re-enters here
+        cb?.onCustomViewHidden()
         setSystemBars(!Prefs.fullscreen)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
@@ -2220,6 +2250,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private val blockedPerms = HashSet<String>()
 
     private fun askWebPermission(req: PermissionRequest, incognito: Boolean) {
+        // Protected media id (Widevine) is not a privacy prompt in any browser; asking meant
+        // one Block tap silently broke every DRM video on that site for the session.
+        if (req.resources.all { it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID }) {
+            req.grant(req.resources); return
+        }
         val wanted = req.resources.filter {
             it == PermissionRequest.RESOURCE_VIDEO_CAPTURE || it == PermissionRequest.RESOURCE_AUDIO_CAPTURE ||
                 it == PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID

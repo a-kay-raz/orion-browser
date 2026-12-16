@@ -198,13 +198,21 @@ object Adblock {
         // the #part never reaches the server (an SVG sprite's "icons.svg#search"); as uBO, rules don't see it
         val url = req.url.toString().substringBefore('#')
         if (!url.startsWith("http")) return null
-        val source = pageUrl?.takeIf { it.startsWith("http") } ?: url
+        // The frame that asked: Referer names it (an embed player's origin), where the top
+        // page URL would make every player request look first/third-party wrongly.
+        val referer = req.requestHeaders["Referer"] ?: req.requestHeaders["referer"]
+        val source = referer?.takeIf { it.startsWith("http") }
+            ?: pageUrl?.takeIf { it.startsWith("http") } ?: url
         if (Prefs.isAdblockDisabledFor(Uri.parse(source).host)) return null
         val type = requestType(req)
         val r = lock.read { if (handle != 0L) AdblockNative.check(handle, url, source, type) else null } ?: return null
         if (r.startsWith("data:")) dataResponse(r)?.let { return it }
-        // A failed-looking reply, as uBO gives; harmless stand-ins only where a rule asks ($redirect, above).
-        return WebResourceResponse("text/plain", "utf-8", 200, "OK", CORS, ByteArrayInputStream(EMPTY))
+        // A failed-looking reply, as uBO gives; harmless stand-ins only where a rule asks
+        // ($redirect, above). Media gets a real error: a 200-empty segment makes HLS/DASH
+        // players stall and retry forever instead of skipping/erroring cleanly.
+        return if (type == "media")
+            WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", CORS, ByteArrayInputStream(EMPTY))
+        else WebResourceResponse("text/plain", "utf-8", 200, "OK", CORS, ByteArrayInputStream(EMPTY))
     }
 
     /**
@@ -246,7 +254,8 @@ object Adblock {
             accept.startsWith("image/") || ext in IMG -> "image"
             ext == "js" || ext == "mjs" -> "script"
             ext in FONT -> "font"
-            ext in MEDIA || accept.startsWith("video/") || accept.startsWith("audio/") -> "media"
+            ext in MEDIA || accept.startsWith("video/") || accept.startsWith("audio/") ||
+                accept.contains("mpegurl") || accept.contains("dash+xml") -> "media"
             accept.startsWith("text/html") -> "sub_frame"
             h.containsKey("X-Requested-With") -> "xmlhttprequest"
             else -> "other"
@@ -255,7 +264,8 @@ object Adblock {
 
     private val IMG = setOf("png", "jpg", "jpeg", "gif", "webp", "svg", "ico", "avif", "bmp")
     private val FONT = setOf("woff", "woff2", "ttf", "otf", "eot")
-    private val MEDIA = setOf("mp4", "webm", "m3u8", "mp3", "m4a", "ogg", "ts", "mpd")
+    private val MEDIA = setOf("mp4", "webm", "m3u8", "mp3", "m4a", "ogg", "ts", "mpd",
+        "m4s", "m4v", "mov", "mkv", "avi", "3gp", "aac", "opus", "flac", "wav", "oga", "ogv", "m4b", "cmfv", "cmfa")
 
     // ------------------------------------------------------------------ scriptlets under strict CSP
 

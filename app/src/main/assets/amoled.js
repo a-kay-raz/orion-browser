@@ -19,7 +19,8 @@
     'a,a *{color:#8AB4F8!important}' +
     // icons drawn as a colour through a mask stay visible as light ink
     '[class*="icon" i]:empty,[class*="icon" i]:empty::before,[class*="icon" i]::before,i:empty,span:empty[style*="mask"]{background-color:#E8E8E8!important}' +
-    'img,video,canvas,picture,iframe,embed,object{background-color:transparent!important}' +
+    'img,canvas,picture,iframe,embed,object{background-color:transparent!important}' +
+    'video{background-color:#000!important}:fullscreen{background-color:#000!important}' +
     'svg,svg *{background-color:transparent!important}' +
     '::selection{background:#2B2B2B!important;color:#FFF!important}' +
     '::-webkit-scrollbar{background:#000!important}::-webkit-scrollbar-thumb{background:#333!important}';
