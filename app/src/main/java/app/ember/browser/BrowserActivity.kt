@@ -172,7 +172,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         fullscreen.bringToFront()
 
         scrim.setOnClickListener { island.rest() }
-        swipe.setColorSchemeColors(0xFFFF6B35.toInt())   // vivid in every theme (ACCENT is near-black/white)
+        swipe.setColorSchemeColors(Palette.ACCENT)
         swipe.setOnRefreshListener { current?.webView?.reload() ?: run { swipe.isRefreshing = false } }
         swipe.setOnChildScrollUpCallback { _, _ ->
             val t = current

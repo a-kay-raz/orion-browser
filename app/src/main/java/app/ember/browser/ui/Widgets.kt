@@ -293,9 +293,9 @@ class RingView(ctx: Context) : View(ctx) {
     private val r = RectF()
 
     override fun onDraw(c: Canvas) {
-        val s = dp(4.5f)
+        val s = dp(3.5f)
         track.strokeWidth = s; arc.strokeWidth = s; arc.color = color
-        track.color = trackColor or 0x40000000; text.color = ink
+        track.color = trackColor or 0x10000000; text.color = ink
         r.set(s, s, width - s, height - s)
         c.drawOval(r, track)
         c.drawArc(r, -90f, 360f * progress.coerceIn(0f, 1f), false, arc)
@@ -358,8 +358,6 @@ class TopCropImageView(ctx: Context) : ImageView(ctx) {
 class FillView(ctx: Context) : View(ctx) {
     var p = 0f; set(v) { field = v; invalidate() }
     var color = Palette.ACCENT; set(v) { field = v; invalidate() }
-    /** Full-strength leading edge, so progress is visible even when the wash is soft. */
-    var edgeColor = Palette.ACCENT; set(v) { field = v; invalidate() }
     /** Glyph/track follow the pill's ink (auto-contrast flips them on light pages). */
     var ink = Palette.INK; set(v) { field = v; invalidate() }
     var trackColor = Palette.RAISED; set(v) { field = v; invalidate() }
@@ -383,10 +381,5 @@ class FillView(ctx: Context) : View(ctx) {
         paint.color = color
         // a plain edge: the pill's own rounded outline clips the start, no blob at 0%
         c.drawRect(0f, 0f, width * p, h, paint)
-        if (p < 1f) {
-            paint.color = edgeColor
-            val ew = dp(3f)
-            c.drawRect((width * p - ew).coerceAtLeast(0f), 0f, width * p, h, paint)
-        }
     }
 }

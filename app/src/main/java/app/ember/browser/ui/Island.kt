@@ -111,9 +111,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 field = v
                 if (v) loader.start() else { loader.cancel(); invalidate() }
             }
-        /** 0..1 page progress; the perimeter arc fills this much (phase spins the rest). */
-        var loadingProgress = 0f
-            set(v) { field = v.coerceIn(0f, 1f); if (loading) invalidate() }
         private var phase = 0f
         private val loader = ValueAnimator.ofFloat(0f, 1f).apply {
             duration = 1100; repeatCount = ValueAnimator.INFINITE; interpolator = LinearInterpolator()
@@ -138,21 +135,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         override fun dispatchDraw(c: Canvas) {
             super.dispatchDraw(c)
             if (!loading) return
-            val s = dp(3.5f)
+            val s = dp(2.5f)
             paint.strokeWidth = s
+            paint.color = loaderColor()
             r.set(s / 2, s / 2, width - s / 2, height - s / 2)
             val rad = bg.cornerRadius - s / 2
             path.reset(); path.addRoundRect(r, rad, rad, Path.Direction.CW)
             pm.setPath(path, false)
             val len = pm.length
             if (len <= 0f) return
-            // faint full-perimeter track, so the filled part reads as progress at a glance
-            paint.color = if (pillLight) 0x33000000 else 0x40FFFFFF
-            c.drawPath(path, paint)
-            paint.color = loaderColor()
-            // determinate arc = real progress; a short bright head keeps moving on top of it
-            val segLen = len * maxOf(loadingProgress, 0.22f)
-            val start = if (loadingProgress > 0f) 0f else phase * len
+            val segLen = len * 0.22f
+            val start = phase * len
             seg.reset()
             if (start + segLen <= len) pm.getSegment(start, start + segLen, seg, true)
             else { pm.getSegment(start, len, seg, true); pm.getSegment(0f, start + segLen - len, seg, true) }
@@ -173,30 +166,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
      *  light page): ink must be black. Incognito on a light theme stays dark. */
     private val pillLight get() = (Palette.light && !incognito) || (Palette.glass && pageLight)
 
-    /**
-     * Loading/progress accent: the site's colour, forced vivid and contrast-safe against the
-     * pill. The old fallback was Palette.ACCENT — #2C2C2E on the black pill, white on glass —
-     * i.e. invisible exactly when it was needed. Grey/low-saturation sites get a strong orange.
-     */
     private fun loaderColor(): Int {
-        val hsv = FloatArray(3)
-        Color.colorToHSV(siteColor, hsv)
-        if (hsv[1] < 0.35f) { hsv[0] = 24f; hsv[1] = 0.85f }   // orange accent for grey sites
-        hsv[1] = hsv[1].coerceAtLeast(0.65f)
-        hsv[2] = if (pillLight) hsv[2].coerceIn(0.55f, 0.82f) else hsv[2].coerceIn(0.8f, 1f)
-        return Color.HSVToColor(hsv)
-    }
-
-    /** Progress colours follow the pill's light/dark flip, not just the site change. */
-    private fun refreshProgressColors() {
-        val c = loaderColor()
-        brL.hotColor = c; brR.hotColor = c
-        bubbleRing.color = c; slotRing.color = c
-        idleFill.color = Color.argb(0x59, Color.red(c), Color.green(c), Color.blue(c))
-        idleFill.edgeColor = c
-        dlFill.color = Color.argb(0x99, Color.red(c), Color.green(c), Color.blue(c))
-        dlFill.edgeColor = c
-        card.invalidate()
+        val c = siteColor
+        val l = Kit.luminance(c)
+        return if (!pillLight && l < 0.3) cols[3] else if (pillLight && l > 0.8) cols[3] else c
     }
 
     val card = Card(ctx)
@@ -1047,7 +1020,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         (plus.background as? Glass)?.darkRim = darkRim
         brL.darkInk = darkRim; brR.darkInk = darkRim
         miniFill.color = if (pillLight) 0x14000000 else 0x29FFFFFF
-        refreshProgressColors()
     }
 
     /** Pill fill: on a light page the clear frost gets stronger so black ink always reads. */
@@ -1086,14 +1058,22 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         miniFav.set(color, letter, icon); miniFav.setArt(art)
         idleText.show(line); miniText.text = line
         if (face == Face.IDLE) resize()
+        brL.hotColor = loaderColor(); brR.hotColor = loaderColor()
         applyColors()
         tintCard()
         (bubble.background as GradientDrawable).setColor(pillFill())
         (plus.background as GradientDrawable).setColor(pillFill())
         neckPaint.color = pillFill()
         addrBg.setColor(pillFill())
+        // the site's colour, lifted a little so it glows on the black pill
+        val glow = loaderColor().let { c ->
+            Color.argb(0xB3, Color.red(c) + (255 - Color.red(c)) / 5, Color.green(c) + (255 - Color.green(c)) / 5, Color.blue(c) + (255 - Color.blue(c)) / 5)
+        }
+        dlFill.color = glow
+        idleFill.color = loaderColor().let { c -> Color.argb(0x8C, Color.red(c), Color.green(c), Color.blue(c)) }
         dlTile.setIcon(loaderColor(), if (dlDone) R.drawable.ic_check else R.drawable.ic_download)
-        refreshProgressColors()
+        bubbleRing.color = loaderColor(); slotRing.color = loaderColor()
+        card.invalidate()
     }
 
     fun setLoading(on: Boolean) { card.loading = on }
@@ -1101,11 +1081,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** Page loading: a light wash of the site's colour fills the pill left to right (downloads win). */
     fun setProgress(p: Int) {
         if (downloadOn) return
-        card.loadingProgress = p / 100f
-        card.loading = p in 1..99
         if (p in 1..99) {
             main.removeCallbacks(idleFillOut)
-            if (idleFill.p == 0f) { idleFill.animate().cancel(); idleFill.alpha = 1f }
+            if (idleFill.p == 0f) { idleFill.animate().cancel(); idleFill.alpha = 0.45f }
             idleFill.animateTo(p / 100f)
         } else if (idleFill.p > 0f) { idleFill.animateTo(1f); main.removeCallbacks(idleFillOut); main.postDelayed(idleFillOut, 280) }
     }
