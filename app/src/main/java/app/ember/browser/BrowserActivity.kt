@@ -31,6 +31,7 @@ import android.text.style.ForegroundColorSpan
 import android.text.style.StyleSpan
 import android.util.Rational
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
@@ -131,6 +132,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var mobileUA = ""
     private var desktopUA = ""
     private var sessionBlocked = 0L
+    /** Tab a pull-to-refresh reload belongs to; the spinner dies with it, never sticks. */
+    private var refreshingTab: Tab? = null
+    private val refreshWatchdog = Runnable { stopRefreshing() }
 
     private var mediaTab: Tab? = null
     private var mediaTitle = ""
@@ -172,11 +176,42 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         fullscreen.bringToFront()
 
         scrim.setOnClickListener { island.rest() }
-        swipe.setColorSchemeColors(Palette.ACCENT)
-        swipe.setOnRefreshListener { current?.webView?.reload() ?: run { swipe.isRefreshing = false } }
+        // Pull-to-refresh: spinner colours follow the page behind it (see paintSwipe),
+        // never Palette.ACCENT — that was near-black on Black theme and white on Glass,
+        // invisible on its own white circle.
+        swipe.setDistanceToTriggerSync(dp(72))
+        swipe.setOnRefreshListener {
+            val t = current
+            val w = t?.webView
+            if (t == null || w == null || t.isHome || t.internal != null || refreshingTab != null) {
+                swipe.isRefreshing = false
+            } else {
+                refreshingTab = t
+                Haptics.confirm(swipe)
+                w.reload()
+                // a reload that never finishes (error, hung server) must not spin forever
+                main.removeCallbacks(refreshWatchdog)
+                main.postDelayed(refreshWatchdog, 20000)
+            }
+        }
         swipe.setOnChildScrollUpCallback { _, _ ->
             val t = current
-            t == null || (t.webView?.scrollY ?: 0) > 0 || !t.atTop
+            t == null || customView != null || t.isHome || t.internal != null ||
+                (t.webView?.scrollY ?: 0) > 0 || t.webView?.canScrollVertically(-1) == true || !t.atTop
+        }
+        // threshold haptic: observe only, never consume — SwipeRefreshLayout keeps the gesture
+        var pullDownY = 0f; var pullCrossed = false
+        swipe.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { pullDownY = e.y; pullCrossed = false }
+                MotionEvent.ACTION_MOVE -> {
+                    val over = e.y - pullDownY > dp(72) * 1.6f && !swipe.isRefreshing
+                    if (over && !pullCrossed) { pullCrossed = true; Haptics.threshold(swipe) }
+                    else if (!over) pullCrossed = false
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> pullCrossed = false
+            }
+            false
         }
         setupInsets()
 
@@ -349,6 +384,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun applyInsets(top: Int, bottom: Int, nav: Int) {
         insetTop = top; insetBottom = bottom; insetNav = nav
         swipe.setPadding(0, top, 0, bottom)
+        swipe.setProgressViewOffset(false, dp(8), dp(64))
         val lp = island.layoutParams as FrameLayout.LayoutParams
         val m = bottom + dp(12)
         if (lp.bottomMargin != m) { lp.bottomMargin = m; island.layoutParams = lp }
@@ -357,6 +393,27 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+
+    /** Spinner circle/arc contrast against what's behind it: page bg (dark pages = black),
+     *  else theme. Light behind -> black circle, white arc; dark behind -> the reverse. */
+    private fun paintSwipe() {
+        val t = current
+        val behind = when {
+            Prefs.darkPages && t?.isHome != true && t?.internal == null -> Color.BLACK
+            t == null || t.isHome || t.internal != null ->
+                if (Palette.glass) Color.BLACK else Kit.Colors(this).bg
+            else -> t.pageBg ?: Color.WHITE
+        }
+        val light = Kit.luminance(behind) > 0.5
+        swipe.setProgressBackgroundColorSchemeColor(if (light) 0xFF111113.toInt() else Color.WHITE)
+        swipe.setColorSchemeColors(if (light) Color.WHITE else 0xFF111113.toInt())
+    }
+
+    private fun stopRefreshing() {
+        main.removeCallbacks(refreshWatchdog)
+        refreshingTab = null
+        if (swipe.isRefreshing) swipe.isRefreshing = false
+    }
 
     // =================================================================== island <-> browser
 
@@ -385,7 +442,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         })
         updateNav()
         island.setTabCount(tabs.size)
-        swipe.isEnabled = !t.isHome && t.internal == null
+        swipe.isEnabled = !t.isHome && t.internal == null && customView == null
+        paintSwipe()
+        if (refreshingTab != null && refreshingTab !== t) stopRefreshing()
         if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
         else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
@@ -1739,7 +1798,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val sameHost = Uri.parse(url).host == t.host
             t.url = url; t.pageUrl = url
             t.blocked.set(0)
-            t.atTop = true
+            t.atTop = view.scrollY <= 0
             t.art = null; t.artUrl = null
             if (!sameHost) { t.favicon = favicon; t.color = Palette.forHost(t.host); view.settings.textZoom = Prefs.textZoomFor(t.host) }
             t.reader = false
@@ -1777,7 +1836,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             t.title = view.title ?: ""
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (url == HOME_URL && t.incognito) view.evaluateJavascript("document.documentElement.classList.add('incog')", null)
-            if (t === current) { swipe.isRefreshing = false; updateIsland() }
+            if (refreshingTab === t) stopRefreshing()
+            if (t === current) updateIsland()
             if (url.startsWith("http")) readPageInfo(t, view)
             if (!t.incognito && url.startsWith("http")) {
                 val title = t.title
@@ -1817,6 +1877,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
             if (!req.isForMainFrame) return
+            if (refreshingTab === t) stopRefreshing()
             // An app link that got past shouldOverrideUrlLoading (loadUrl, some redirects): open the app, no error page.
             if (!isWebScheme(req.url.scheme)) { leaveForApp(t, view, req.url.toString()); return }
             // Any failure of an upgraded page falls back to http://. Only errors that clearly mean
@@ -1870,6 +1931,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private inner class Chrome(val t: Tab) : WebChromeClient() {
         override fun onProgressChanged(view: WebView, p: Int) {
             t.progress = p
+            if (p >= 100 && refreshingTab === t) stopRefreshing()
             if (t === current) island.setProgress(p)
         }
 
@@ -1913,6 +1975,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             fullscreen.addView(view, FrameLayout.LayoutParams(-1, -1))
             fullscreen.visibility = View.VISIBLE
             island.visibility = View.INVISIBLE
+            swipe.isEnabled = false; stopRefreshing()
             setSystemBars(false)
             window.addFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             // portrait video stays portrait; landscape (or unknown) goes landscape
@@ -1963,6 +2026,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         fullscreen.visibility = View.GONE
         island.visibility = View.VISIBLE
         customView = null
+        updateIsland()   // re-enables pull-to-refresh now fullscreen is gone
         window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         val cb = customCallback; customCallback = null   // null first: the callback re-enters here
         cb?.onCustomViewHidden()

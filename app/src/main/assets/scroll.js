@@ -35,6 +35,6 @@ if(r.height>=H*.45||r.bottom<H-60||r.width<W*.3)break;b=p;p=p.parentElement}
 var top=b.getBoundingClientRect().top;if(H-top>16)return Math.round(H-Math.max(top,0))}}return 0}
 function check(){qt=0;var v=hasBar();if(Math.abs(v-lb)>2){lb=v;try{__emberScroll.bar(v)}catch(_){}}}
 function soon(d){if(!qt&&!document.hidden)qt=setTimeout(check,d||600)}
-addEventListener('DOMContentLoaded',function(){soon(300);try{new MutationObserver(function(){soon()}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden']})}catch(_){}});
-addEventListener('load',function(){soon(200)});addEventListener('resize',function(){soon(300)});addEventListener('scroll',function(){soon(500)},{passive:true,capture:true});
+addEventListener('DOMContentLoaded',function(){send(topOf(document.scrollingElement));soon(300);try{new MutationObserver(function(){soon()}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden']})}catch(_){}});
+addEventListener('load',function(){send(topOf(document.scrollingElement));soon(200)});addEventListener('resize',function(){soon(300)});addEventListener('scroll',function(){soon(500)},{passive:true,capture:true});
 })();
