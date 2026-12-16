@@ -118,11 +118,9 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private var shelfOpen = false
 
     init {
-        background = when (Palette.theme) {
-            Theme.PAPER -> Paper(Palette.WALLET_BG)
-            Theme.GLASS -> GlassBackdrop()
-            else -> android.graphics.drawable.ColorDrawable(Palette.WALLET_BG)
-        }
+        // Glass deck is pure black (WALLET_BG), frosted cards on top
+        background = if (Palette.theme == Theme.PAPER) Paper(Palette.WALLET_BG)
+            else android.graphics.drawable.ColorDrawable(Palette.WALLET_BG)
         visibility = GONE
         isClickable = true
 

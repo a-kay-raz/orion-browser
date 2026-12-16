@@ -57,13 +57,13 @@ object Palette {
     /** Glass clarity 0..100 (Settings slider): higher = clearer, more see-through panels. */
     var clarity = 50; private set
     val glass get() = theme == Theme.GLASS
-    /** Panel opacity for the current clarity: 0.88 (frosted solid) down to 0.38 (clear). */
-    val panelAlpha get() = 0.88f - clarity.coerceIn(0, 100) / 100f * 0.50f
+    /** Clear-frost tint opacity for the current clarity: 0.42 down to 0.14 (default 0.28). */
+    val panelAlpha get() = 0.42f - clarity.coerceIn(0, 100) / 100f * 0.28f
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), r, g, b)
 
     fun load(t: Theme, clarity: Int = 50) {
-        val k = t.name + ":" + clarity.coerceIn(0, 100)
+        val k = if (t == Theme.GLASS) t.name + ":" + clarity.coerceIn(0, 100) else t.name
         if (k == key) return
         key = k
         theme = t
@@ -92,19 +92,21 @@ object Palette {
                 SOLID_BIG = 0xFFF1E6CC.toInt(); CARD = 0xFFF7EEDA.toInt(); ACCENT = 0xFF111111.toInt()
             }
             Theme.GLASS -> {
-                // Ardia-style frosted glass: deep slate, translucent so the page shows through,
-                // bright rim + sheen (Glass drawable), white ink. Clarity sets the opacity.
+                // Clear frosted glass on pure black: mostly transparent white tint so the
+                // page/black shows through, bright rim + sheen (Glass drawable), white ink.
+                // Clarity sets how clear the frost is.
                 val a = panelAlpha
-                SOLID = argb(a, 22, 26, 40); BORDER = 0x40FFFFFF; RAISED = 0x26FFFFFF
-                INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD3D8E4.toInt()
-                WALLET_BG = 0xFF0D1120.toInt(); WALLET_INK = 0xFFF5F7FF.toInt()
+                SOLID = argb(a, 255, 255, 255); BORDER = 0x59FFFFFF; RAISED = 0x1FFFFFFF
+                INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD8D8DE.toInt()
+                WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFFFFFFF.toInt()
                 BRACKET = 0xA6FFFFFF.toInt(); light = false
-                SOLID_BIG = argb(a + 0.07f, 18, 22, 36); CARD = argb(a, 30, 36, 54); ACCENT = 0xFF5B7CFF.toInt()
-                SOLID_INCOG = argb(a, 44, 34, 72)
+                SOLID_BIG = argb(a + 0.06f, 255, 255, 255); CARD = argb(a, 255, 255, 255)
+                ACCENT = 0xFFFFFFFF.toInt()
+                SOLID_INCOG = argb(a, 196, 178, 255)
             }
         }
         RIM = t == Theme.GLASS
-        ON_ACCENT = 0xFFFFFFFF.toInt()
+        ON_ACCENT = if (t == Theme.GLASS) 0xFF000000.toInt() else 0xFFFFFFFF.toInt()
         version++
     }
 
@@ -133,11 +135,14 @@ fun rounded(color: Int, radius: Float) = GradientDrawable().apply { setColor(col
  * One UI 9.5 glass: a solid fill with a light rim that is bright along the top edge and fades
  * away down the sides (light catching the top of the bar). Light styles get a plain hairline.
  */
-class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, border: Int = Palette.BORDER) : GradientDrawable() {
+class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER) : GradientDrawable() {
     private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
     }
     private val sheen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
+    private val hairline = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+        style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx; color = border
+    }
     private val rf = android.graphics.RectF()
     private var key = -1
 
@@ -153,18 +158,20 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, bo
         if (b.top * 100000 + b.height() != key) {
             key = b.top * 100000 + b.height()
             p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
-                intArrayOf(0xCCFFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+                intArrayOf(0xF2FFFFFF.toInt(), 0x66FFFFFF, 0x1AFFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
                 android.graphics.Shader.TileMode.CLAMP)
             // frosted sheen: light washing down from the top edge, gone by mid-panel
             sheen.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
-                intArrayOf(0x2EFFFFFF, 0x12FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.35f, 0.65f),
+                intArrayOf(0x40FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.35f, 0.65f),
                 android.graphics.Shader.TileMode.CLAMP)
         }
         rf.set(b)
         val r = maxOf(cornerRadius, radiiMax).coerceAtLeast(0f)
         c.drawRoundRect(rf, r, r, sheen)
         rf.inset(rimPx / 2, rimPx / 2)
-        c.drawRoundRect(rf, (r - rimPx / 2).coerceAtLeast(0f), (r - rimPx / 2).coerceAtLeast(0f), p)
+        val rr = (r - rimPx / 2).coerceAtLeast(0f)
+        c.drawRoundRect(rf, rr, rr, hairline)
+        c.drawRoundRect(rf, rr, rr, p)
     }
 }
 
