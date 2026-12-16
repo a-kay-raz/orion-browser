@@ -172,6 +172,27 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         return if (!pillLight && l < 0.3) cols[3] else if (pillLight && l > 0.8) cols[3] else c
     }
 
+    /**
+     * Loading wash colour: the page's own colour (theme-color, else the host colour),
+     * hue kept, lightness/saturation nudged only as far as needed to read on the pill —
+     * lifted on a dark pill, deepened on a light one. A grey/white/black page has no hue
+     * to match, so it gets a neutral that contrasts with the pill instead of vanishing.
+     */
+    private fun progressColor(): Int {
+        val hsv = FloatArray(3)
+        Color.colorToHSV(siteColor, hsv)
+        if (hsv[1] < 0.18f) return if (pillLight) 0xFF3F3F46.toInt() else 0xFFD8D8DE.toInt()
+        hsv[1] = hsv[1].coerceAtLeast(0.55f)
+        hsv[2] = if (pillLight) hsv[2].coerceIn(0.45f, 0.80f) else hsv[2].coerceIn(0.65f, 1f)
+        return Color.HSVToColor(hsv)
+    }
+
+    /** Wash colour + alpha in one place; refreshed on site change and ink flip. */
+    private fun refreshProgressColor() {
+        val c = progressColor()
+        idleFill.color = Color.argb(0xA6, Color.red(c), Color.green(c), Color.blue(c))
+    }
+
     val card = Card(ctx)
     private val brL = BracketView(ctx, true)
     private val brR = BracketView(ctx, false)
@@ -1020,6 +1041,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         (plus.background as? Glass)?.darkRim = darkRim
         brL.darkInk = darkRim; brR.darkInk = darkRim
         miniFill.color = if (pillLight) 0x14000000 else 0x29FFFFFF
+        refreshProgressColor()  // wash follows the ink flip, no stale colour on light pages
     }
 
     /** Pill fill: on a light page the clear frost gets stronger so black ink always reads. */
@@ -1070,7 +1092,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             Color.argb(0xB3, Color.red(c) + (255 - Color.red(c)) / 5, Color.green(c) + (255 - Color.green(c)) / 5, Color.blue(c) + (255 - Color.blue(c)) / 5)
         }
         dlFill.color = glow
-        idleFill.color = loaderColor().let { c -> Color.argb(0x8C, Color.red(c), Color.green(c), Color.blue(c)) }
+        refreshProgressColor()
         dlTile.setIcon(loaderColor(), if (dlDone) R.drawable.ic_check else R.drawable.ic_download)
         bubbleRing.color = loaderColor(); slotRing.color = loaderColor()
         card.invalidate()
@@ -1083,7 +1105,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (downloadOn) return
         if (p in 1..99) {
             main.removeCallbacks(idleFillOut)
-            if (idleFill.p == 0f) { idleFill.animate().cancel(); idleFill.alpha = 0.45f }
+            if (idleFill.p == 0f) { idleFill.animate().cancel(); idleFill.alpha = 0.62f }
             idleFill.animateTo(p / 100f)
         } else if (idleFill.p > 0f) { idleFill.animateTo(1f); main.removeCallbacks(idleFillOut); main.postDelayed(idleFillOut, 280) }
     }
