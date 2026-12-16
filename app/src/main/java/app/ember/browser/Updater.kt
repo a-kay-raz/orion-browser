@@ -26,7 +26,7 @@ import java.net.URL
  * Android's package installer. A background job checks twice a day and posts a notification.
  */
 object Updater {
-    const val REPO = "gouravraghuwanshi/osiris-browser"
+    const val REPO = "a-kay-raz/osiris-browser"
     const val ACTION_UPDATE = "app.ember.browser.UPDATE"
     private const val CHANNEL = "updates"
     private const val JOB_ID = 4201

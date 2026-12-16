@@ -45,7 +45,8 @@ class Peek(
     private val radius = ctx.dp(26f)
     val card = LinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
-        background = rounded(if (Kit.night(ctx)) 0xFF1C1C1E.toInt() else col.bg, radius)   // lifts off the black around it
+        background = if (col.glass) Glass(ctx.dp(1f), rim = true).apply { setColor(Palette.SOLID_BIG); cornerRadius = radius }
+            else rounded(if (Kit.night(ctx)) 0xFF1C1C1E.toInt() else col.bg, radius)   // lifts off the black around it
         outlineProvider = object : ViewOutlineProvider() {
             override fun getOutline(v: View, o: Outline) = o.setRoundRect(0, 0, v.width, v.height, radius)
         }

@@ -16,11 +16,12 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 
-/** Orion's three looks (Settings → Theme). Everything follows it: pill, tabs, pages, home. */
+/** Orion's looks (Settings → Theme). Everything follows it: pill, tabs, pages, home. */
 enum class Theme(val label: String, val sub: String) {
     BLACK("Black", "The pill on pure black"),
     WHITE("White", "Clean and bright"),
     PAPER("Paper", "Warm pages, like a book"),
+    GLASS("Glass", "Frosted translucent panels"),
 }
 
 /**
@@ -53,11 +54,21 @@ object Palette {
     /** Base colour of the tab cards (their glow sits on it). */
     var CARD = 0xFF151517.toInt(); private set
 
-    fun load(t: Theme) {
-        val k = t.name
+    /** Glass clarity 0..100 (Settings slider): higher = clearer, more see-through panels. */
+    var clarity = 50; private set
+    val glass get() = theme == Theme.GLASS
+    /** Panel opacity for the current clarity: 0.88 (frosted solid) down to 0.38 (clear). */
+    val panelAlpha get() = 0.88f - clarity.coerceIn(0, 100) / 100f * 0.50f
+    private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
+        Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), r, g, b)
+
+    fun load(t: Theme, clarity: Int = 50) {
+        val k = t.name + ":" + clarity.coerceIn(0, 100)
         if (k == key) return
         key = k
         theme = t
+        this.clarity = clarity.coerceIn(0, 100)
+        SOLID_INCOG = 0xFF2A2140.toInt()
         when (t) {
             Theme.BLACK -> {
                 // One UI 9.5 Now Bar: a slim pure-black pill, wide art tile flush left, bold white title.
@@ -80,8 +91,19 @@ object Palette {
                 WALLET_BG = 0xFFEFE4CA.toInt(); WALLET_INK = 0xFF111111.toInt(); BRACKET = 0x66000000; light = true
                 SOLID_BIG = 0xFFF1E6CC.toInt(); CARD = 0xFFF7EEDA.toInt(); ACCENT = 0xFF111111.toInt()
             }
+            Theme.GLASS -> {
+                // Ardia-style frosted glass: deep slate, translucent so the page shows through,
+                // bright rim + sheen (Glass drawable), white ink. Clarity sets the opacity.
+                val a = panelAlpha
+                SOLID = argb(a, 22, 26, 40); BORDER = 0x40FFFFFF; RAISED = 0x26FFFFFF
+                INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD3D8E4.toInt()
+                WALLET_BG = 0xFF0D1120.toInt(); WALLET_INK = 0xFFF5F7FF.toInt()
+                BRACKET = 0xA6FFFFFF.toInt(); light = false
+                SOLID_BIG = argb(a + 0.07f, 18, 22, 36); CARD = argb(a, 30, 36, 54); ACCENT = 0xFF5B7CFF.toInt()
+                SOLID_INCOG = argb(a, 44, 34, 72)
+            }
         }
-        RIM = false
+        RIM = t == Theme.GLASS
         ON_ACCENT = 0xFFFFFFFF.toInt()
         version++
     }
@@ -115,8 +137,12 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, bo
     private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
     }
+    private val sheen = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val rf = android.graphics.RectF()
     private var key = -1
+
+    private var radiiMax = 0f
+    override fun setCornerRadii(radii: FloatArray?) { super.setCornerRadii(radii); radiiMax = radii?.maxOrNull() ?: 0f }
 
     init { if (!rim) setStroke(rimPx.toInt().coerceAtLeast(1), border) }
 
@@ -127,12 +153,18 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, bo
         if (b.top * 100000 + b.height() != key) {
             key = b.top * 100000 + b.height()
             p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
-                intArrayOf(0xB8FFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+                intArrayOf(0xCCFFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+                android.graphics.Shader.TileMode.CLAMP)
+            // frosted sheen: light washing down from the top edge, gone by mid-panel
+            sheen.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
+                intArrayOf(0x2EFFFFFF, 0x12FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.35f, 0.65f),
                 android.graphics.Shader.TileMode.CLAMP)
         }
-        rf.set(b); rf.inset(rimPx / 2, rimPx / 2)
-        val r = (cornerRadius - rimPx / 2).coerceAtLeast(0f)
-        c.drawRoundRect(rf, r, r, p)
+        rf.set(b)
+        val r = maxOf(cornerRadius, radiiMax).coerceAtLeast(0f)
+        c.drawRoundRect(rf, r, r, sheen)
+        rf.inset(rimPx / 2, rimPx / 2)
+        c.drawRoundRect(rf, (r - rimPx / 2).coerceAtLeast(0f), (r - rimPx / 2).coerceAtLeast(0f), p)
     }
 }
 

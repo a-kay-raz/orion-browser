@@ -46,6 +46,8 @@ object Adblock {
         FilterList("ubo-quick", "uBlock filters – Quick fixes", "$UBO/quick-fixes.txt", trusted = true),
         FilterList("ubo-badware", "uBlock filters – Badware risks", "$UBO/badware.txt", trusted = true),
         FilterList("pgl", "Peter Lowe's list", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext"),
+        FilterList("adguard-mobile", "AdGuard Mobile ads filter", "https://raw.githubusercontent.com/AdguardTeam/FiltersRegistry/master/filters/filter_11_Mobile/filter.txt"),
+        FilterList("indianlist", "IndianList", "https://easylist-downloads.adblockplus.org/indianlist.txt"),
         FilterList("ubo-cookies", "uBlock filters – Cookie notices", "$UBO/annoyances-cookies.txt", trusted = true, cookies = true),
         FilterList("easylist-cookies", "EasyList Cookie", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt", cookies = true),
     )

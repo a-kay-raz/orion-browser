@@ -1252,11 +1252,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val act = if (button == "Go back") "history.length>1?history.back():location.replace('about:blank')" else "location.replace(" + JSONObject.quote(url) + ")"
         val html = "<!doctype html><title>${android.text.Html.escapeHtml(word)} · ${android.text.Html.escapeHtml(host)}</title><meta name=viewport content='width=device-width,initial-scale=1'><style>" +
             "@font-face{font-family:U;src:url(fonts/Unbounded.ttf)}@font-face{font-family:I;src:url(fonts/Inter.ttf);font-weight:100 900}" +
-            "html,body{height:100%;margin:0;background:${hex(c.bg)};color:${hex(c.ink)};font-family:I,system-ui}" +
+            "html,body{height:100%;margin:0;background:${if (c.glass) "linear-gradient(150deg,#141B36,#0D1120 55%,#1B1030)" else hex(c.bg)};color:${hex(c.ink)};font-family:I,system-ui}" +
             "body{display:flex;flex-direction:column;justify-content:center;padding:0 32px;box-sizing:border-box}" +
             "h1{font:800 54px/1 U;margin:0 0 14px;letter-spacing:-2px;background:linear-gradient(160deg,${hex(sky[0])},${hex(sky[1])});-webkit-background-clip:text;color:transparent}" +
             "p{margin:0 0 6px;font-size:17px;line-height:1.45}.h{color:${hex(c.soft)};font-size:14px;margin-bottom:28px}" +
-            "button{align-self:flex-start;font:700 15px U;border:0;border-radius:999px;padding:14px 26px;background:${hex(c.raised)};color:${hex(c.ink)}}</style>" +
+            "button{align-self:flex-start;font:700 15px U;border:${if (c.glass) "1px solid #FFFFFF40" else "0"};border-radius:999px;padding:14px 26px;background:${if (c.glass) "#FFFFFF26" else hex(c.raised)};color:${hex(c.ink)}}</style>" +
             "<h1>${android.text.Html.escapeHtml(word)}</h1><p>${android.text.Html.escapeHtml(line)}</p><p class=h>${android.text.Html.escapeHtml(host)}</p><button onclick=\"${act.replace("&", "&amp;").replace("\"", "&quot;")}\">${android.text.Html.escapeHtml(button)}</button>"
         w.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", url)
     }
@@ -1556,6 +1556,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val o = JSONObject()
             o.put("incognito", t.incognito)
             o.put("theme", Palette.theme.name.lowercase())
+            o.put("clarity", Prefs.glassClarity)
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
             o.put("later", JSONArray(Prefs.readLater.take(3).map { JSONObject().put("u", it.first).put("t", it.second) }))
             o.put("laterN", Prefs.readLater.size)

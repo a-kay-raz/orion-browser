@@ -155,7 +155,8 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (w * 1.05f).toInt())
         val color = typeColor(i)
         v.background = CardArt(color, i.ext.hashCode(), dp(22f))
-        v.foreground = rounded(0, dp(22f)).apply { setStroke(1, 0x1FFFFFFF) }
+        v.foreground = if (c.glass) Glass(dp(1f), rim = true).apply { cornerRadius = dp(22f) }
+            else rounded(0, dp(22f)).apply { setStroke(1, 0x1FFFFFFF) }
         v.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, view.width, view.height, dp(22f))
         }

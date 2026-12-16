@@ -118,7 +118,11 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private var shelfOpen = false
 
     init {
-        background = if (Palette.theme == Theme.PAPER) Paper(Palette.WALLET_BG) else android.graphics.drawable.ColorDrawable(Palette.WALLET_BG)
+        background = when (Palette.theme) {
+            Theme.PAPER -> Paper(Palette.WALLET_BG)
+            Theme.GLASS -> GlassBackdrop()
+            else -> android.graphics.drawable.ColorDrawable(Palette.WALLET_BG)
+        }
         visibility = GONE
         isClickable = true
 
@@ -133,7 +137,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         header.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         savedBtn.apply {
             gravity = Gravity.CENTER; contentDescription = "Saved pages"
-            background = GradientDrawable().apply { setColor(if (Palette.walletLight) 0x14000000 else 0x1AFFFFFF); cornerRadius = dp(19f) }
+            background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(19f) }
+                else GradientDrawable().apply { setColor(if (Palette.walletLight) 0x14000000 else 0x1AFFFFFF); cornerRadius = dp(19f) }
             setPadding(dpi(13f), 0, dpi(15f), 0)
             addView(savedIcon)
             addView(savedCount, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dpi(7f) })
@@ -163,10 +168,11 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val pillInk = if (Palette.theme == Theme.WHITE) Color.WHITE else Palette.INK
         val pill = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL; elevation = dp(8f)
-            background = GradientDrawable().apply {
-                setColor(if (Palette.theme == Theme.WHITE) 0xFF111113.toInt() else Palette.SOLID); cornerRadius = dp(26f)
-                setStroke(1, if (light) 0 else 0x2EFFFFFF)
-            }
+            background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(26f) }
+                else GradientDrawable().apply {
+                    setColor(if (Palette.theme == Theme.WHITE) 0xFF111113.toInt() else Palette.SOLID); cornerRadius = dp(26f)
+                    setStroke(1, if (light) 0 else 0x2EFFFFFF)
+                }
             setPadding(dpi(6f), 0, dpi(6f), 0)
             addView(Kit.tile(ctx, app.ember.browser.R.drawable.ic_incognito, 0xFF3A2D5C.toInt(), 38f, 10f).apply {
                 contentDescription = "New incognito tab"; setOnTouchListener(squish)
@@ -530,7 +536,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val light = Palette.walletLight
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = GradientDrawable().apply { setColor(if (light) Color.WHITE else 0xFF1C1C1E.toInt()); cornerRadius = dp(20f) }
+            background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(20f) }
+                else GradientDrawable().apply { setColor(if (light) Color.WHITE else 0xFF1C1C1E.toInt()); cornerRadius = dp(20f) }
             setPadding(dpi(14f), 0, dpi(16f), 0)
             elevation = dp(2f)
         }
@@ -664,9 +671,10 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val hsv = FloatArray(3).also { Color.colorToHSV(c.color, it) }
         val base = if (hsv[1] > 0.3f && hsv[2] > 0.25f) c.color else CardArt.vivid(c.icon) ?: c.color
         card.background = CardArt(base, c.host.hashCode(), r, kind)
-        card.foreground = GradientDrawable().apply {
-            cornerRadius = r; setStroke(if (current) dpi(1.6f) else 1, if (current) (ink and 0x00FFFFFF) or 0xB3000000.toInt() else (ink and 0x00FFFFFF) or 0x1F000000)
-        }
+        card.foreground = if (Palette.glass) Glass(dp(1f), rim = true).apply { cornerRadius = r }
+            else GradientDrawable().apply {
+                cornerRadius = r; setStroke(if (current) dpi(1.6f) else 1, if (current) (ink and 0x00FFFFFF) or 0xB3000000.toInt() else (ink and 0x00FFFFFF) or 0x1F000000)
+            }
         card.clipToOutline = true
         card.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, r)

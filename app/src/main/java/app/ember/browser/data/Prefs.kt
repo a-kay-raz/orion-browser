@@ -38,11 +38,16 @@ object Prefs {
         get() = p.getString("customSearch", "") ?: ""
         set(v) = p.edit().putString("customSearch", v).apply()
 
-    /** Black (default), White or Paper. Older installs with the white pill style start on White. */
+    /** Black (default), White, Paper or Glass. Older installs with the white pill style start on White. */
     var theme: Theme
         get() = runCatching { Theme.valueOf(p.getString("theme", null) ?: if (p.getString("islandStyle2", "") == "WHITE") "WHITE" else "BLACK") }
             .getOrDefault(Theme.BLACK)
         set(v) = p.edit().putString("theme", v.name).apply()
+
+    /** Glass theme clarity 0..100: higher = clearer (more see-through) panels. */
+    var glassClarity: Int
+        get() = p.getInt("glassClarity", 50).coerceIn(0, 100)
+        set(v) = p.edit().putInt("glassClarity", v.coerceIn(0, 100)).apply()
 
     /** How often each quick action was used, so favourites come first. */
     fun cmdUses(id: String) = p.getInt("cmd_$id", 0)

@@ -55,7 +55,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         frame.addView(scroll)
         // small title that fades in once the big one scrolls away (One UI's collapsing header)
         smallTitle = Kit.text(this, "Settings", 16f, c.ink, Kit.FUNKY).apply {
-            gravity = Gravity.CENTER_VERTICAL; alpha = 0f; setBackgroundColor(c.bg)
+            gravity = Gravity.CENTER_VERTICAL; alpha = 0f; setBackgroundColor(if (c.glass) Palette.SOLID_BIG else c.bg)
             setPadding(dpi(24f), 0, dpi(24f), 0)
         }
         frame.addView(smallTitle, FrameLayout.LayoutParams(-1, dpi(56f)))
@@ -83,6 +83,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
         section()
         row(R.drawable.ic_palette, PURPLE, "Theme", Prefs.theme.label) { pickTheme() }
+        if (Prefs.theme == Theme.GLASS) clarityRow()
         toggle(R.drawable.ic_reader, ORANGE, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
         toggle(R.drawable.ic_play, ORANGE, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
         toggle(R.drawable.ic_moon, GREY, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it }
@@ -138,7 +139,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun section() {
         group = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(c.card, dp(26f)); clipToOutline = true
+            background = Kit.surface(this@SettingsScreen, c, 26f); clipToOutline = true
         }
         col.addView(group, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dpi(14f); marginEnd = dpi(14f); topMargin = dpi(14f) })
     }
@@ -177,11 +178,57 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     // ------------------------------------------------------------------ pickers (bottom sheets)
 
-    /** Three looks: the swatch shows the pill on its page. */
+    /** Glass clarity slider (Glass theme only, like Ardia): live preview, applies on release. */
+    private fun clarityRow() {
+        val g = group!!
+        if (g.childCount > 0) g.addView(View(this).apply { setBackgroundColor(c.line) },
+            LinearLayout.LayoutParams(-1, 1).apply { marginStart = dpi(72f); marginEnd = dpi(18f) })
+        val r = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL; minimumHeight = dpi(60f)
+            setPadding(dpi(16f), dpi(6f), dpi(14f), dpi(6f))
+        }
+        r.addView(Kit.tile(this, R.drawable.ic_palette, c.raised, 30f, 8f, c.ink), LinearLayout.LayoutParams(dpi(40f), dpi(30f)))
+        val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), 0, dpi(8f), 0) }
+        texts.addView(Kit.text(this, "Glass clarity", 16.5f, c.ink, Kit.MEDIUM))
+        val value = Kit.text(this, "${Prefs.glassClarity}%", 13f, c.soft)
+        texts.addView(value, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(3f) })
+        r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        // preview pill: its frost follows the slider live, over the gradient behind it
+        fun previewBg(clarity: Int) = Glass(dp(1f), rim = true).apply {
+            setColor(Color.argb(((0.88f - clarity / 100f * 0.50f) * 255).toInt(), 22, 26, 40)); cornerRadius = dp(16f)
+        }
+        val preview = Kit.text(this, "Aa", 14f, Color.WHITE, Kit.FUNKY).apply {
+            gravity = Gravity.CENTER; background = previewBg(Prefs.glassClarity)
+        }
+        r.addView(preview, LinearLayout.LayoutParams(dpi(54f), dpi(32f)).apply { marginEnd = dpi(10f) })
+        val seek = android.widget.SeekBar(this).apply {
+            max = 100; progress = Prefs.glassClarity
+            progressTintList = android.content.res.ColorStateList.valueOf(Kit.sky()[1])
+            thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
+                override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
+                    if (!fromUser) return
+                    value.text = "$p%"; preview.background = previewBg(p)
+                }
+                override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
+                override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {
+                    val p = sb?.progress ?: return
+                    if (p != Prefs.glassClarity) { Prefs.glassClarity = p; EmberApp.applyTheme(this@SettingsScreen); host.screenThemeChanged() }
+                }
+            })
+        }
+        r.addView(seek, LinearLayout.LayoutParams(dpi(110f), -2))
+        g.addView(r)
+    }
+
+    /** The looks: the swatch shows the pill on its page. */
     private fun pickTheme() {
         val s = Sheet(act, "Theme", "The pill, your tabs and every OSIRIS page follow it")
         Theme.values().forEach { t ->
-            val sw = when (t) { Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt(); Theme.PAPER -> 0xFFE9D8B4.toInt() }
+            val sw = when (t) {
+                Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt()
+                Theme.PAPER -> 0xFFE9D8B4.toInt(); Theme.GLASS -> 0x995B7CFF.toInt()
+            }
             s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme) {
                 if (t != Prefs.theme) { Prefs.theme = t; EmberApp.applyTheme(this); host.screenThemeChanged() }
             }

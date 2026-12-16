@@ -118,22 +118,34 @@ object Kit {
         interBold = inter(700, SANS_BOLD); interLight = inter(300, SANS_LIGHT)
     }
 
-    /** Orion's screens are dark only in the Black theme (White and Paper are light). */
+    /** Orion's screens are dark in the Black and Glass themes (White and Paper are light). */
     @Suppress("UNUSED_PARAMETER")
-    fun night(c: Context) = Palette.theme == Theme.BLACK
+    fun night(c: Context) = Palette.theme == Theme.BLACK || Palette.theme == Theme.GLASS
+
+    /** A card/panel surface: frosted glass (rim + sheen) in the Glass theme, flat otherwise. */
+    fun surface(c: Context, col: Colors, radiusDp: Float): android.graphics.drawable.Drawable =
+        if (col.glass) Glass(c.dp(1f), rim = true).apply { setColor(col.card); cornerRadius = c.dp(radiusDp) }
+        else rounded(col.card, c.dp(radiusDp))
 
     /** Screen colours for Settings / lists / sheets (One UI: black + grouped dark cards, or grey + white cards). */
     class Colors(c: Context) {
         val dark = night(c)
         val paper = Palette.theme == Theme.PAPER
-        val bg = when { dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
-        val card = when { dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
-        val raised = when { dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
-        val ink = when { dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
-        val soft = when { dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
-        val line = when { dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
-        /** The screen's background: a flat colour, or paper with a fine grain in the Paper theme. */
-        fun background(): android.graphics.drawable.Drawable = if (paper) Paper(bg) else android.graphics.drawable.ColorDrawable(bg)
+        val glass = Palette.theme == Theme.GLASS
+        // Glass cards are white frost over the gradient backdrop; clarity sets how see-through.
+        private val frost = Color.argb(((0.30f - Palette.clarity / 100f * 0.18f) * 255).toInt(), 255, 255, 255)
+        val bg = when { glass -> 0xFF0D1120.toInt(); dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
+        val card = when { glass -> frost; dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
+        val raised = when { glass -> 0x2EFFFFFF; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
+        val ink = when { glass -> 0xFFFFFFFF.toInt(); dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
+        val soft = when { glass -> 0xFFD3D8E4.toInt(); dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
+        val line = when { glass -> 0x2EFFFFFF; dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
+        /** The screen's background: flat, paper grain, or the rich gradient glass sits on. */
+        fun background(): android.graphics.drawable.Drawable = when {
+            paper -> Paper(bg)
+            glass -> GlassBackdrop()
+            else -> android.graphics.drawable.ColorDrawable(bg)
+        }
         /** Accent that reads on this background (graphite accent → white/black). */
         val accent = Palette.ACCENT.let { a ->
             val l = luminance(a)
@@ -294,8 +306,9 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     init {
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
-            background = GradientDrawable().apply {
-                setColor(col.card)
+            // Glass: frosted translucent sheet over the window blur-behind (real backdrop blur)
+            background = (if (col.glass) Glass(a.dp(1f), rim = true) else GradientDrawable()).apply {
+                setColor(if (col.glass) Palette.SOLID_BIG else col.card)
                 val r = a.dp(30f); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
             }
             setPadding(a.dp(8f).toInt(), a.dp(10f).toInt(), a.dp(8f).toInt(), a.dp(16f).toInt())
@@ -314,7 +327,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
-            setDimAmount(0.45f)
+            setDimAmount(if (col.glass) 0.22f else 0.45f)
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             if (Build.VERSION.SDK_INT >= 31) {
                 addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
@@ -396,6 +409,45 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
 
 fun rippleRounded(c: Context, col: Kit.Colors) = android.graphics.drawable.RippleDrawable(
     ColorStateList.valueOf(if (col.dark) 0x1FFFFFFF else 0x14000000), null, rounded(Color.WHITE, c.dp(18f)))
+
+/**
+ * The backdrop glass panels sit on in the Glass theme (Settings, lists, tab deck): a deep
+ * blue-violet gradient with soft colour blooms, so translucent cards read as frosted glass
+ * instead of flat grey. Screens with their own background use this; surfaces over a web page
+ * stay translucent and show the page itself.
+ */
+class GlassBackdrop : android.graphics.drawable.Drawable() {
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private var w = 0f; private var h = 0f
+    private var base: android.graphics.Shader? = null
+    private var bloom1: android.graphics.Shader? = null
+    private var bloom2: android.graphics.Shader? = null
+    private var bloom3: android.graphics.Shader? = null
+    override fun draw(c: Canvas) {
+        val b = bounds
+        if (b.width() <= 0 || b.height() <= 0) return
+        if (b.width().toFloat() != w || b.height().toFloat() != h) {
+            w = b.width().toFloat(); h = b.height().toFloat()
+            base = android.graphics.LinearGradient(0f, 0f, w, h,
+                intArrayOf(0xFF141B36.toInt(), 0xFF0D1120.toInt(), 0xFF1B1030.toInt()),
+                floatArrayOf(0f, 0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
+            bloom1 = android.graphics.RadialGradient(w * 0.12f, h * 0.06f, w * 0.95f,
+                intArrayOf(0x663D63FF, 0x003D63FF), null, android.graphics.Shader.TileMode.CLAMP)
+            bloom2 = android.graphics.RadialGradient(w * 1.02f, h * 0.42f, w * 0.85f,
+                intArrayOf(0x4DC45AF0, 0x00C45AF0), null, android.graphics.Shader.TileMode.CLAMP)
+            bloom3 = android.graphics.RadialGradient(w * 0.25f, h * 1.02f, w * 0.9f,
+                intArrayOf(0x401FA9B8, 0x001FA9B8), null, android.graphics.Shader.TileMode.CLAMP)
+        }
+        p.shader = base; c.drawRect(b, p)
+        p.shader = bloom1; c.drawRect(b, p)
+        p.shader = bloom2; c.drawRect(b, p)
+        p.shader = bloom3; c.drawRect(b, p)
+        p.shader = null
+    }
+    override fun setAlpha(alpha: Int) {}
+    override fun setColorFilter(cf: android.graphics.ColorFilter?) {}
+    @Deprecated("Deprecated in Java") override fun getOpacity() = android.graphics.PixelFormat.OPAQUE
+}
 
 /**
  * Book paper: the cream colour with a soft vignette, fine grain and a few faint fibres, so the

@@ -24,7 +24,7 @@ class EmberApp : Application() {
 
         /** Load island colours from settings (+ system dark mode for "Follow system"). */
         fun applyTheme(c: Context) {
-            Palette.load(Prefs.theme)
+            Palette.load(Prefs.theme, Prefs.glassClarity)
         }
     }
 }
