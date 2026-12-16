@@ -26,7 +26,9 @@
     'body{color:#E8E8E8}' +
     'a{color:#8AB4F8}a:visited{color:#C58AF9}a:hover{color:#AECBFA}' +
     ':focus-visible{outline:2px solid #8AB4F8!important;outline-offset:1px}' +
-    'input,textarea,select,button{background-color:#121212!important;color:#F2F2F2!important;border-color:#2B2B2B!important}' +
+    // buttons are left to the JS layer: a coloured primary button keeps its colour
+    // (darkened, hue kept) instead of being flattened to #121212 here
+    'input,textarea,select{background-color:#121212!important;color:#F2F2F2!important;border-color:#2B2B2B!important}' +
     'input,progress,meter{accent-color:#8AB4F8!important}' +
     'input::placeholder,textarea::placeholder{color:#9A9A9A!important;opacity:1!important}' +
     '[disabled],[aria-disabled="true"]{color:#6E6E6E!important}' +

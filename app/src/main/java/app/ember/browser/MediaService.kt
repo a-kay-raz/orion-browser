@@ -30,15 +30,25 @@ class MediaService : Service() {
 
         private var session: MediaSession? = null
         private var focus: android.media.AudioFocusRequest? = null
+        @Volatile private var focusHeld = false
         private val focusListener = android.media.AudioManager.OnAudioFocusChangeListener { change ->
-            // a call / another app took audio: pause instead of playing over it
+            // a call / another app took audio: pause instead of playing over it.
+            // CAN_DUCK too: there is no volume knob for page media here, so pause.
+            // Focus is re-requested when playback resumes (update with playing=true).
             if (change == android.media.AudioManager.AUDIOFOCUS_LOSS ||
-                change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT) onAction?.invoke("pause")
+                change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT ||
+                change == android.media.AudioManager.AUDIOFOCUS_LOSS_TRANSIENT_CAN_DUCK) {
+                focusHeld = false
+                onAction?.invoke("pause")
+            }
         }
         private var title = ""; private var site = ""; private var playing = false; private var art: Bitmap? = null
-        private var running = false
+        @Volatile private var running = false // true only once onStartCommand really started
+        @Volatile private var startPending = false
+        @Volatile private var wantRunning = false // a start delivered after stop() must not resurrect
 
         fun update(c: Context, title: String, site: String, playing: Boolean, art: Bitmap?) {
+            wantRunning = true
             this.title = title; this.site = site; this.playing = playing; this.art = art
             val s = session ?: MediaSession(c.applicationContext, "orion").also { s ->
                 session = s
@@ -62,28 +72,43 @@ class MediaService : Service() {
                 .build())
             s.isActive = true
             val am = c.getSystemService(android.media.AudioManager::class.java)
-            if (playing && focus == null) {
-                val req = android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
+            if (playing && !focusHeld) {
+                val req = focus ?: android.media.AudioFocusRequest.Builder(android.media.AudioManager.AUDIOFOCUS_GAIN)
                     .setAudioAttributes(android.media.AudioAttributes.Builder()
                         .setUsage(android.media.AudioAttributes.USAGE_MEDIA)
                         .setContentType(android.media.AudioAttributes.CONTENT_TYPE_MOVIE).build())
-                    .setOnAudioFocusChangeListener(focusListener).build()
-                if (am.requestAudioFocus(req) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED) focus = req
+                    .setOnAudioFocusChangeListener(focusListener).build().also { focus = it }
+                focusHeld = am.requestAudioFocus(req) == android.media.AudioManager.AUDIOFOCUS_REQUEST_GRANTED
             } else if (!playing) {
-                focus?.let { am.abandonAudioFocusRequest(it) }; focus = null
+                focus?.let { am.abandonAudioFocusRequest(it) }; focus = null; focusHeld = false
             }
-            if (!running) {
-                running = true
+            if (running) c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
+            else if (!startPending) {
+                startPending = true
+                // running flips true in onStartCommand, not here: a denied start must
+                // not leave us believing the service is up (next update retries)
                 runCatching { c.startForegroundService(Intent(c, MediaService::class.java)) }
-            } else c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
+                    .onFailure { startPending = false }
+            }
         }
 
         fun stop(c: Context) {
+            wantRunning = false; startPending = false
+            title = ""; site = ""; playing = false; art = null
             focus?.let { c.getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(it) }
-            focus = null
+            focus = null; focusHeld = false
             session?.let { it.isActive = false; it.release() }; session = null
-            if (running) { running = false; c.stopService(Intent(c, MediaService::class.java)) }
+            running = false; c.stopService(Intent(c, MediaService::class.java))
+            // if a start is still in flight, onStartCommand sees wantRunning=false and stops itself
             c.getSystemService(NotificationManager::class.java).cancel(ID)
+        }
+
+        /** Service destroyed (by stop() or the system): drop every static it owned. */
+        private fun onServiceGone(c: Context) {
+            running = false; startPending = false
+            focus?.let { runCatching { c.getSystemService(android.media.AudioManager::class.java).abandonAudioFocusRequest(it) } }
+            focus = null; focusHeld = false
+            session?.let { runCatching { it.isActive = false; it.release() } }; session = null
         }
 
         private fun build(c: Context): Notification {
@@ -111,11 +136,24 @@ class MediaService : Service() {
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        val n = build(this)
-        if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        else startForeground(ID, n)
+        startPending = false
+        // startForeground first, whatever happens next (foreground-service contract)
+        val started = runCatching {
+            val n = build(this)
+            if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            else startForeground(ID, n)
+        }.isSuccess
+        if (!started || !wantRunning) { // stopped while the start was in flight: no resurrection
+            running = false; stopSelf(startId); return START_NOT_STICKY
+        }
+        running = true
         intent?.action?.let { onAction?.invoke(it) }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        onServiceGone(this)
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

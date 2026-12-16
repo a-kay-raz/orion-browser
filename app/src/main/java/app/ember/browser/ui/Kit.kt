@@ -289,9 +289,25 @@ class OSwitch(ctx: Context, on: Boolean, private val accent: Int, private val of
         (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt())
 }
 
+/** Sheet body scroll, capped so a long sheet never fills the screen or pushes its footer off. */
+private class SheetScroll(c: Context) : ScrollView(c) {
+    override fun onMeasure(w: Int, h: Int) {
+        val cap = (resources.displayMetrics.heightPixels * 0.72f).toInt()
+        val mode = View.MeasureSpec.getMode(h)
+        val capped = if (mode == View.MeasureSpec.UNSPECIFIED)
+            View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST)
+        else View.MeasureSpec.makeMeasureSpec(minOf(View.MeasureSpec.getSize(h), cap), mode)
+        super.onMeasure(w, capped)
+    }
+}
+
 /**
  * A One UI bottom sheet: rounded top, grabber, title, then rows. Replaces AlertDialogs.
  * [add] puts any view in; [option] / [check] are the common rows.
+ *
+ * Bottom-flush by design: full width, only the top corners round (one radius, below), the
+ * square bottom edge runs to the physical screen edge and the sheet background fills behind
+ * the navigation bar. Content keeps 24dp of clear space above the nav bar / keyboard.
  */
 class Sheet(private val a: Activity, title: String, sub: String? = null) {
     val col = Kit.Colors(a)
@@ -301,21 +317,25 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     private lateinit var panel: View
 
     init {
+        val sidePad = a.dp(8f).toInt()
+        val bottomPad = a.dp(24f).toInt()  // clear space below the last row / footer, above nav or keyboard
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
             // Glass: frosted translucent sheet over the window blur-behind (real backdrop blur)
             background = (if (col.glass) Glass(a.dp(1f), rim = true) else GradientDrawable()).apply {
                 setColor(if (col.glass) Palette.SOLID_BIG else col.card)
-                val r = a.dp(30f); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)
+                val r = a.dp(30f); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
             }
-            setPadding(a.dp(8f).toInt(), a.dp(10f).toInt(), a.dp(8f).toInt(), a.dp(16f).toInt())
+            setPadding(sidePad, a.dp(10f).toInt(), sidePad, bottomPad)
         }
         root.addView(View(a).apply { background = rounded(col.soft and 0x66FFFFFF, a.dp(2f)) },
             LinearLayout.LayoutParams(a.dp(36f).toInt(), a.dp(4f).toInt()).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = a.dp(14f).toInt() })
         root.addView(Kit.text(a, title, 20f, col.ink, Kit.FUNKY), LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(16f).toInt() })
         if (sub != null) root.addView(Kit.text(a, sub, 13.5f, col.soft, lines = 3),
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(16f).toInt(); marginEnd = a.dp(16f).toInt(); topMargin = a.dp(6f).toInt() })
-        val scroll = ScrollView(a).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(body) }
+        // Bottom padding lives on root, below this scroll: scrolled to the end, the last row
+        // still sits fully above the padded area instead of against the screen edge.
+        val scroll = SheetScroll(a).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(body) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(10f).toInt() })
         root.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12f).toInt() })
         d.setContentView(root)
@@ -331,11 +351,40 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
                 attributes = attributes.apply { blurBehindRadius = a.dp(24f).toInt() }
             }
             setWindowAnimations(0)  // the sheet springs up itself (show)
+            // Edge-to-edge dialog: without this the decor fits (and consumes) the system
+            // insets itself, the listener below sees a nav inset of 0, and the sheet stops
+            // short above the navigation bar with its last row against that edge. With it,
+            // the sheet background fills behind the nav bar and the real inset reaches root.
+            navigationBarColor = Color.TRANSPARENT
+            if (Build.VERSION.SDK_INT >= 29) setNavigationBarContrastEnforced(false)
+            if (Build.VERSION.SDK_INT >= 30) {
+                setDecorFitsSystemWindows(false)
+                // nav icons sit on the sheet now: dark on light sheets, light on dark ones
+                insetsController?.setSystemBarsAppearance(
+                    if (col.dark) 0 else WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS,
+                    WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS)
+            } else {
+                @Suppress("DEPRECATION")
+                decorView.systemUiVisibility = decorView.systemUiVisibility.let {
+                    if (col.dark) it and View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR.inv()
+                    else it or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR
+                }
+            }
+            setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
         }
-        // keep the sheet above the navigation bar
+        // Content clears the navigation bar (gesture or 3-button, either orientation) and
+        // the keyboard by bottomPad. Insets are relative to the window frame, so this
+        // never double-counts: frame behind the bar -> inset is the bar height; frame
+        // already above it (pre-30) -> inset is 0 and bottomPad alone is the gap.
+        // Side insets cover a landscape side nav bar / cutout; top padding is untouched.
         root.setOnApplyWindowInsetsListener { v, ins ->
-            val nav = if (Build.VERSION.SDK_INT >= 30) ins.getInsets(WindowInsets.Type.navigationBars()).bottom else 0
-            v.setPadding(v.paddingLeft, v.paddingTop, v.paddingRight, a.dp(16f).toInt() + nav); ins
+            if (Build.VERSION.SDK_INT >= 30) {
+                val bars = ins.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())
+                val ime = ins.getInsets(WindowInsets.Type.ime()).bottom
+                v.setPadding(sidePad + bars.left, v.paddingTop, sidePad + bars.right,
+                    bottomPad + maxOf(bars.bottom, ime))
+            }
+            ins
         }
     }
 

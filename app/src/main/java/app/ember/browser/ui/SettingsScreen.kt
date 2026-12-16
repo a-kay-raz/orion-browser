@@ -40,11 +40,22 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private lateinit var smallTitle: TextView
     private var group: LinearLayout? = null
     private var insetTop = 0
+    private var statusListener: (() -> Unit)? = null
 
-    // tile colours, One UI-ish
-    private val BLUE = 0xFF3E82F7.toInt(); private val GREEN = 0xFF34B35B.toInt(); private val ORANGE = 0xFFF5862D.toInt()
-    private val PURPLE = 0xFF8C62F2.toInt(); private val RED = 0xFFF0503F.toInt(); private val GREY = 0xFF8A8A92.toInt()
-    private val TEAL = 0xFF1FA9B8.toInt(); private val PINK = 0xFFE9548E.toInt(); private val YELLOW = 0xFFE8A92A.toInt()
+    /** Values may have changed while another tab was in front: rebuild from Prefs. */
+    override fun onShow() {
+        if (::col.isInitialized) build()
+        if (statusListener == null) {
+            val l = { if (::col.isInitialized) build() }
+            statusListener = l
+            Adblock.onStatusChange(l)
+        }
+    }
+
+    override fun onHide() {
+        statusListener?.let { Adblock.removeStatusListener(it) }
+        statusListener = null
+    }
 
     override fun create() {
         c = Kit.Colors(this)
@@ -82,33 +93,33 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         })
 
         section()
-        row(R.drawable.ic_palette, PURPLE, "Theme", Prefs.theme.label) { pickTheme() }
+        row(R.drawable.ic_palette, "Theme", Prefs.theme.label) { pickTheme() }
         if (Prefs.theme == Theme.GLASS) clarityRow()
-        toggle(R.drawable.ic_reader, ORANGE, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
-        toggle(R.drawable.ic_play, ORANGE, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
-        toggle(R.drawable.ic_moon, GREY, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it }
-        toggle(R.drawable.ic_fullscreen, GREY, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }
+        toggle(R.drawable.ic_reader, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
+        toggle(R.drawable.ic_play, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
+        toggle(R.drawable.ic_moon, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it }
+        toggle(R.drawable.ic_fullscreen, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }
 
         section()
-        row(R.drawable.ic_search, BLUE, "Search engine", Prefs.searchEngine.label) { pickEngine() }
-        toggle(R.drawable.ic_sparkles, TEAL, "Search suggestions", Prefs.searchSuggestions) { Prefs.searchSuggestions = it }
+        row(R.drawable.ic_search, "Search engine", Prefs.searchEngine.label) { pickEngine() }
+        toggle(R.drawable.ic_sparkles, "Search suggestions", Prefs.searchSuggestions) { Prefs.searchSuggestions = it }
 
         section()
-        toggle(R.drawable.ic_shield, GREEN, "Block ads & trackers", Prefs.adblockEnabled) { Prefs.adblockEnabled = it }
-        toggle(R.drawable.ic_cookie, YELLOW, "Hide cookie banners", Prefs.hideCookieBanners) { Prefs.hideCookieBanners = it; Adblock.update() }
-        toggle(R.drawable.ic_lock, BLUE, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
-        toggle(R.drawable.ic_eye_off, PURPLE, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
-        row(R.drawable.ic_key, BLUE, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
-        row(R.drawable.ic_refresh, GREEN, "Filter lists", listsStatus()) { Adblock.update(); toast("Updating filter lists…") }
-        row(R.drawable.ic_trash, RED, "Clear browsing data", null) { clearData() }
+        toggle(R.drawable.ic_shield, "Block ads & trackers", Prefs.adblockEnabled) { Prefs.adblockEnabled = it }
+        toggle(R.drawable.ic_cookie, "Hide cookie banners", Prefs.hideCookieBanners) { Prefs.hideCookieBanners = it; Adblock.update() }
+        toggle(R.drawable.ic_lock, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
+        toggle(R.drawable.ic_eye_off, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
+        row(R.drawable.ic_key, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
+        row(R.drawable.ic_refresh, "Filter lists", listsStatus()) { Adblock.update(); toast("Updating filter lists…") }
+        row(R.drawable.ic_trash, "Clear browsing data", null) { clearData() }
 
         section()
-        row(R.drawable.ic_download, GREEN, "Downloads", Prefs.downloadMethod.label) { pickDownloadMethod() }
+        row(R.drawable.ic_download, "Downloads", Prefs.downloadMethod.label) { pickDownloadMethod() }
 
         section()
-        toggle(R.drawable.ic_home, ORANGE, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
-        toggle(R.drawable.ic_tabs, TEAL, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
-        row(R.drawable.ic_app, BLUE, "Default browser", null) { makeDefault() }
+        toggle(R.drawable.ic_home, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
+        toggle(R.drawable.ic_tabs, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
+        row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
 
         // about: the OSIRIS mark, then one quiet line
         col.addView(Kit.text(this, "OSIRIS", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
@@ -124,8 +135,13 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun listsStatus() = Adblock.status.let {
         when {
-            it.startsWith("Ready") -> "Up to date"
             it.startsWith("Updating") -> "Updating…"
+            it.startsWith("Ready") -> {
+                val m = Regex("""(\d+)/(\d+) lists""").find(it)
+                if (m != null && m.groupValues[1] != m.groupValues[2])
+                    "${m.groupValues[1]}/${m.groupValues[2]} lists updated"
+                else "Up to date"
+            }
             else -> it
         }
     }
@@ -141,7 +157,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         col.addView(group, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dpi(14f); marginEnd = dpi(14f); topMargin = dpi(14f) })
     }
 
-    private fun baseRow(icon: Int, tint: Int, title: String): LinearLayout {
+    private fun baseRow(icon: Int, title: String): LinearLayout {
         val g = group!!
         if (g.childCount > 0) g.addView(View(this).apply { setBackgroundColor(c.line) },
             LinearLayout.LayoutParams(-1, 1).apply { marginStart = dpi(72f); marginEnd = dpi(18f) })
@@ -158,15 +174,15 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         return r
     }
 
-    private fun row(icon: Int, tint: Int, title: String, value: String?, onClick: () -> Unit) {
-        val r = baseRow(icon, tint, title)
+    private fun row(icon: Int, title: String, value: String?, onClick: () -> Unit) {
+        val r = baseRow(icon, title)
         if (!value.isNullOrEmpty()) r.addView(Kit.text(this, value, 14.5f, c.soft).apply { setPadding(0, 0, dpi(6f), 0) })
         r.addView(Kit.icon(this, R.drawable.ic_chevron_right, c.soft, 17f))
         r.setOnClickListener { Haptics.tap(it); onClick() }
     }
 
-    private fun toggle(icon: Int, tint: Int, title: String, value: Boolean, onChange: (Boolean) -> Unit) {
-        val r = baseRow(icon, tint, title)
+    private fun toggle(icon: Int, title: String, value: Boolean, onChange: (Boolean) -> Unit) {
+        val r = baseRow(icon, title)
         val sw = OSwitch(this, value, Kit.sky()[1], c.raised)
         sw.onChange = onChange
         r.addView(sw)
@@ -278,7 +294,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun clearData() {
         val checked = booleanArrayOf(true, false, true)
-        Sheet(act, "Clear browsing data")
+        Sheet(act, "Clear browsing data", "Open and saved tabs, bookmarks and settings stay")
             .check("History", checked[0]) { checked[0] = it }
             .check("Cookies & site data", checked[1]) { checked[1] = it }
             .check("Cache", checked[2]) { checked[2] = it }

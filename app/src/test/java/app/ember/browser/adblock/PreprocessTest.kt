@@ -33,4 +33,23 @@ class PreprocessTest {
         """.trimIndent()
         assertEquals("a\nnotsafari\nmobile\nz\n", Lists.preprocess(list) { null })
     }
+
+    @Test fun adguardOnlyModifiers() {
+        // AdGuard-only modifiers in the modifier section: drop the rule whole
+        assertTrue(Lists.adguardOnly("||youtube.com^\$app=com.apkpure.aegon"))
+        assertTrue(Lists.adguardOnly("||example.com^\$script,cookie=foo"))
+        assertTrue(Lists.adguardOnly("@@||example.com^\$network"))
+        assertTrue(Lists.adguardOnly("/ads[0-9]+/\$app=com.example"))
+        // ",app=" etc. inside the pattern is not a modifier: keep the rule
+        assertFalse(Lists.adguardOnly("||example.com/path,app=1.js"))
+        assertFalse(Lists.adguardOnly("||example.com/x,cookie=1,network=2"))
+        assertFalse(Lists.adguardOnly("/foo,app=bar/"))
+        assertFalse(Lists.adguardOnly("||example.com^\$domain=app.example.com"))
+        assertFalse(Lists.adguardOnly("||example.com^\$script"))
+        // cosmetic / HTML rules are untouched, whatever they contain
+        assertFalse(Lists.adguardOnly("example.com##.ad,app=1"))
+        assertFalse(Lists.adguardOnly("example.com#\$#.ad { color: red }"))
+        assertFalse(Lists.adguardOnly("example.com#%#//scriptlet('x', ',cookie=1')"))
+        assertFalse(Lists.adguardOnly("example.com\$\$div[data-x=',app=1']"))
+    }
 }

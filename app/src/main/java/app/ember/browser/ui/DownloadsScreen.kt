@@ -46,8 +46,14 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private lateinit var adapter: BaseAdapter
     private lateinit var empty: View
     private val main = Handler(Looper.getMainLooper())
-    private val io = Executors.newSingleThreadExecutor()
-    private val thumbs = HashMap<Long, Bitmap?>()
+    private var io = Executors.newSingleThreadExecutor()
+    /** Decoded picture thumbs (null = decoding or failed), least-recently-used first, capped. */
+    private val thumbs = LinkedHashMap<Long, Bitmap?>(16, 0.75f, true)
+
+    private fun putThumb(id: Long, bmp: Bitmap?) {
+        thumbs[id] = bmp
+        while (thumbs.size > 32) thumbs.remove(thumbs.keys.first()) // evict eldest (a dropped failure just retries later)
+    }
 
     override fun create() {
         c = Kit.Colors(this)
@@ -87,7 +93,11 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     }
 
     override fun onShow() { reload() }
-    override fun onHide() { main.removeCallbacks(tick) }
+    override fun onHide() {
+        main.removeCallbacks(tick)
+        io.shutdownNow() // recreated on the next decode; unfinished entries retry then
+        thumbs.entries.removeAll { it.value == null }
+    }
 
     private val tick = Runnable { reload() }
 
@@ -172,9 +182,10 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         v.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, view.width, view.height, dp(22f))
         }
+        val cachedThumb = if (i.mime.startsWith("image/") && i.uri != null) thumbs[i.id] else null
         v.type.text = when {
             i.failed -> "Oops"
-            i.mime.startsWith("image/") && i.uri != null -> ""
+            cachedThumb != null -> "" // only a thumb that actually decoded replaces the type text
             else -> i.ext
         }
         v.name.text = i.name
@@ -190,19 +201,25 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         // pictures show themselves
         v.forId = i.id
         if (i.mime.startsWith("image/") && i.uri != null) {
-            val cached = thumbs[i.id]
-            if (cached != null) { v.pic.setImageBitmap(cached); v.pic.visibility = View.VISIBLE }
+            if (cachedThumb != null) { v.pic.setImageBitmap(cachedThumb); v.pic.visibility = View.VISIBLE }
             else {
                 v.pic.visibility = View.GONE
                 if (!thumbs.containsKey(i.id)) {
-                    thumbs[i.id] = null
+                    putThumb(i.id, null)
+                    if (io.isShutdown) io = Executors.newSingleThreadExecutor()
                     io.execute {
                         val bmp = runCatching {
+                            // bounds first, then sample down to ~512px instead of a fixed guess
+                            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                            contentResolver.openInputStream(i.uri)?.use { BitmapFactory.decodeStream(it, null, bounds) }
+                            var sample = 1
+                            while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 512) sample *= 2
                             contentResolver.openInputStream(i.uri)?.use { s ->
-                                BitmapFactory.decodeStream(s, null, BitmapFactory.Options().apply { inSampleSize = 4 })
+                                BitmapFactory.decodeStream(s, null, BitmapFactory.Options().apply { inSampleSize = sample })
                             }
                         }.getOrNull()
-                        main.post { if (bmp != null) { thumbs[i.id] = bmp; adapter.notifyDataSetChanged() } }
+                        // a deleted (or evicted) entry must not come back from a late decode
+                        main.post { if (bmp != null && thumbs.containsKey(i.id) && items.any { it.id == i.id }) { putThumb(i.id, bmp); adapter.notifyDataSetChanged() } }
                     }
                 }
             }

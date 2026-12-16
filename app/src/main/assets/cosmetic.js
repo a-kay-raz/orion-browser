@@ -13,7 +13,7 @@
   if (!ab || !/^https?:/.test(location.href)) return;
 
   var res;
-  try { res = JSON.parse(ab.cosmetic(location.href)); } catch (e) { return; }
+  try { res = JSON.parse(ab.cosmetic(location.href, window === window.top)); } catch (e) { return; }
   if (!res || !res.hide) return;
 
   // ---------------------------------------------------------------- 1. hide rules
@@ -162,7 +162,15 @@
     var t = action && action.type;
     if (!t) n.style.setProperty('display', 'none', 'important');
     else if (t === 'remove') n.remove();
-    else if (t === 'style') n.style.cssText += ';' + action.arg;
+    else if (t === 'style') {
+      // setProperty per declaration: re-running a pass replaces, never grows cssText
+      action.arg.split(';').forEach(function (d) {
+        var i = d.indexOf(':'); if (i < 0) return;
+        var prop = d.slice(0, i).trim(), val = d.slice(i + 1).trim(), pri = '';
+        if (/!important\s*$/.test(val)) { pri = 'important'; val = val.replace(/!important\s*$/, '').trim(); }
+        try { n.style.setProperty(prop, val, pri); } catch (e) {}
+      });
+    }
     else if (t === 'remove-attr') action.arg.split('|').forEach(function (a) { n.removeAttribute(a.trim()); });
     else if (t === 'remove-class') action.arg.split('|').forEach(function (c) { n.classList.remove(c.trim()); });
   }
@@ -212,7 +220,7 @@
     for (var i = 0; i < q.length; i++) if (q[i].isConnected) scan(q[i]);
     if (!newC.length && !newI.length) return;
     var c = newC, d = newI; newC = []; newI = [];
-    try { hide(JSON.parse(ab.generic(JSON.stringify(c), JSON.stringify(d), exceptions))); } catch (e) {}
+    try { hide(JSON.parse(ab.generic(location.href, JSON.stringify(c), JSON.stringify(d), exceptions))); } catch (e) {}
   }
 
   function schedule() { if (generic && !timer) timer = setTimeout(ask, 80); }

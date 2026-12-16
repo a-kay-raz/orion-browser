@@ -7,6 +7,7 @@ import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
+import android.graphics.Path
 import android.graphics.RectF
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
@@ -149,7 +150,11 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
     private var key = -1
 
     private var radiiMax = 0f
-    override fun setCornerRadii(radii: FloatArray?) { super.setCornerRadii(radii); radiiMax = radii?.maxOrNull() ?: 0f }
+    private var radii: FloatArray? = null
+    override fun setCornerRadii(radii: FloatArray?) {
+        super.setCornerRadii(radii); radiiMax = radii?.maxOrNull() ?: 0f; this.radii = radii?.copyOf()
+    }
+    override fun setCornerRadius(radius: Float) { super.setCornerRadius(radius); radii = null; radiiMax = 0f }
 
     init { if (!rim) setStroke(rimPx.toInt().coerceAtLeast(1), border) }
 
@@ -172,13 +177,24 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
                 android.graphics.Shader.TileMode.CLAMP)
             hairline.color = if (darkRim) 0x33000000 else border
         }
+        // Follow the fill's corners exactly: per-corner radii when set (a bottom sheet is
+        // round on top, square at the flush bottom), uniform radius otherwise. A plain
+        // drawRoundRect here rounded all four corners over a square-bottomed fill.
+        fun pathFor(rect: RectF, shrink: Float) = Path().apply {
+            val radii = this@Glass.radii
+            if (radii != null) addRoundRect(rect,
+                FloatArray(8) { (radii[it] - shrink).coerceAtLeast(0f) }, Path.Direction.CW)
+            else {
+                val r = (maxOf(cornerRadius, radiiMax) - shrink).coerceAtLeast(0f)
+                addRoundRect(rect, r, r, Path.Direction.CW)
+            }
+        }
         rf.set(b)
-        val r = maxOf(cornerRadius, radiiMax).coerceAtLeast(0f)
-        c.drawRoundRect(rf, r, r, sheen)
+        c.drawPath(pathFor(rf, 0f), sheen)
         rf.inset(rimPx / 2, rimPx / 2)
-        val rr = (r - rimPx / 2).coerceAtLeast(0f)
-        c.drawRoundRect(rf, rr, rr, hairline)
-        c.drawRoundRect(rf, rr, rr, p)
+        val stroke = pathFor(rf, rimPx / 2)
+        c.drawPath(stroke, hairline)
+        c.drawPath(stroke, p)
     }
 }
 

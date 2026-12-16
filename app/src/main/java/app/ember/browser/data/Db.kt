@@ -41,7 +41,12 @@ object Db {
         val n = db.update("history", cv, "url=?", arrayOf(url))
         if (n == 0) {
             cv.put("url", url); cv.put("visits", 1)
-            db.insert("history", null, cv)
+            // conflict-safe: a racing addVisit for the same url must not crash on the UNIQUE constraint
+            if (db.insertWithOnConflict("history", null, cv, SQLiteDatabase.CONFLICT_IGNORE) == -1L) {
+                cv.remove("url"); cv.remove("visits")
+                db.update("history", cv, "url=?", arrayOf(url))
+                db.execSQL("UPDATE history SET visits=visits+1 WHERE url=?", arrayOf(url))
+            }
         } else {
             db.execSQL("UPDATE history SET visits=visits+1 WHERE url=?", arrayOf(url))
         }
@@ -51,9 +56,12 @@ object Db {
         h.writableDatabase.update("history", ContentValues().apply { put("title", title) }, "url=?", arrayOf(url))
     }
 
+    /** A LIKE pattern matching [q] literally: %, _ and \ in the search text are not wildcards. */
+    private fun like(q: String) = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
     fun history(filter: String = "", limit: Int = 500): List<Entry> = query(
-        "SELECT id,url,title,last,parent FROM history WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY last DESC LIMIT $limit",
-        "%$filter%",
+        "SELECT id,url,title,last,parent FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $limit",
+        like(filter),
     )
 
     fun deleteHistory(id: Long) = h.writableDatabase.delete("history", "id=?", arrayOf(id.toString()))
@@ -61,8 +69,8 @@ object Db {
 
     // ---------- bookmarks ----------
     fun bookmarks(filter: String = ""): List<Entry> = query(
-        "SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY title COLLATE NOCASE",
-        "%$filter%",
+        "SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY title COLLATE NOCASE",
+        like(filter),
     )
 
     fun isBookmarked(url: String): Boolean =
@@ -89,10 +97,10 @@ object Db {
     /** Suggestions for the address bar: bookmarks first, then most visited history. */
     fun suggest(q: String, limit: Int = 5): List<Entry> {
         if (q.isBlank()) return emptyList()
-        val like = "%$q%"
-        val b = query("SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 OR title LIKE ?1 LIMIT $limit", like)
+        val like = like(q)
+        val b = query("SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' LIMIT $limit", like)
         val hh = query(
-            "SELECT id,url,title,last FROM history WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY visits DESC, last DESC LIMIT $limit",
+            "SELECT id,url,title,last FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY visits DESC, last DESC LIMIT $limit",
             like,
         )
         return (b + hh).distinctBy { it.url }.take(limit)

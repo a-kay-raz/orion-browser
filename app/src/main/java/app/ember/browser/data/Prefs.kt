@@ -96,7 +96,6 @@ object Prefs {
         }.getOrDefault(emptyList())
         set(v) = p.edit().putString("favs", org.json.JSONArray(v.map { org.json.JSONObject().put("u", it.first).put("t", it.second) }).toString()).apply()
     private fun hostOf(u: String) = runCatching { android.net.Uri.parse(u).host?.removePrefix("www.") }.getOrNull() ?: u
-    fun isFav(url: String) = favs.any { hostOf(it.first) == hostOf(url) }
     /** Pin or unpin a site (one tile per site). Returns false when the home is already full. */
     fun setFav(url: String, title: String, on: Boolean): Boolean {
         val now = favs.filter { hostOf(it.first) != hostOf(url) }
@@ -136,6 +135,12 @@ object Prefs {
     var listsUpdatedAt: Long
         get() = p.getLong("listsUpdatedAt", 0)
         set(v) = p.edit().putLong("listsUpdatedAt", v).apply()
+
+    /** Last update attempt that produced an engine, even if some lists failed: one dead
+     *  list must not make every cold start re-download everything. */
+    var listsAttemptAt: Long
+        get() = p.getLong("listsAttemptAt", 0)
+        set(v) = p.edit().putLong("listsAttemptAt", v).apply()
 
     /** Which lists the saved engine was built from (rebuild when the set changes). */
     var listsKey: String
@@ -203,8 +208,17 @@ object Prefs {
         p.edit().putStringSet(key, s).apply()
     }
 
-    fun isAdblockDisabledFor(host: String?) = host != null && host in hostSet("abOff")
-    fun setAdblockDisabledFor(host: String, disabled: Boolean) = toggleHost("abOff", host, disabled)
+    // www.x and x are the same site for the per-site toggle: store/check without the
+    // leading "www." only (other subdomains stay distinct).
+    private fun normHost(h: String) = h.lowercase().removePrefix("www.")
+    fun isAdblockDisabledFor(host: String?) =
+        host != null && hostSet("abOff").any { normHost(it) == normHost(host) }
+    fun setAdblockDisabledFor(host: String, disabled: Boolean) {
+        val s = HashSet(hostSet("abOff"))
+        s.removeAll { normHost(it) == normHost(host) } // also drops a legacy www. entry
+        if (disabled) s.add(normHost(host))
+        p.edit().putStringSet("abOff", s).apply()
+    }
 
     /** Site permissions the user allowed (kind: cam / mic / geo / drm), remembered per site. */
     fun permAllowed(host: String?, kind: String) = host != null && host in hostSet("perm_$kind")

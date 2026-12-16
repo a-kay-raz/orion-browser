@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: write
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: false
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -30,10 +33,13 @@ jobs:
         env:
           KS_B64: ${{ secrets.OSIRIS_KEYSTORE_B64 }}
         run: |
-          if [ -n "$KS_B64" ]; then
-            echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/osiris.keystore"
-            echo "orionKeystore=$RUNNER_TEMP/osiris.keystore" >> ~/.gradle/gradle.properties
+          if [ -z "$KS_B64" ]; then
+            echo "::error::OSIRIS_KEYSTORE_B64 secret is empty; refusing to publish a debug-signed release."
+            exit 1
           fi
+          echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/osiris.keystore"
+          test -s "$RUNNER_TEMP/osiris.keystore"
+          echo "orionKeystore=$RUNNER_TEMP/osiris.keystore" >> ~/.gradle/gradle.properties
       - name: Build release APK
         run: gradle --no-daemon assembleRelease
       - name: Publish release
@@ -44,4 +50,4 @@ jobs:
           cp "$APK" orion-arm64-v8a.apk
           TAG="v$(grep -m1 versionName app/build.gradle.kts | sed 's/.*"\(.*\)".*/\1/')"
           gh release delete "$TAG" --yes --cleanup-tag 2>/dev/null || true
-          gh release create "$TAG" orion-arm64-v8a.apk --title "OSIRIS $TAG" --notes "AdGuard Mobile + IndianList added."
+          gh release create "$TAG" orion-arm64-v8a.apk --title "OSIRIS $TAG" --notes "$TAG — $(git log -1 --pretty=%s)"

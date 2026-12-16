@@ -51,11 +51,27 @@ object Lists {
     // know them; a rule it keeps without the modifier becomes a plain block — AdGuard Mobile's
     // `||youtube.com^$app=com.apkpure.aegon` then blocks every YouTube subresource and the
     // video never plays. Drop such network rules whole; cosmetic rules are untouched.
+    // Only the modifier section counts: a ",app=" inside the pattern (a path, a regex) is
+    // not a modifier and must not drop the rule.
     private val ADGUARD_ONLY =
-        Regex("""(?:\$|,)(app|network|replace|cookie|stealth|header|dnsrewrite|extension)(=|,|$)""")
+        Regex("""(?:^|,)(app|network|replace|cookie|stealth|header|dnsrewrite|extension)(=|,|$)""")
 
     fun adguardOnly(line: String): Boolean {
-        if (line.startsWith("!") || "##" in line || "#@#" in line || "#?#" in line) return false
-        return ADGUARD_ONLY.containsMatchIn(line)
+        // comments and cosmetic/HTML rules (##, #@#, #?#, #$#, #%#, #$?#, $$) are untouched
+        if (line.startsWith("!") || "##" in line || "#@#" in line || "#?#" in line ||
+            "#\$#" in line || "#%#" in line || "#\$?#" in line || "\$\$" in line) return false
+        val rule = line.removePrefix("@@")
+        val mods = if (rule.startsWith("/")) {
+            // regex rule /pattern/$options: options follow the closing unescaped slash
+            var i = 1
+            while (i < rule.length && !(rule[i] == '/' && rule[i - 1] != '\\')) i++
+            if (i + 1 >= rule.length || rule[i + 1] != '\$') return false
+            rule.substring(i + 2)
+        } else {
+            val dollar = rule.indexOf('\$')
+            if (dollar < 0) return false
+            rule.substring(dollar + 1)
+        }
+        return ADGUARD_ONLY.containsMatchIn(mods)
     }
 }

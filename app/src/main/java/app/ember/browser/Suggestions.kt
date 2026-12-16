@@ -50,7 +50,10 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
         }
         if (q.isBlank()) {
             // Nothing typed yet: recent sites, so the panel is never an empty sheet.
+            // Incognito gets none of the local history, here or below.
+            if (incognito) { post(gen, emptyList()); return }
             io.execute {
+                if (gen != generation) return@execute
                 val recent = Db.history("", 40).filter { it.url.startsWith("http") }.distinctBy { it.url }.take(5)
                     .map { Suggestion(it.title.ifBlank { it.url }, it.url, it.url.removePrefix("https://").removePrefix("www.")) }
                 post(gen, recent.reversed())
@@ -61,8 +64,10 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
             if (gen != generation) return@execute
             // The list is stacked from the bottom, so the best match sits next to the thumb:
             // build it best-first, then reverse.
-            val local = Db.suggest(q, 4).map { Suggestion(it.title.ifBlank { it.url }, it.url, it.url) }
+            val local = if (incognito) emptyList()
+                else Db.suggest(q, 4).map { Suggestion(it.title.ifBlank { it.url }, it.url, it.url) }
             post(gen, local.reversed())
+            if (gen != generation) return@execute // stale: don't spend a remote fetch on it
             val remote = if (Prefs.searchSuggestions && !incognito) fetchRemote(q) else emptyList()
             if (gen != generation) return@execute
             val merged = local + remote.filter { r -> local.none { it.text == r } }.take(5).map { Suggestion(it, null) }

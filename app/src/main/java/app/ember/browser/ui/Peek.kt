@@ -54,6 +54,7 @@ class Peek(
         elevation = ctx.dp(12f)
     }
     private val head = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val chipViews = ArrayList<View>()
 
     init {
         addView(scrim, LayoutParams(-1, -1))
@@ -68,7 +69,8 @@ class Peek(
                 contentDescription = label
                 addView(Kit.icon(ctx, res, col.ink, 18f), LayoutParams(ctx.dp(18f).toInt(), ctx.dp(18f).toInt(), Gravity.CENTER))
                 Kit.pressable(this, 0.85f)
-                setOnClickListener { Haptics.tap(it); go() }
+                chipViews += this
+                setOnClickListener { if (!leaving) { Haptics.tap(it); go() } }
             }, LinearLayout.LayoutParams(ctx.dp(38f).toInt(), ctx.dp(38f).toInt()))
         }
         head.addView(row)
@@ -105,6 +107,7 @@ class Peek(
         if (leaving) return
         leaving = true
         head.setOnTouchListener(null)
+        chipViews.forEach { it.isEnabled = false; it.setOnClickListener(null) } // no chip actions while the card goes
         scrim.animate().alpha(0f).setDuration(220).start()
         when (how) {
             0 -> {
@@ -128,8 +131,13 @@ class Peek(
         behind.spring(Spring.SCALE_X, s, Spring.SOFT, 0.9f); behind.spring(Spring.SCALE_Y, s, Spring.SOFT, 0.9f)
     }
 
-    /** Where the card sits on screen, for the page to grow out of. */
-    fun cardRect() = Rect(card.left, card.top + head.height, card.right, card.bottom)
+    /** Where the card sits on screen, for the page to grow out of (translation/scale applied). */
+    fun cardRect(): Rect {
+        val l = card.left + card.translationX + card.pivotX * (1f - card.scaleX)
+        val t = card.top + card.translationY + card.pivotY * (1f - card.scaleY)
+        return Rect(l.toInt(), (t + head.height * card.scaleY).toInt(),
+            (l + card.width * card.scaleX).toInt(), (t + card.height * card.scaleY).toInt())
+    }
 
     // ---- dragging the card by its top edge
 
@@ -162,11 +170,12 @@ class Peek(
                 val vx = vt?.xVelocity ?: 0f; val vy = vt?.yVelocity ?: 0f
                 vt?.recycle(); vt = null
                 val fling = dp(1000f)
+                val cancelled = e.actionMasked == MotionEvent.ACTION_CANCEL // cancel is not a fling: spring back
                 when {
-                    axis == 0 && e.actionMasked == MotionEvent.ACTION_UP -> {}
-                    axis == 1 && (dy > dp(110f) || vy > fling) -> return leave(0, vy)
-                    axis == 1 && (dy < -dp(60f) || vy < -fling) -> return leave(1)
-                    axis == 2 && (abs(dx) > dp(110f) || abs(vx) > fling) -> return leave(2)
+                    axis == 0 && !cancelled -> {}
+                    !cancelled && axis == 1 && (dy > dp(110f) || vy > fling) -> return leave(0, vy)
+                    !cancelled && axis == 1 && (dy < -dp(60f) || vy < -fling) -> return leave(1)
+                    !cancelled && axis == 2 && (abs(dx) > dp(110f) || abs(vx) > fling) -> return leave(2)
                 }
                 card.spring(Spring.TY, 0f); card.spring(Spring.TX, 0f); card.spring(Spring.ROT, 0f)
                 card.spring(Spring.SCALE_X, 1f); card.spring(Spring.SCALE_Y, 1f); card.spring(Spring.ALPHA, 1f)

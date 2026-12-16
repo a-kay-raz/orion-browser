@@ -330,8 +330,11 @@ function render(){
   load();
   document.documentElement.classList.toggle('incog',!!D.incognito);
   const W=(D.widgets||[]), F=D.incognito?[]:(D.favs||[]);
-  const key=JSON.stringify([W,F,(D.tabs||[])[0]&&D.tabs[0].id,D.theme]);
-  if(key!==lastKey){ lastKey=key;
+  const key=JSON.stringify([W,F,(D.tabs||[])[0]&&D.tabs[0].id,D.theme,D.later,D.laterN,D.blocked,D.clarity,D.incognito]);
+  // never rebuild under the note while it is being written: that would steal focus and the caret.
+  // lastKey stays stale, so the first render after blur (setupNote calls render) rebuilds.
+  const typing=document.activeElement&&document.activeElement.id==='ta';
+  if(key!==lastKey&&!typing){ lastKey=key;
     // the widget stack
     const html=W.map(slide).join('');
     $('slides').innerHTML=html; $('stack').style.display=html?'block':'none';
@@ -359,7 +362,7 @@ function setupNote(ta){
   ta.addEventListener('input',save);
   const tell=on=>{ try{ B&&B.noting&&B.noting(on) }catch(_){} };
   ta.addEventListener('focus',()=>{ document.body.classList.add('noting'); tell(true) });
-  ta.addEventListener('blur',()=>setTimeout(()=>{ if(document.activeElement!==ta){ document.body.classList.remove('noting'); tell(false) } },150));
+  ta.addEventListener('blur',()=>setTimeout(()=>{ if(document.activeElement!==ta){ document.body.classList.remove('noting'); tell(false); render() } },150));
   const lineStart=()=>{ const sel=getSelection(); if(!sel.rangeCount) return ''; const r=document.createRange(); r.setStart(ta,0); r.setEnd(sel.focusNode,sel.focusOffset);
     const t=r.toString(); return t.slice(t.lastIndexOf('\n')+1) };
   const put=t=>document.execCommand('insertText',false,t);

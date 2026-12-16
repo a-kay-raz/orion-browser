@@ -71,10 +71,11 @@ object Adblock {
     @Volatile var onEngineChanged: (() -> Unit)? = null
 
     fun onStatusChange(l: () -> Unit) { listeners += l }
+    fun removeStatusListener(l: () -> Unit) { listeners -= l }
     private fun setStatus(s: String) {
         status = s
         Log.i(TAG, s)
-        main.post { listeners.forEach { it() } }
+        main.post { listeners.toList().forEach { it() } }
     }
 
     fun init(c: Context) {
@@ -82,7 +83,9 @@ object Adblock {
         dir = File(c.filesDir, "adblock").apply { mkdirs() }
         io.execute {
             val dat = File(dir, "engine-v$ENGINE_FORMAT.dat")
-            if (dat.exists()) {
+            // Only serve the cached engine if it was built from the lists now in use;
+            // a stale set (cookie lists toggled) is rebuilt below instead of served.
+            if (dat.exists() && Prefs.listsKey == listsKey()) {
                 val t = System.nanoTime()
                 val h = runCatching { AdblockNative.deserialize(dat.readBytes()) }.getOrDefault(0L)
                 if (h != 0L) {
@@ -91,14 +94,40 @@ object Adblock {
                     setStatus("Ready (loaded in ${(System.nanoTime() - t) / 1_000_000} ms)")
                 }
             }
-            if (handle == 0L || System.currentTimeMillis() - Prefs.listsUpdatedAt > UPDATE_EVERY_MS || Prefs.listsKey != listsKey()) {
-                updateNow()
+            val lastTry = maxOf(Prefs.listsUpdatedAt, Prefs.listsAttemptAt)
+            if (handle == 0L || System.currentTimeMillis() - lastTry > UPDATE_EVERY_MS || Prefs.listsKey != listsKey()) {
+                update()
             }
         }
     }
 
-    /** Download all lists and rebuild the engine (runs on the adblock thread). */
-    fun update() = io.execute { updateNow() }
+    private val updateLock = Any()
+    private var updateRunning = false
+    private var updatePending = false
+
+    /**
+     * Download all lists and rebuild the engine (runs on the adblock thread). Calls made
+     * while an update runs coalesce into one rerun afterwards (settings may have changed
+     * meanwhile), instead of queueing a full rebuild each.
+     */
+    fun update() {
+        synchronized(updateLock) {
+            if (updateRunning) { updatePending = true; return }
+            updateRunning = true
+        }
+        io.execute {
+            while (true) {
+                runCatching { updateNow() }.onFailure {
+                    Log.w(TAG, "update failed", it)
+                    setStatus(if (ready) "Update failed, using saved lists" else "No filter lists yet (offline?)")
+                }
+                synchronized(updateLock) {
+                    if (updatePending) updatePending = false
+                    else { updateRunning = false; return@execute }
+                }
+            }
+        }
+    }
 
     private fun updateNow() {
         setStatus("Updating filter lists…")
@@ -116,6 +145,7 @@ object Adblock {
         }
         runCatching { File(dir, "meta.json").writeText(meta.toString()) }
         if (texts.isEmpty()) {
+            if (ready) Prefs.listsAttemptAt = System.currentTimeMillis()
             setStatus(if (ready) "Update failed, using saved lists" else "No filter lists yet (offline?)")
             return
         }
@@ -130,6 +160,7 @@ object Adblock {
         addResources(h)
         swap(h)
         Prefs.listsKey = listsKey()
+        Prefs.listsAttemptAt = System.currentTimeMillis()
         if (failed == 0) Prefs.listsUpdatedAt = System.currentTimeMillis()
         setStatus("Ready · ${lists.size - failed}/${lists.size} lists updated · built in $ms ms")
     }
@@ -151,7 +182,7 @@ object Adblock {
             if (c.responseCode == HttpURLConnection.HTTP_NOT_MODIFIED && saved.exists()) return saved.readText()
             if (c.responseCode != 200) return null
             val txt = c.inputStream.bufferedReader().use { it.readText() }
-            if (txt.length < 100) return null
+            if (txt.length < 100 || looksHtml(txt)) return null // captive portal / error page: keep the saved copy
             saved.writeText(txt)
             meta.put(l.id, JSONObject().put("etag", c.getHeaderField("ETag") ?: "").put("lm", c.getHeaderField("Last-Modified") ?: ""))
             return txt
@@ -171,8 +202,14 @@ object Adblock {
                 if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else null
             } finally { c.disconnect() }
         }.getOrNull()
-        if (txt != null) runCatching { cache.writeText(txt) }
-        return txt ?: cache.takeIf { it.exists() }?.readText()
+        if (txt != null && !looksHtml(txt)) runCatching { cache.writeText(txt) }
+        return txt?.takeIf { !looksHtml(it) } ?: cache.takeIf { it.exists() }?.readText()
+    }
+
+    /** A web page instead of a filter list (captive portal, CDN error): never save it as a list. */
+    private fun looksHtml(txt: String): Boolean {
+        val head = txt.trimStart().take(64).lowercase()
+        return head.startsWith("<!doctype") || head.startsWith("<html")
     }
 
     /** uBO's scriptlets and redirect stubs (assets/adblock-resources.json, see tools/gen-resources.mjs). */
@@ -203,7 +240,10 @@ object Adblock {
         val referer = req.requestHeaders["Referer"] ?: req.requestHeaders["referer"]
         val source = referer?.takeIf { it.startsWith("http") }
             ?: pageUrl?.takeIf { it.startsWith("http") } ?: url
-        if (Prefs.isAdblockDisabledFor(Uri.parse(source).host)) return null
+        // Per-site off covers the whole tab: the frame that asked, and the top page
+        // (a cross-origin iframe on an adblock-off site stays unblocked too).
+        if (Prefs.isAdblockDisabledFor(Uri.parse(source).host) ||
+            Prefs.isAdblockDisabledFor(pageUrl?.let { runCatching { Uri.parse(it).host }.getOrNull() })) return null
         val type = requestType(req)
         val r = lock.read { if (handle != 0L) AdblockNative.check(handle, url, source, type) else null } ?: return null
         if (r.startsWith("data:")) dataResponse(r)?.let { return it }
@@ -300,10 +340,18 @@ object Adblock {
      * refused the scriptlet <script> (called on a WebView thread).
      */
     class Bridge(private val docStart: Boolean, private val onCsp: (String) -> Unit) {
+        /** Host of the tab's top page (one Bridge per WebView): per-site off covers its iframes. */
+        @Volatile private var topHost: String? = null
+
+        private fun offFor(url: String) =
+            Prefs.isAdblockDisabledFor(runCatching { Uri.parse(url).host }.getOrNull()) ||
+                Prefs.isAdblockDisabledFor(topHost)
+
         @JavascriptInterface
-        fun cosmetic(url: String): String {
+        fun cosmetic(url: String, isTop: Boolean): String {
+            if (isTop) topHost = runCatching { Uri.parse(url).host }.getOrNull()
             if (!Prefs.adblockEnabled || handle == 0L) return "{}"
-            if (Prefs.isAdblockDisabledFor(runCatching { Uri.parse(url).host }.getOrNull())) return "{}"
+            if (offFor(url)) return "{}"
             val json = lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, url) else "{}" }
             // The app already injects this site's scriptlets itself (strict CSP).
             val origin = originOf(url)
@@ -319,8 +367,9 @@ object Adblock {
         }
 
         @JavascriptInterface
-        fun generic(classesJson: String, idsJson: String, exceptionsJson: String): String {
+        fun generic(url: String, classesJson: String, idsJson: String, exceptionsJson: String): String {
             if (!Prefs.adblockEnabled || handle == 0L) return "[]"
+            if (offFor(url)) return "[]"
             val c = jsonArray(classesJson); val i = jsonArray(idsJson); val e = jsonArray(exceptionsJson)
             return lock.read { if (handle != 0L) AdblockNative.hiddenClassIdSelectors(handle, c, i, e) else "[]" }
         }

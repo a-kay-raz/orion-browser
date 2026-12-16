@@ -618,6 +618,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val prev = face
         face = f
         if (prev != f) {
+            if (prev == Face.FIND) host.islandFindClosed()  // highlights don't outlive the find bar
             faces[prev]?.let { v ->
                 v.animate().cancel()
                 v.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setStartDelay(0).setDuration(110)
@@ -883,7 +884,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var vt: VelocityTracker? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private val longPress = Runnable {
-        if (!moved) { Haptics.long(card); host.islandOpenActions() }
+        // an ASK (or any big face) may have opened since the finger went down:
+        // opening actions over it would orphan its pending answer
+        if (!moved && !face.big) { Haptics.long(card); host.islandOpenActions() }
     }
 
     /** Something over the page (a peek) answers the pill's tap (0), swipe up (1), down (2) or sideways (3) first. */
@@ -1258,7 +1261,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (android.os.Build.VERSION.SDK_INT >= 28) setSpan(android.text.style.TypefaceSpan(Kit.FUNKY), 0, 5, 0)
         }
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        flashWidth = (flashText.paint.measureText(flashText.text.toString()) + dp(22f + 8f + 44f)).coerceIn(dp(120f), sw - dp(80f))
+        flashWidth = (flashText.paint.measureText(flashText.text.toString()) + dp(22f + 8f + 44f)).coerceIn(dp(120f), (sw - dp(80f)).coerceAtLeast(dp(120f)))
         main.removeCallbacks(unflash)
         setFace(Face.FLASH)
         // the page lands: big and tilted, then settles with a bounce; the words slide in after it
@@ -1290,7 +1293,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         flashIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         val sw = resources.displayMetrics.widthPixels.toFloat()
         val iconW = if (res != null) dp(25f) else 0f
-        flashWidth = (flashText.paint.measureText(msg) + iconW + dp(44f)).coerceIn(dp(120f), sw - dp(80f))
+        flashWidth = (flashText.paint.measureText(msg) + iconW + dp(44f)).coerceIn(dp(120f), (sw - dp(80f)).coerceAtLeast(dp(120f)))
         main.removeCallbacks(unflash)
         setFace(Face.FLASH)
         main.postDelayed(unflash, 1600)

@@ -53,10 +53,18 @@ try{var dn=Object.create(null);Object.defineProperty(w,'${DL}n',{value:function(
 var note=function(a){if(a&&a.download&&a.href)dn[a.href]=a.download};var A=HTMLAnchorElement.prototype,ac=A.click,ad=EventTarget.prototype.dispatchEvent;
 A.click=function(){note(this);return ac.apply(this,arguments)};A.dispatchEvent=function(e){if(e&&e.type==='click')note(this);return ad.apply(this,arguments)};
 document.addEventListener('click',function(e){note(e.target&&e.target.closest&&e.target.closest('a[download]'))},true)}catch(e){}
+try{
 ${asset("cosmetic.js")}
+}catch(e){}
+try{
 ${asset("media.js")}
+}catch(e){}
+try{
 ${asset("scroll.js")}
+}catch(e){}
+try{
 ${asset("focus.js")}
+}catch(e){}
 })();"""
     }
 
@@ -66,9 +74,16 @@ ${asset("focus.js")}
 
     private lateinit var amoledTemplate: String
 
-    /** Dark pages: pure black AMOLED webpages (assets/amoled.js), applied at once if [on]. */
+    /**
+     * Dark pages: pure black AMOLED webpages (assets/amoled.js), applied at once if [on].
+     * When off, the registered document-start script is a no-op: flipping the toggle on
+     * re-registers the full script and runs it on the showing page (applyDarkPages), and
+     * flipping off removes it through the window toggle. The full script at document
+     * start is only needed while on, to paint black before first paint (no flash).
+     */
     fun amoled(on: Boolean): String =
-        amoledTemplate.replace("__AMOLED_NAME__", AMOLED).replace("__AMOLED_ON__", on.toString())
+        if (!on) ";"
+        else amoledTemplate.replace("__AMOLED_NAME__", AMOLED).replace("__AMOLED_ON__", "true")
 
     fun toggleMediaJs() = TOGGLE_MEDIA_JS_FMT.format(TOGGLE, TOGGLE)
 }

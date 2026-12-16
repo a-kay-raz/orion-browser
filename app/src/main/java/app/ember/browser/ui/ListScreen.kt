@@ -277,11 +277,15 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         items.addAll(if (mode == "bookmarks") Db.bookmarks(q) else Db.history(q))
         rows.clear()
         if (mode == "bookmarks") items.forEach { rows += Row.Visit(it) }
-        else items.groupBy { dayLabel(it.time) }.forEach { (day, list) ->
-            rows += Row.Day(day, list.size)
-            buildTree(list)
-        }
+        else items.groupBy { startOfDay(java.util.Calendar.getInstance().apply { timeInMillis = it.time }) }
+            .forEach { (_, list) -> // grouped by the actual date, not the label (weekday names repeat)
+                rows += Row.Day(dayLabel(list[0].time), list.size)
+                buildTree(list)
+            }
         adapter.notifyDataSetChanged()
+        empty.text = if (q.isNotBlank()) "No results for \"$q\""
+            else if (mode == "bookmarks") "No bookmarks yet.\nHold the pill and tap Bookmark to save a page."
+            else "Nothing here yet."
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
     }
 
@@ -310,7 +314,11 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         val url = field(e.url, "Address")
         val lp = { LinearLayout.LayoutParams(-1, dpi(52f)).apply { setMargins(dpi(16f), dpi(8f), dpi(16f), 0) } }
         Sheet(act, "Edit bookmark").add(title, lp()).add(url, lp())
-            .buttons("Cancel", "Save") { Db.renameBookmark(e.id, title.text.toString(), url.text.toString()); reload() }.show()
+            .buttons("Cancel", "Save") {
+                val u = url.text.toString().trim()
+                if (u.isEmpty()) toast("Address can't be empty")
+                else { Db.renameBookmark(e.id, title.text.toString(), u); reload() }
+            }.show()
     }
 
     private fun moreMenu() {
@@ -338,20 +346,22 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         val uri = data?.data ?: return
         if (resultCode != Activity.RESULT_OK) return
-        runCatching {
-            when (requestCode) {
-                REQ_EXPORT -> {
-                    contentResolver.openOutputStream(uri)!!.use { it.write(Db.exportBookmarksHtml().toByteArray()) }
-                    toast("Bookmarks exported")
+        // file + database work off the UI thread; only the toast/reload come back to it
+        Thread {
+            runCatching {
+                when (requestCode) {
+                    REQ_EXPORT -> {
+                        contentResolver.openOutputStream(uri)!!.use { it.write(Db.exportBookmarksHtml().toByteArray()) }
+                        runOnUiThread { toast("Bookmarks exported") }
+                    }
+                    REQ_IMPORT -> {
+                        val html = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+                        val n = Db.importBookmarksHtml(html)
+                        runOnUiThread { toast("Imported $n bookmarks"); reload() }
+                    }
                 }
-                REQ_IMPORT -> {
-                    val html = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
-                    val n = Db.importBookmarksHtml(html)
-                    toast("Imported $n bookmarks")
-                    reload()
-                }
-            }
-        }.onFailure { Toast.makeText(this, "Failed: ${it.message}", Toast.LENGTH_LONG).show() }
+            }.onFailure { e -> runOnUiThread { Toast.makeText(this, "Failed: ${e.message}", Toast.LENGTH_LONG).show() } }
+        }.start()
     }
 
     private fun dpi(v: Float) = dp(v).toInt()
