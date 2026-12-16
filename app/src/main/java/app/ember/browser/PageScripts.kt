@@ -31,6 +31,8 @@ object PageScripts {
     val DL = name()
     /** Hidden window property holding the play/pause function (see media.js). */
     val TOGGLE = name()
+    /** Hidden window property holding the dark-pages on/off function (see amoled.js). */
+    val AMOLED = name()
     private val RAN = name()
 
     /** Runs at document start in every frame. */
@@ -41,6 +43,7 @@ object PageScripts {
         if (::main.isInitialized) return
         fun asset(n: String) = c.assets.open(n).bufferedReader().use { it.readText() }
         paper = asset("paper.js")
+        amoledTemplate = asset("amoled.js")
         main = """(function(){var w=window;if(w['$RAN'])return;try{Object.defineProperty(w,'$RAN',{value:1})}catch(e){}
 var __emberAb=w['$AB'],__emberMedia=w['$MEDIA'],__emberScroll=w['$SCROLL'],__emberToggleKey='$TOGGLE';
 try{delete w['$AB'];delete w['$MEDIA'];delete w['$SCROLL'];
@@ -60,6 +63,12 @@ ${asset("focus.js")}
     const val TOGGLE_MEDIA_JS_FMT = "window['%s']&&window['%s']()"
     /** Websites in the Paper theme: cream paper, black ink (assets/paper.js). */
     lateinit var paper: String; private set
+
+    private lateinit var amoledTemplate: String
+
+    /** Dark pages: pure black AMOLED webpages (assets/amoled.js), applied at once if [on]. */
+    fun amoled(on: Boolean): String =
+        amoledTemplate.replace("__AMOLED_NAME__", AMOLED).replace("__AMOLED_ON__", on.toString())
 
     fun toggleMediaJs() = TOGGLE_MEDIA_JS_FMT.format(TOGGLE, TOGGLE)
 }

@@ -126,6 +126,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var docStartScripts = false
     /** Per-WebView document-start scripts carrying scriptlets for strict-CSP sites. */
     private val scriptletHandles = HashMap<WebView, MutableList<androidx.webkit.ScriptHandler>>()
+    /** Per-WebView document-start dark-pages script, re-registered when the toggle flips. */
+    private val amoledHandles = HashMap<WebView, androidx.webkit.ScriptHandler>()
     private var mobileUA = ""
     private var desktopUA = ""
     private var sessionBlocked = 0L
@@ -282,6 +284,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         tabs.forEach { it.webView?.destroy() }
         scriptletHandles.clear()
+        amoledHandles.clear()
         super.onDestroy()
     }
 
@@ -957,6 +960,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun destroyWebView(w: WebView) {
         scriptletHandles.remove(w)
+        amoledHandles.remove(w)
         (w.parent as? ViewGroup)?.removeView(w)
         w.stopLoading()
         w.destroy()
@@ -1102,9 +1106,23 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         return w
     }
 
+    /**
+     * Dark pages = pure black AMOLED webpages (assets/amoled.js), not WebView's algorithmic
+     * darkening, which only reaches dark grey and shifts colours. The script is registered at
+     * document start for future pages and run/toggled on the page already showing, so flipping
+     * the Settings toggle takes effect without a reload.
+     */
     private fun applyDarkPages(w: WebView) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING))
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(w.settings, Prefs.darkPages)
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(w.settings, false)
+        if (docStartScripts) {
+            amoledHandles.remove(w)?.let { runCatching { it.remove() } }
+            runCatching {
+                amoledHandles[w] = WebViewCompat.addDocumentStartJavaScript(w, PageScripts.amoled(Prefs.darkPages), setOf("*"))
+            }
+        }
+        if (Prefs.darkPages) w.evaluateJavascript(PageScripts.amoled(true), null)
+        else w.evaluateJavascript("window['${PageScripts.AMOLED}']&&window['${PageScripts.AMOLED}'](false)", null)
     }
 
     // ---- scriptlets on strict-CSP sites (see Adblock.isCspOrigin)
@@ -1697,18 +1715,25 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 applyDesktop(t, wantDesktop); view.stopLoading(); view.loadUrl(url); return
             }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null) }
+                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
+                if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null) }
             if (t === current) { island.setReading(false); updateIsland() }
             if (t === peekTab) updatePeek()
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             // Pages that don't paint a background are meant to be on white (like any browser);
-            // Orion's own home page uses the app colour. "Dark pages" darkens the white itself.
-            view.setBackgroundColor(if (url == HOME_URL || Palette.theme == app.ember.browser.ui.Theme.PAPER) Kit.Colors(this@BrowserActivity).bg else Color.WHITE)
+            // Orion's own home page uses the app colour, dark pages pure black.
+            view.setBackgroundColor(when {
+                url == HOME_URL -> Kit.Colors(this@BrowserActivity).bg
+                Prefs.darkPages -> Color.BLACK
+                Palette.theme == app.ember.browser.ui.Theme.PAPER -> Kit.Colors(this@BrowserActivity).bg
+                else -> Color.WHITE
+            })
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null) }
+                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
+                if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null) }
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -1774,6 +1799,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             scriptletHandles.remove(view)
+            amoledHandles.remove(view)
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
             if (t.webView === view) t.webView = null
