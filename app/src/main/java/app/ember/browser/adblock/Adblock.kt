@@ -33,7 +33,7 @@ data class FilterList(val id: String, val name: String, val url: String, val tru
 object Adblock {
     private const val TAG = "EmberAdblock"
     /** Bump when the Rust side changes the serialized format or how lists are parsed. */
-    private const val ENGINE_FORMAT = 4
+    private const val ENGINE_FORMAT = 5
     private const val UPDATE_EVERY_MS = 4L * 24 * 3600 * 1000
     private const val UBO = "https://ublockorigin.github.io/uAssets/filters"
 
@@ -254,7 +254,8 @@ object Adblock {
             accept.startsWith("image/") || ext in IMG -> "image"
             ext == "js" || ext == "mjs" -> "script"
             ext in FONT -> "font"
-            ext in MEDIA || accept.startsWith("video/") || accept.startsWith("audio/") ||
+            ext in MEDIA || path.contains("videoplayback") || (req.url.host?.contains("googlevideo.com") == true) ||
+                accept.startsWith("video/") || accept.startsWith("audio/") ||
                 accept.contains("mpegurl") || accept.contains("dash+xml") -> "media"
             accept.startsWith("text/html") -> "sub_frame"
             h.containsKey("X-Requested-With") -> "xmlhttprequest"

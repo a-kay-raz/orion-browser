@@ -171,6 +171,11 @@ object Prefs {
         get() = p.getBoolean("mediaPopup", true)
         set(v) = p.edit().putBoolean("mediaPopup", v).apply()
 
+    /** Asked once for the media notification permission (Android 13+), never nagged again. */
+    var askedMediaNotifications: Boolean
+        get() = p.getBoolean("askedMediaNotif", false)
+        set(v) = p.edit().putBoolean("askedMediaNotif", v).apply()
+
     /** The pill shrinks out of the way while you scroll down a page. */
     var shrinkWhileReading: Boolean
         get() = p.getBoolean("shrinkReading", true)

@@ -142,6 +142,9 @@
       return;
     }
     if (on) {
+      // YouTube's player owns its <video> (MSE + its own DOM): lifting it out breaks playback
+      // for good. Hold it playing and let PiP show the page; the player sits at the top.
+      if (/(^|\.)youtube\.com$/.test(location.hostname)) { hold(true); return; }
       var v = last instanceof HTMLVideoElement ? last : all().filter(function (x) { return x instanceof HTMLVideoElement && !x.paused; })[0];
       if (!v) return;
       popped = v; oldCss = v.style.cssText; hold(true);
@@ -159,7 +162,8 @@
       de.appendChild(v);
       // the move (or the site's own player reacting to it) can pause it: keep it going
       if (was) [60, 500].forEach(function (d) { setTimeout(function () { if (popped === v && v.paused) v.play().catch(function () {}); }, d); });
-    } else if (popped) {
+    } else if (/(^|\.)youtube\.com$/.test(location.hostname)) { hold(false); }
+    else if (popped) {
       var p = popped; popped = null; hold(false);
       var going = !p.paused;
       if (home && home[0]) home[0].insertBefore(p, home[1] && home[1].parentNode === home[0] ? home[1] : null);

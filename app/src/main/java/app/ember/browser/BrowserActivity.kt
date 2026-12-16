@@ -97,6 +97,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         private const val PERM_WEB = 10
         private const val PERM_GEO = 11
         private const val PERM_STORAGE = 12
+        private const val PERM_NOTIF = 13
         private const val INCOGNITO_PROFILE = "incognito"
 
         fun ensureStoragePermission(a: Activity): Boolean {
@@ -468,7 +469,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val title = (Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }
         island.setMedia(title, sub, mediaPlaying, m.color, m.letter, m.favicon, m.art)
         // incognito stays off the lock screen
-        if (Prefs.mediaPopup && !m.incognito) MediaService.update(this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon)
+        if (Prefs.mediaPopup && !m.incognito) {
+            if (mediaPlaying && Build.VERSION.SDK_INT >= 33 &&
+                checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+                !Prefs.askedMediaNotifications) {
+                Prefs.askedMediaNotifications = true
+                requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_NOTIF)
+            }
+            MediaService.update(this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon)
+        }
         else MediaService.stop(this)
     }
 
@@ -995,17 +1004,22 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             captureThumb(p)
             p.screen?.let { sc -> if (p !== t) { sc.onHide(); webContainer.removeView(sc.root) } }
             p.webView?.let { w ->
-                // Keep a tab that is playing media running in the background.
-                if (p !== mediaTab) w.onPause()
-                webContainer.removeView(w)
+                // Keep a tab that is playing media running in the background: not paused, and
+                // still attached (invisible) — a detached WebView's renderer suspends media.
+                if (p === mediaTab && mediaPlaying) w.visibility = View.INVISIBLE
+                else { w.onPause(); webContainer.removeView(w) }
             }
         }
         current = t
         t.lastUsed = System.currentTimeMillis()
         if (t.internal != null) { showScreen(t); return }
         val w = ensureWebView(t, loadUrl = true)
-        (w.parent as? ViewGroup)?.removeView(w)
-        webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+        if (w.parent !== webContainer) {
+            (w.parent as? ViewGroup)?.removeView(w)
+            webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+        }
+        w.visibility = View.VISIBLE
+        webContainer.bringChildToFront(w)
         w.onResume()
         island.setReading(false)
         if (island.face == Face.FIND) island.rest()

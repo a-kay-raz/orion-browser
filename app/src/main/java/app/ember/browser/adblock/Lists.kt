@@ -23,7 +23,7 @@ object Lists {
                     val name = line.substring(10).trim()
                     include(name)?.let { out.append(preprocess(it, depth + 1, include)).append('\n') }
                 }
-                on() -> out.append(line).append('\n')
+                on() && !adguardOnly(line) -> out.append(line).append('\n')
             }
         }
         return out.toString()
@@ -44,5 +44,18 @@ object Lists {
             var v = and(); while (t.getOrNull(i) == "||") { i++; v = and() || v }; return v
         }
         return or()
+    }
+
+    // AdGuard-only modifiers ($app=, $network, $replace=, $cookie=, $stealth, $header=,
+    // $dnsrewrite=) target other Android apps / AdGuard's own engine. adblock-rust does not
+    // know them; a rule it keeps without the modifier becomes a plain block — AdGuard Mobile's
+    // `||youtube.com^$app=com.apkpure.aegon` then blocks every YouTube subresource and the
+    // video never plays. Drop such network rules whole; cosmetic rules are untouched.
+    private val ADGUARD_ONLY =
+        Regex("""(?:\$|,)(app|network|replace|cookie|stealth|header|dnsrewrite|extension)(=|,|$)""")
+
+    fun adguardOnly(line: String): Boolean {
+        if (line.startsWith("!") || "##" in line || "#@#" in line || "#?#" in line) return false
+        return ADGUARD_ONLY.containsMatchIn(line)
     }
 }
