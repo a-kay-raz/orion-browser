@@ -857,6 +857,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun askDownload(name: String, go: () -> Unit) =
         island.ask("⬇", name, "Download this file?", "Cancel", "Download") { if (it) go() }
 
+    override fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit) {
+        Sheet(this, name, "Download this file?")
+            .option("In app", "Fast parallel downloading inside OSIRIS", R.drawable.ic_download) { go(false) }
+            .option("External app", "Hand the link to a download app (ADM, 1DM…)", R.drawable.ic_external) { go(true) }
+            .show()
+    }
+
     override fun say(text: String) = island.flash(text)
 
     override fun downloadState(name: String?, progress: Float, sub: String, done: Boolean) {
@@ -2252,6 +2259,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
         val save = { u: String -> t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito) }; Unit }
+        val saveAs = { u: String, m: app.ember.browser.data.DownloadMethod ->
+            t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito, m) }; Unit }
         val tiles = ArrayList<Triple<String, Int, () -> Unit>>()
         if (link != null) {
             if (link.startsWith("http")) tiles += Triple("Peek", R.drawable.ic_tabs) { openPeek(t, link) }
@@ -2287,6 +2296,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (!t.incognito) s.option("Open in incognito tab", null, R.drawable.ic_incognito) { openTab(link, parent = null, incognito = true) }
             s.option("Open in app", null, R.drawable.ic_external) { openExternal(Uri.parse(link), null) }
             s.option("Download link", null, R.drawable.ic_download) { save(link) }
+            // the opposite of the Settings choice, right here (never external from incognito)
+            when (app.ember.browser.data.Prefs.downloadMethod) {
+                app.ember.browser.data.DownloadMethod.IN_APP ->
+                    if (!t.incognito) s.option("Download externally", null, R.drawable.ic_external) {
+                        saveAs(link, app.ember.browser.data.DownloadMethod.EXTERNAL) }
+                app.ember.browser.data.DownloadMethod.EXTERNAL ->
+                    s.option("Download in app", null, R.drawable.ic_download) {
+                        saveAs(link, app.ember.browser.data.DownloadMethod.IN_APP) }
+                app.ember.browser.data.DownloadMethod.ASK -> {
+                    s.option("Download in app", null, R.drawable.ic_download) {
+                        saveAs(link, app.ember.browser.data.DownloadMethod.IN_APP) }
+                    if (!t.incognito) s.option("Download externally", null, R.drawable.ic_external) {
+                        saveAs(link, app.ember.browser.data.DownloadMethod.EXTERNAL) }
+                }
+            }
         }
         if (image != null) {
             if (link != null) {

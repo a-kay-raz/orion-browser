@@ -23,6 +23,7 @@ import app.ember.browser.EmberApp
 import app.ember.browser.R
 import app.ember.browser.adblock.Adblock
 import app.ember.browser.data.Db
+import app.ember.browser.data.DownloadMethod
 import app.ember.browser.data.Prefs
 import app.ember.browser.data.SearchEngine
 
@@ -100,6 +101,9 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         row(R.drawable.ic_key, BLUE, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
         row(R.drawable.ic_refresh, GREEN, "Filter lists", listsStatus()) { Adblock.update(); toast("Updating filter lists…") }
         row(R.drawable.ic_trash, RED, "Clear browsing data", null) { clearData() }
+
+        section()
+        row(R.drawable.ic_download, GREEN, "Downloads", Prefs.downloadMethod.label) { pickDownloadMethod() }
 
         section()
         toggle(R.drawable.ic_home, ORANGE, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
@@ -231,6 +235,19 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun webViewVersion(): String =
         runCatching { WebView.getCurrentWebViewPackage()?.versionName ?: "?" }.getOrDefault("?")
+
+    private fun pickDownloadMethod() {
+        val s = Sheet(act, "Downloads",
+            "Where files download. Blob and data files always stay in app, and incognito downloads never leave OSIRIS.")
+        DownloadMethod.values().forEach { m ->
+            s.option(m.label, m.sub,
+                if (m == DownloadMethod.EXTERNAL) R.drawable.ic_external else R.drawable.ic_download,
+                null, m == Prefs.downloadMethod) {
+                Prefs.downloadMethod = m; build()
+            }
+        }
+        s.show()
+    }
 
     private fun pickEngine() {
         val s = Sheet(act, "Search engine")

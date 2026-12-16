@@ -16,6 +16,8 @@ import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.MimeTypeMap
 import android.webkit.WebView
+import app.ember.browser.data.DownloadMethod
+import app.ember.browser.data.Prefs
 import java.io.File
 
 /**
@@ -26,6 +28,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     interface Ui {
         fun askDownload(name: String, go: () -> Unit)
+        /** Ask-every-time picker: true = external app, false = in app. Dismissed = no download. */
+        fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit)
         fun say(text: String)
         /** progress 0..1, or -1 when unknown. done=true once finished. name=null clears. */
         fun downloadState(name: String?, progress: Float, sub: String, done: Boolean)
@@ -39,27 +43,68 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     /** The last file saved from a blob: (not through the system downloader), for "Open". */
     private var lastBlob: Pair<Uri, String>? = null
 
-    fun start(web: WebView, url: String, userAgent: String?, contentDisposition: String?, mime: String?, incognito: Boolean) {
+    /** [force] overrides the Settings download method (long-press menu); null = follow Settings. */
+    fun start(web: WebView, url: String, userAgent: String?, contentDisposition: String?, mime: String?, incognito: Boolean,
+              force: DownloadMethod? = null) {
         val referer = web.url?.takeIf { it.startsWith("http") }
         // The name the page gave the link (<a download="…">), recorded by the page script.
         web.evaluateJavascript("(function(){try{return window['${PageScripts.DL}n'](" + q(url) + ")}catch(e){return ''}})()") { r ->
             val pageName = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()?.takeIf { it.isNotBlank() }
             val name = FileNames.guess(url, contentDisposition, mime, pageName) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
             when {
+                // blob:/data: exist only inside this page — no external app can fetch them
                 url.startsWith("blob:") -> ui.askDownload(name) { fetchBlob(web, url, name, mime) }
                 url.startsWith("data:") -> ui.askDownload(name) { saveDataUrl(url, name) }
-                else -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) }
+                // incognito never hands the link to another app
+                incognito -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) }
+                else -> when (force ?: Prefs.downloadMethod) {
+                    DownloadMethod.IN_APP -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) }
+                    DownloadMethod.EXTERNAL -> ui.askDownload(name) { external(url, name, userAgent, mime, referer) }
+                    DownloadMethod.ASK -> ui.askDownloadMethod(name) { ext ->
+                        if (ext) external(url, name, userAgent, mime, referer)
+                        else enqueue(url, name, userAgent, mime, incognito, referer)
+                    }
+                }
             }
         }
+    }
+
+    private fun typeOf(name: String, mime: String?) = MimeTypeMap.getSingleton()
+        .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
+        ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() } ?: "*/*"
+
+    /**
+     * Hand the link to another app (ADM, 1DM, a browser…) via the system chooser.
+     * Referer/UA/filename go as the extras download managers read; cookies never leave the app.
+     * No app to take it → fall back to the in-app engine, never lose the download.
+     */
+    private fun external(url: String, name: String, ua: String?, mime: String?, referer: String?) {
+        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(url), typeOf(name, mime))
+            .addCategory(Intent.CATEGORY_BROWSABLE)
+        referer?.let { intent.putExtra("Referer", it); intent.putExtra("referer", it) }
+        ua?.let { intent.putExtra("User-Agent", it); intent.putExtra("userAgent", it) }
+        intent.putExtra("filename", name); intent.putExtra("fileName", name)
+        intent.putExtra(Intent.EXTRA_TITLE, name)
+        val handlers = runCatching {
+            activity.packageManager.queryIntentActivities(intent, 0)
+                .filter { it.activityInfo.packageName != activity.packageName }
+        }.getOrDefault(emptyList())
+        if (handlers.isEmpty()) {
+            ui.say("No download app found — downloading in app")
+            enqueue(url, name, ua, mime, false, referer); return
+        }
+        runCatching { activity.startActivity(Intent.createChooser(intent, "Download with")) }
+            .onFailure {
+                ui.say("No download app found — downloading in app")
+                enqueue(url, name, ua, mime, false, referer)
+            }
     }
 
     private fun enqueue(url: String, name: String, ua: String?, mime: String?, incognito: Boolean, referer: String?) {
         if (Build.VERSION.SDK_INT < 29 && !BrowserActivity.ensureStoragePermission(activity)) {
             ui.say("Allow storage access, then try again"); return
         }
-        val type = android.webkit.MimeTypeMap.getSingleton()
-            .getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-            ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() } ?: "*/*"
+        val type = typeOf(name, mime)
         // cookies only outside incognito, as before; hosts often refuse without UA/Referer
         val cookie = if (incognito) null else CookieManager.getInstance().getCookie(url)
         val j = FastDownloads.start(activity, url, name, type, ua, cookie, referer, incognito)

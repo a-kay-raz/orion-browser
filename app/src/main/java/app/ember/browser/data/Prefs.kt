@@ -22,6 +22,13 @@ enum class SearchEngine(
     CUSTOM("Custom", "", "", 0xFF8E8E93.toInt(), "🔍", "");
 }
 
+/** Where downloads go: the fast in-app engine, another app (ADM, 1DM…), or ask each time. */
+enum class DownloadMethod(val label: String, val sub: String) {
+    IN_APP("In app", "Fast parallel downloading inside OSIRIS"),
+    EXTERNAL("External app", "Hand the link to a download app (ADM, 1DM…)"),
+    ASK("Ask every time", "Choose in app or external for each download"),
+}
+
 object Prefs {
     private lateinit var p: SharedPreferences
 
@@ -153,6 +160,11 @@ object Prefs {
     var httpsFirst: Boolean
         get() = p.getBoolean("httpsFirst", true)
         set(v) = p.edit().putBoolean("httpsFirst", v).apply()
+
+    /** Download method (Settings → Downloads). Default in-app, as before. */
+    var downloadMethod: DownloadMethod
+        get() = runCatching { DownloadMethod.valueOf(p.getString("downloadMethod", "IN_APP")!!) }.getOrDefault(DownloadMethod.IN_APP)
+        set(v) = p.edit().putString("downloadMethod", v.name).apply()
 
     /** Media keeps playing in the background with a notification, and videos pop out when you leave. */
     var mediaPopup: Boolean
