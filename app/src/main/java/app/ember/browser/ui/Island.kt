@@ -248,10 +248,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         visibility = INVISIBLE
     }
     private val navTile = FrameLayout(ctx).apply {
-        // The selected-item glass bubble of the reference bar, around the back arrow.
-        if (Palette.glass) background = Glass(ctx.dp(1f), rim = true).apply {
-            setColor(Palette.RAISED); cornerRadius = ctx.dp(TILE_H / 2)
-        }
+        // No box behind the back arrow in any theme: just the plain icon in the pill.
+        // The tile keeps its size, so the tap area and press spring stay as they were.
         addView(navBack, FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
         addView(slotExtra, FrameLayout.LayoutParams(-1, -1))
     }
