@@ -7,7 +7,22 @@ import android.database.sqlite.SQLiteOpenHelper
 
 data class Entry(val id: Long, val url: String, val title: String, val time: Long, val parent: String? = null)
 
-/** History and bookmarks in one small SQLite database. */
+data class ExtRow(
+    val id: String,
+    val kind: String,
+    val name: String,
+    val version: String,
+    val description: String,
+    val sourceUrl: String?,
+    val enabled: Boolean,
+    val incognito: Boolean,
+    val manifestJson: String,
+    val entryPath: String,
+    val installedAt: Long,
+    val updatedAt: Long,
+)
+
+/** History, bookmarks, and installed extensions in one small SQLite database. */
 object Db {
     private lateinit var h: Helper
 
@@ -15,16 +30,39 @@ object Db {
         h = Helper(c)
     }
 
-    private class Helper(c: Context) : SQLiteOpenHelper(c, "ember.db", null, 2) {
+    private class Helper(c: Context) : SQLiteOpenHelper(c, "ember.db", null, 3) {
+        override fun onConfigure(db: SQLiteDatabase) {
+            super.onConfigure(db)
+            db.setForeignKeyConstraintsEnabled(true)
+        }
+
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT, visits INTEGER DEFAULT 1, last INTEGER, parent TEXT)")
             db.execSQL("CREATE INDEX history_last ON history(last)")
             db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT, folder TEXT DEFAULT '', created INTEGER)")
+            createExtTables(db)
         }
 
         override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
             // v2: the page each visit was reached from (History's tree)
             if (o < 2) db.execSQL("ALTER TABLE history ADD COLUMN parent TEXT")
+            // v3: installed extensions + key/value storage shared by userscripts and Tier 2 WebExtensions
+            if (o < 3) createExtTables(db)
+        }
+
+        private fun createExtTables(db: SQLiteDatabase) {
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS extensions(" +
+                    "id TEXT PRIMARY KEY, kind TEXT NOT NULL, name TEXT NOT NULL, " +
+                    "version TEXT NOT NULL DEFAULT '', description TEXT NOT NULL DEFAULT '', " +
+                    "source_url TEXT, enabled INTEGER NOT NULL DEFAULT 1, incognito INTEGER NOT NULL DEFAULT 0, " +
+                    "manifest_json TEXT NOT NULL, entry_path TEXT NOT NULL, installed_at INTEGER NOT NULL, updated_at INTEGER NOT NULL)"
+            )
+            db.execSQL(
+                "CREATE TABLE IF NOT EXISTS ext_storage(" +
+                    "ext_id TEXT NOT NULL, k TEXT NOT NULL, v TEXT NOT NULL, " +
+                    "PRIMARY KEY(ext_id, k), FOREIGN KEY(ext_id) REFERENCES extensions(id) ON DELETE CASCADE)"
+            )
         }
     }
 
@@ -127,6 +165,106 @@ object Db {
             db.endTransaction()
         }
         return n
+    }
+
+    // ---------- extensions ----------
+
+    private fun rowToExt(c: android.database.Cursor) = ExtRow(
+        id = c.getString(0), kind = c.getString(1), name = c.getString(2),
+        version = c.getString(3) ?: "", description = c.getString(4) ?: "",
+        sourceUrl = c.getString(5), enabled = c.getInt(6) != 0, incognito = c.getInt(7) != 0,
+        manifestJson = c.getString(8), entryPath = c.getString(9),
+        installedAt = c.getLong(10), updatedAt = c.getLong(11),
+    )
+
+    fun extensions(): List<ExtRow> = h.readableDatabase.rawQuery(
+        "SELECT id,kind,name,version,description,source_url,enabled,incognito,manifest_json,entry_path,installed_at,updated_at FROM extensions ORDER BY installed_at ASC",
+        null,
+    ).use { c ->
+        ArrayList<ExtRow>(c.count).apply { while (c.moveToNext()) add(rowToExt(c)) }
+    }
+
+    fun extension(id: String): ExtRow? = h.readableDatabase.rawQuery(
+        "SELECT id,kind,name,version,description,source_url,enabled,incognito,manifest_json,entry_path,installed_at,updated_at FROM extensions WHERE id=? LIMIT 1",
+        arrayOf(id),
+    ).use { c -> if (c.moveToFirst()) rowToExt(c) else null }
+
+    /** Update existing row in place rather than REPLACE so ON DELETE CASCADE never wipes ext_storage. */
+    fun upsertExtension(e: ExtRow) {
+        val db = h.writableDatabase
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("kind", e.kind); put("name", e.name); put("version", e.version)
+                put("description", e.description)
+                if (e.sourceUrl != null) put("source_url", e.sourceUrl) else putNull("source_url")
+                put("enabled", if (e.enabled) 1 else 0); put("incognito", if (e.incognito) 1 else 0)
+                put("manifest_json", e.manifestJson); put("entry_path", e.entryPath)
+                put("installed_at", e.installedAt); put("updated_at", e.updatedAt)
+            }
+            if (db.update("extensions", cv, "id=?", arrayOf(e.id)) == 0) {
+                cv.put("id", e.id)
+                db.insert("extensions", null, cv)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun setExtensionEnabled(id: String, enabled: Boolean) =
+        h.writableDatabase.update("extensions", ContentValues().apply { put("enabled", if (enabled) 1 else 0) }, "id=?", arrayOf(id))
+
+    fun setExtensionIncognito(id: String, incognito: Boolean) =
+        h.writableDatabase.update("extensions", ContentValues().apply { put("incognito", if (incognito) 1 else 0) }, "id=?", arrayOf(id))
+
+    fun deleteExtension(id: String) = h.writableDatabase.delete("extensions", "id=?", arrayOf(id))
+
+    fun extGet(extId: String, keys: List<String>? = null): Map<String, String> {
+        if (keys != null && keys.isEmpty()) return emptyMap()
+        val out = LinkedHashMap<String, String>()
+        if (keys == null) {
+            h.readableDatabase.rawQuery("SELECT k,v FROM ext_storage WHERE ext_id=? ORDER BY k", arrayOf(extId)).use { c ->
+                while (c.moveToNext()) out[c.getString(0)] = c.getString(1)
+            }
+            return out
+        }
+        val db = h.readableDatabase
+        for (chunk in keys.chunked(200)) {
+            val ph = chunk.joinToString(",") { "?" }
+            val args = arrayOf(extId) + chunk.toTypedArray()
+            db.rawQuery("SELECT k,v FROM ext_storage WHERE ext_id=? AND k IN ($ph)", args).use { c ->
+                while (c.moveToNext()) out[c.getString(0)] = c.getString(1)
+            }
+        }
+        return out
+    }
+
+    fun extSet(extId: String, entries: Map<String, String>) {
+        if (entries.isEmpty()) return
+        val db = h.writableDatabase
+        db.beginTransaction()
+        try {
+            for ((k, v) in entries) {
+                val cv = ContentValues().apply { put("ext_id", extId); put("k", k); put("v", v) }
+                db.insertWithOnConflict("ext_storage", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
+    }
+
+    fun extRemove(extId: String, keys: List<String>) {
+        if (keys.isEmpty()) return
+        val db = h.writableDatabase
+        db.beginTransaction()
+        try {
+            for (k in keys) db.delete("ext_storage", "ext_id=? AND k=?", arrayOf(extId, k))
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
+        }
     }
 
     private fun esc(s: String) = s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")

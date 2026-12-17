@@ -181,6 +181,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         PageScripts.load(this)
         docStartScripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         Adblock.onEngineChanged = { refreshScriptlets() }
+        app.ember.browser.ext.Extensions.onDocStartStorageChanged = { extId ->
+            runOnUiThread { app.ember.browser.ext.Extensions.refreshStorageScripts(extId, tabs, docStartScripts) }
+        }
+        app.ember.browser.ext.Extensions.onOpenTabRequest = { url, active ->
+            openTab(url, parent = current, incognito = current?.incognito == true, select = active)
+        }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
         val chrome = Regex("Chrome/[\\d.]+").find(def)?.value ?: "Chrome/130.0.0.0"
@@ -339,6 +345,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onDestroy() {
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
+        app.ember.browser.ext.Extensions.onDocStartStorageChanged = null
+        app.ember.browser.ext.Extensions.onOpenTabRequest = null
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
@@ -346,7 +354,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         downloads.destroy()
         tabs.forEach {
             it.screen?.let { sc -> sc.onHide(); sc.onDestroy() }
-            it.webView?.destroy()
+            it.webView?.let { w -> app.ember.browser.ext.Extensions.detach(w); w.destroy() }
         }
         scriptletHandles.clear()
         super.onDestroy()
@@ -1050,6 +1058,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun destroyWebView(w: WebView) {
         scriptletHandles.remove(w)
+        app.ember.browser.ext.Extensions.detach(w)
         (w.parent as? ViewGroup)?.removeView(w)
         w.stopLoading()
         w.destroy()
@@ -1059,6 +1068,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val idx = tabs.indexOf(t)
         if (idx < 0) return
         tabs.removeAt(idx)
+        app.ember.browser.ext.Extensions.onTabClosed(t.id)
         if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
         t.webView?.let { destroyWebView(it) }
         t.webView = null; t.saved = null
@@ -1154,6 +1164,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (Palette.theme == app.ember.browser.ui.Theme.PAPER) WebViewCompat.addDocumentStartJavaScript(w, PageScripts.paper, setOf("*"))
             attachScriptlets(w)
         }
+        app.ember.browser.ext.Extensions.attach(w, t, docStartScripts)
         applyDarkPages(w)
         w.settings.textZoom = Prefs.textZoomFor(t.host)
         w.webViewClient = Client(t)
@@ -1742,6 +1753,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            app.ember.browser.ext.Extensions.onPageStarted(t)
             val sameHost = Uri.parse(url).host == t.host
             t.url = url; t.pageUrl = url
             t.blocked.set(0)
@@ -1758,7 +1770,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 applyDesktop(t, wantDesktop); view.stopLoading(); view.loadUrl(url); return
             }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null) }
+                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
+                app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
             if (t === current) { island.setReading(false); updateIsland() }
             if (t === peekTab) updatePeek()
         }
@@ -1769,7 +1782,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             view.setBackgroundColor(if (url == HOME_URL || Palette.theme == app.ember.browser.ui.Theme.PAPER) Kit.Colors(this@BrowserActivity).bg else Color.WHITE)
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null) }
+                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
+                app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -1808,6 +1822,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
+            app.ember.browser.ext.Extensions.intercept(req, t.incognito)?.let { return it }
             val r = Adblock.intercept(req, t.pageUrl) ?: return null
             t.blocked.incrementAndGet()
             sessionBlocked.incrementAndGet()
@@ -1835,6 +1850,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             scriptletHandles.remove(view)
+            app.ember.browser.ext.Extensions.detach(view)
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
             if (t.webView === view) t.webView = null

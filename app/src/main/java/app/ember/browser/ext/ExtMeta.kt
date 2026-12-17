@@ -1,0 +1,596 @@
+package app.ember.browser.ext
+
+import java.net.URI
+import java.security.MessageDigest
+import java.util.Locale
+
+/** Pure Kotlin metadata parser, matcher, security filters, and JS wrapper builder (JVM-testable). */
+object ExtMeta {
+
+    const val SNAPSHOT_MAX_BYTES = 64 * 1024
+    const val EXT_VIRTUAL_HOST_SUFFIX = ".ext.osiris.invalid"
+
+    val SUPPORTED_GRANTS = setOf(
+        "none",
+        "unsafeWindow",
+        "GM_getValue", "GM.getValue",
+        "GM_setValue", "GM.setValue",
+        "GM_deleteValue", "GM.deleteValue",
+        "GM_listValues", "GM.listValues",
+        "GM_addValueChangeListener", "GM_removeValueChangeListener",
+        "GM_addStyle",
+        "GM_registerMenuCommand", "GM.registerMenuCommand",
+        "GM_unregisterMenuCommand",
+        "GM_getResourceText", "GM_getResourceURL", "GM.getResourceUrl",
+        "GM_xmlhttpRequest", "GM.xmlHttpRequest",
+        "GM_openInTab", "GM.openInTab",
+        "GM_setClipboard", "GM.setClipboard",
+        "GM_info",
+    )
+
+    data class ResourceSpec(
+        val name: String,
+        val url: String,
+        val expectedSha256: String? = null,
+    )
+
+    data class RequireSpec(
+        val url: String,
+        val expectedSha256: String? = null,
+    )
+
+    data class ParsedMeta(
+        val kind: String,
+        val name: String,
+        val namespace: String,
+        val version: String,
+        val description: String,
+        val author: String,
+        val homepage: String,
+        val matches: List<String>,
+        val includes: List<String>,
+        val excludes: List<String>,
+        val excludeMatches: List<String>,
+        val runAt: String,
+        val injectInto: String,
+        val noFrames: Boolean,
+        val grants: List<String>,
+        val connects: List<String>,
+        val requires: List<RequireSpec>,
+        val resources: List<ResourceSpec>,
+        val webAccessible: List<String>,
+        val warnings: List<String>,
+        val body: String,
+    ) {
+        val runsInPageWorld: Boolean
+            get() = injectInto == "page" || (injectInto != "content" && "unsafeWindow" in grants)
+    }
+
+    /** Parse a .user.js (==UserScript==) or .user.css (==UserStyle==) script and collect warnings. */
+    fun parse(raw: String, fallbackName: String = "Untitled script", isStyleHint: Boolean = false): ParsedMeta {
+        val text = raw.removePrefix("\uFEFF")
+        val us = Regex("==UserScript==([\\s\\S]*?)==/UserScript==").find(text)
+        val css = if (us == null) Regex("==UserStyle==([\\s\\S]*?)==/UserStyle==").find(text) else null
+        val kind = if (css != null || (us == null && isStyleHint)) "userstyle" else "userscript"
+        val block = (us ?: css)?.groupValues?.get(1).orEmpty()
+
+        var name = ""; var ns = ""; var ver = ""; var desc = ""; var author = ""; var home = ""
+        var runAt = if (kind == "userstyle") "document-start" else "document-idle"
+        var injectInto = "auto"
+        var noFrames = false
+        val matches = ArrayList<String>()
+        val includes = ArrayList<String>()
+        val excludes = ArrayList<String>()
+        val excludeMatches = ArrayList<String>()
+        val grants = LinkedHashSet<String>()
+        val connects = LinkedHashSet<String>()
+        val requires = ArrayList<RequireSpec>()
+        val resources = ArrayList<ResourceSpec>()
+        val webAccessible = ArrayList<String>()
+        val warnings = ArrayList<String>()
+
+        for (line in block.lineSequence()) {
+            val m = Regex("^\\s*(?://|/\\*|\\*)?\\s*@([A-Za-z0-9_.-]+)(?:\\s+(.*?))?\\s*(?:\\*/)?$").find(line) ?: continue
+            val k = m.groupValues[1].lowercase(Locale.US)
+            val v = m.groupValues[2].trim()
+            when (k) {
+                "name" -> if (name.isEmpty()) name = v
+                "namespace" -> if (ns.isEmpty()) ns = v
+                "version" -> if (ver.isEmpty()) ver = v
+                "description" -> if (desc.isEmpty()) desc = v
+                "author" -> if (author.isEmpty()) author = v
+                "homepage", "homepageurl", "website", "source" -> if (home.isEmpty()) home = v
+                "match" -> if (v.isNotEmpty()) matches += v
+                "include" -> if (v.isNotEmpty()) includes += v
+                "exclude" -> if (v.isNotEmpty()) excludes += v
+                "exclude-match" -> if (v.isNotEmpty()) excludeMatches += v
+                "run-at" -> if (v in setOf("document-start", "document-end", "document-idle")) runAt = v
+                "inject-into" -> if (v in setOf("auto", "page", "content")) injectInto = v
+                "noframes" -> noFrames = true
+                "grant" -> if (v.isNotEmpty()) grants += v
+                "connect" -> if (v.isNotEmpty()) connects += v.lowercase(Locale.US)
+                "web-accessible-resource" -> if (v.isNotEmpty()) webAccessible += v
+                "require" -> {
+                    val req = parseHashSpec(v)
+                    if (!req.first.startsWith("https://", ignoreCase = true)) {
+                        warnings += "Ignored non-HTTPS @require: ${req.first}"
+                    } else {
+                        requires += RequireSpec(req.first, req.second)
+                    }
+                }
+                "resource" -> {
+                    val parts = v.split(Regex("\\s+"), limit = 2)
+                    if (parts.size == 2) {
+                        val res = parseHashSpec(parts[1].trim())
+                        if (!res.first.startsWith("https://", ignoreCase = true)) {
+                            warnings += "Ignored non-HTTPS @resource ${parts[0]}: ${res.first}"
+                        } else {
+                            resources += ResourceSpec(parts[0], res.first, res.second)
+                        }
+                    }
+                }
+            }
+        }
+
+        if (kind == "userstyle" && matches.isEmpty() && includes.isEmpty()) {
+            // Simple @-moz-document extraction for Stylus-style sheets without @match
+            Regex("@-moz-document\\s+([^\\{]+)\\{").findAll(text).forEach { dm ->
+                Regex("domain\\(\\s*[\"']?([^\"')\\s]+)[\"']?\\s*\\)").findAll(dm.groupValues[1]).forEach {
+                    matches += "*://*.${it.groupValues[1]}/*"
+                }
+                Regex("url-prefix\\(\\s*[\"']?(https?://[^\"')\\s]+)[\"']?\\s*\\)").findAll(dm.groupValues[1]).forEach {
+                    matches += "${it.groupValues[1]}*"
+                }
+            }
+        }
+        if (matches.isEmpty() && includes.isEmpty()) {
+            matches += "*://*/*"
+            warnings += "Runs on all websites (no @match specified)"
+        }
+        for (g in grants) {
+            if (g !in SUPPORTED_GRANTS) warnings += "Unsupported @grant: $g"
+        }
+        if ("*" in connects) warnings += "Allows cross-site requests to any host (@connect *)"
+        if (injectInto == "page" || (injectInto != "content" && "unsafeWindow" in grants)) {
+            warnings += "Requests access to page JavaScript context (unsafeWindow)"
+        }
+        if (name.isBlank()) name = fallbackName
+        if ("none" in grants && grants.size > 1) grants.remove("none")
+        if ("unsafeWindow" in grants && grants.size == 1) grants += "GM_info"
+
+        return ParsedMeta(
+            kind = kind, name = name, namespace = ns, version = ver, description = desc,
+            author = author, homepage = home, matches = matches, includes = includes,
+            excludes = excludes, excludeMatches = excludeMatches, runAt = runAt,
+            injectInto = injectInto, noFrames = noFrames, grants = grants.toList(),
+            connects = connects.toList(), requires = requires, resources = resources,
+            webAccessible = webAccessible, warnings = warnings.distinct(), body = text,
+        )
+    }
+
+    /** Extract optional `#sha256=<hex|b64>` / `#sri=sha256-...` pin from @require/@resource URL. */
+    fun parseHashSpec(rawUrl: String): Pair<String, String?> {
+        val hashIdx = rawUrl.indexOf('#')
+        if (hashIdx < 0) return rawUrl to null
+        val base = rawUrl.substring(0, hashIdx)
+        val frag = rawUrl.substring(hashIdx + 1)
+        val m = Regex("(?:sha256|sha-256)[=:-]([A-Za-z0-9+/=_-]+)", RegexOption.IGNORE_CASE).find(frag)
+            ?: return rawUrl to null
+        val rawHash = m.groupValues[1]
+        val hex = when {
+            rawHash.length == 64 && rawHash.all { it in '0'..'9' || it in 'a'..'f' || it in 'A'..'F' } ->
+                rawHash.lowercase(Locale.US)
+            else -> runCatching {
+                val decoded = java.util.Base64.getDecoder().decode(rawHash.replace('-', '+').replace('_', '/'))
+                if (decoded.size == 32) decoded.joinToString("") { "%02x".format(it) } else null
+            }.getOrNull()
+        }
+        return (if (hex != null) base else rawUrl) to hex
+    }
+
+    fun sha256Hex(bytes: ByteArray): String =
+        MessageDigest.getInstance("SHA-256").digest(bytes).joinToString("") { "%02x".format(it) }
+
+    /** Convert @match/@include patterns into AndroidX WebView `allowedOriginRules` (exact schemes or "*"). */
+    fun originRulesFor(matches: List<String>, includes: List<String>): Set<String> {
+        val rules = LinkedHashSet<String>()
+        for (pat in matches + includes) {
+            val p = pat.trim()
+            if (p.isEmpty()) continue
+            if (p == "*" || p == "<all_urls>" || (p.startsWith("/") && p.endsWith("/"))) return setOf("*")
+            val schemeEnd = p.indexOf("://")
+            if (schemeEnd <= 0) return setOf("*")
+            val scheme = p.substring(0, schemeEnd).lowercase(Locale.US)
+            val rest = p.substring(schemeEnd + 3)
+            val slash = rest.indexOf('/')
+            val hostPort = (if (slash >= 0) rest.substring(0, slash) else rest).lowercase(Locale.US)
+            val host = hostPort.substringBefore(':')
+            val port = if (':' in hostPort) ":" + hostPort.substringAfter(':') else ""
+            if (host.isEmpty() || host == "*" || port.contains('*')) return setOf("*")
+            val innerHost = if (host.startsWith("*.")) host.substring(2) else host
+            // WebView only supports wildcard on the leftmost subdomain label ("*.example.com").
+            if (innerHost.contains('*')) return setOf("*")
+            val normHost = (if (host.startsWith("*.")) "*.$innerHost" else innerHost) + port
+            when (scheme) {
+                "http", "https" -> rules += "$scheme://$normHost"
+                "*" -> {
+                    rules += "http://$normHost"
+                    rules += "https://$normHost"
+                }
+                else -> return setOf("*")
+            }
+        }
+        return if (rules.isEmpty()) setOf("*") else rules
+    }
+
+    /** Exact URL matching used by both JS match rules and Kotlin origin validation. */
+    fun matchesUrl(url: String, matches: List<String>, includes: List<String>, excludes: List<String>, excludeMatches: List<String>): Boolean {
+        val hit = matches.any { matchPattern(it, url) } || includes.any { includePattern(it, url) }
+        if (!hit) return false
+        if (excludeMatches.any { matchPattern(it, url) }) return false
+        if (excludes.any { includePattern(it, url) }) return false
+        return true
+    }
+
+    fun matchPattern(pattern: String, url: String): Boolean {
+        val p = pattern.trim()
+        if (p == "<all_urls>") return url.startsWith("http://") || url.startsWith("https://")
+        val schemeEnd = p.indexOf("://")
+        if (schemeEnd <= 0) return false
+        val pScheme = p.substring(0, schemeEnd)
+        val rest = p.substring(schemeEnd + 3)
+        val slash = rest.indexOf('/')
+        val pHost = if (slash >= 0) rest.substring(0, slash) else rest
+        val pPath = if (slash >= 0) rest.substring(slash) else "/*"
+
+        val u = runCatching { URI(url) }.getOrNull() ?: return false
+        val uScheme = u.scheme?.lowercase(Locale.US) ?: return false
+        val uHost = u.host?.lowercase(Locale.US) ?: return false
+        when (pScheme.lowercase(Locale.US)) {
+            "*" -> if (uScheme != "http" && uScheme != "https") return false
+            else -> if (uScheme != pScheme.lowercase(Locale.US)) return false
+        }
+        val lh = pHost.lowercase(Locale.US).substringBefore(':')
+        val hostOk = when {
+            lh == "*" -> true
+            lh.startsWith("*.") -> {
+                val base = lh.substring(2)
+                uHost == base || uHost.endsWith(".$base")
+            }
+            else -> uHost == lh
+        }
+        if (!hostOk) return false
+        val uPath = (u.rawPath ?: "/") + (u.rawQuery?.let { "?$it" } ?: "")
+        return globMatches(pPath, uPath)
+    }
+
+    fun includePattern(pattern: String, url: String): Boolean {
+        val p = pattern.trim()
+        if (p.length >= 2 && p.startsWith("/") && p.endsWith("/")) {
+            return runCatching { Regex(p.substring(1, p.length - 1)).containsMatchIn(url) }.getOrDefault(false)
+        }
+        return globMatches(p, url)
+    }
+
+    private fun globMatches(glob: String, value: String): Boolean {
+        if (glob == "*") return true
+        val rx = buildString {
+            append('^')
+            for (ch in glob) {
+                when (ch) {
+                    '*' -> append(".*")
+                    '?' -> append('.')
+                    '.', '+', '(', ')', '[', ']', '{', '}', '^', '$', '|', '\\' -> append('\\').append(ch)
+                    else -> append(ch)
+                }
+            }
+            append('$')
+        }
+        return Regex(rx).matches(value)
+    }
+
+    /** Block loopback, private LAN, CGNAT, link-local, multicast, unspecified, and IPv4-mapped IPv6. */
+    fun isBlockedIp(addrBytes: ByteArray): Boolean {
+        if (addrBytes.size == 4) {
+            val b0 = addrBytes[0].toInt() and 0xFF
+            val b1 = addrBytes[1].toInt() and 0xFF
+            return when {
+                b0 == 0 -> true // 0.0.0.0/8
+                b0 == 10 -> true // 10.0.0.0/8
+                b0 == 100 && (b1 and 0xC0) == 64 -> true // 100.64.0.0/10 CGNAT
+                b0 == 127 -> true // 127.0.0.0/8 loopback
+                b0 == 169 && b1 == 254 -> true // 169.254.0.0/16 link-local / cloud metadata
+                b0 == 172 && b1 in 16..31 -> true // 172.16.0.0/12
+                b0 == 192 && b1 == 168 -> true // 192.168.0.0/16
+                b0 >= 224 -> true // 224.0.0.0/4 multicast + 240.0.0.0/4 reserved
+                else -> false
+            }
+        }
+        if (addrBytes.size == 16) {
+            val allZeroPrefix10 = (0..9).all { addrBytes[it].toInt() == 0 }
+            // IPv4-mapped ::ffff:a.b.c.d or IPv4-compatible ::a.b.c.d
+            if (allZeroPrefix10 && (
+                    (addrBytes[10].toInt() and 0xFF) == 0xFF && (addrBytes[11].toInt() and 0xFF) == 0xFF ||
+                        addrBytes[10].toInt() == 0 && addrBytes[11].toInt() == 0
+                    )
+            ) {
+                val tail4 = addrBytes.copyOfRange(12, 16)
+                if (addrBytes[10].toInt() == 0 && tail4.all { it.toInt() == 0 }) return true // :: unspecified
+                if (addrBytes[10].toInt() == 0 && tail4[0].toInt() == 0 && tail4[1].toInt() == 0 && tail4[2].toInt() == 0 && (tail4[3].toInt() and 0xFF) == 1) return true // ::1
+                return isBlockedIp(tail4)
+            }
+            val b0 = addrBytes[0].toInt() and 0xFF
+            val b1 = addrBytes[1].toInt() and 0xFF
+            if ((b0 and 0xFE) == 0xFC) return true // fc00::/7 unique local
+            if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true // fe80::/10 link-local
+            if (b0 == 0xFF) return true // ff00::/8 multicast
+            return false
+        }
+        return true
+    }
+
+    /** Canonicalize relative extension asset path, block traversal, and verify web_accessible_resources allowlist. */
+    fun safeAssetRelPath(rawPath: String?, webAccessible: List<String>): String? {
+        if (rawPath.isNullOrEmpty() || webAccessible.isEmpty()) return null
+        if (rawPath.indexOf('\u0000') >= 0 || rawPath.indexOf('\\') >= 0 || rawPath.indexOf('%') >= 0) return null
+        val trimmed = rawPath.trimStart('/')
+        if (trimmed.isEmpty()) return null
+        val segs = trimmed.split('/')
+        if (segs.any { it.isEmpty() || it == "." || it == ".." }) return null
+        val rel = segs.joinToString("/")
+        if (webAccessible.none { globMatches(it.trimStart('/'), rel) }) return null
+        return rel
+    }
+
+    /** Build a capped UTF-8 JSON object string for storage preload. Values are already JSON-encoded strings. */
+    fun capStorageSnapshot(entries: Map<String, String>, maxBytes: Int = SNAPSHOT_MAX_BYTES): Pair<String, Boolean> {
+        val sb = StringBuilder(256)
+        sb.append('{')
+        var used = 2 // {}
+        var first = true
+        var truncated = false
+        for ((k, v) in entries) {
+            val cleanVal = v.ifBlank { "null" }
+            val piece = (if (first) "" else ",") + jsonQuote(k) + ":" + cleanVal
+            val bytes = piece.toByteArray(Charsets.UTF_8).size
+            if (used + bytes > maxBytes) {
+                truncated = true
+                continue
+            }
+            sb.append(piece)
+            used += bytes
+            first = false
+        }
+        sb.append('}')
+        return sb.toString() to truncated
+    }
+
+    fun jsonQuote(s: String): String = buildString(s.length + 2) {
+        append('"')
+        for (ch in s) {
+            when (ch) {
+                '\\' -> append("\\\\")
+                '"' -> append("\\\"")
+                '\b' -> append("\\b")
+                '\u000C' -> append("\\f")
+                '\n' -> append("\\n")
+                '\r' -> append("\\r")
+                '\t' -> append("\\t")
+                '<' -> append("\\u003c") // safe inside <script> or HTML contexts
+                '\u2028' -> append("\\u2028")
+                '\u2029' -> append("\\u2029")
+                else -> if (ch.code < 0x20) append("\\u%04x".format(ch.code)) else append(ch)
+            }
+        }
+        append('"')
+    }
+
+    fun jsonStringList(items: List<String>): String =
+        items.joinToString(",", "[", "]") { jsonQuote(it) }
+
+    fun sanitizeCssToJs(cssText: String): String =
+        "GM_addStyle(${jsonQuote(cssText)});"
+
+    /**
+     * Build JS runner for one extension in its isolated world, or combine multiple scripts for PAGE_WORLD fallback.
+     * Crucially: user code is declared in `_users = [...]` completely outside the runtime closure so `secret`
+     * and the raw WebMessage bridge object are unreachable from any user script.
+     */
+    data class WrapperSpec(
+        val id: String,
+        val secret: String,
+        val name: String,
+        val version: String,
+        val namespace: String,
+        val matches: List<String>,
+        val includes: List<String>,
+        val excludes: List<String>,
+        val excludeMatches: List<String>,
+        val runAt: String,
+        val noFrames: Boolean,
+        val grants: List<String>,
+        val connects: List<String>,
+        val resources: Map<String, Pair<String, String>>, // name -> (text, virtualUrl)
+        val initSnapshotJson: String,
+        val initTruncated: Boolean,
+        val codeWithRequires: String,
+    )
+
+    fun buildScriptBundle(bridgeName: String, deleteFromWindow: Boolean, specs: List<WrapperSpec>): String {
+        if (specs.isEmpty()) return ""
+        val sb = StringBuilder(4096)
+        // Neutral top-level wrapper containing ONLY user code functions: zero bridge or secrets in scope chain!
+        sb.append("(function(){\n")
+        sb.append("var _users = [\n")
+        for ((idx, sp) in specs.withIndex()) {
+            if (idx > 0) sb.append(",\n")
+            sb.append("function(GM_info,GM_getValue,GM_setValue,GM_deleteValue,GM_listValues,GM_addValueChangeListener,GM_removeValueChangeListener,GM_addStyle,GM_registerMenuCommand,GM_unregisterMenuCommand,GM_getResourceText,GM_getResourceURL,GM_xmlhttpRequest,GM_openInTab,GM_setClipboard,unsafeWindow,GM){\n")
+            sb.append(sp.codeWithRequires)
+            sb.append("\n}")
+        }
+        sb.append("\n];\n")
+
+        // Separate sealed runtime IIFE holding the bridge and per-extension secrets:
+        sb.append("(function(users){\n")
+        sb.append("var w=window,d=document,_b=w[").append(jsonQuote(bridgeName)).append("];\n")
+        sb.append("if(!_b)return;\n")
+        if (deleteFromWindow) {
+            sb.append("try{delete w[").append(jsonQuote(bridgeName)).append("];}catch(e){}\n")
+        }
+        sb.append("var _pm=_b.postMessage.bind(_b),_JP=JSON.parse,_JS=JSON.stringify,_P=Promise,_OK=Object.keys,_ce=d.createElement.bind(d),_ael=w.addEventListener.bind(w),_dael=d.addEventListener.bind(d);\n")
+        sb.append("""
+var _seq=1,_pending={},_bySec={};
+_b.onmessage=function(ev){
+  var m=ev.data;if(typeof m==='string'){try{m=_JP(m)}catch(e){return}}
+  if(!m||typeof m!=='object')return;
+  if(m.replyId){var p=_pending[m.replyId];if(p){delete _pending[m.replyId];if(m.err)p.rj(new Error(m.err));else p.rs(m.res)}return}
+  var rt=_bySec[m.sec];if(rt)rt.push(m);
+};
+function _call(sec,op,args){
+  return new _P(function(rs,rj){
+    var id=_seq++;_pending[id]={rs:rs,rj:rj};
+    try{_pm(_JS({id:id,sec:sec,op:op,args:args||null}))}catch(e){delete _pending[id];rj(e)}
+  });
+}
+function _globRx(g){return new RegExp('^'+g.replace(/[.+^${'$'}{}()|[\]\\]/g,'\\${'$'}&').replace(/\*/g,'.*').replace(/\?/g,'.')+'${'$'}')}
+function _matchPat(p,u){
+  p=p.trim();if(p==='<all_urls>')return /^https?:\/\//.test(u);
+  var i=p.indexOf('://');if(i<=0)return false;
+  var ps=p.slice(0,i).toLowerCase(),rest=p.slice(i+3),sl=rest.indexOf('/');
+  var ph=(sl>=0?rest.slice(0,sl):rest).toLowerCase().split(':')[0],pp=sl>=0?rest.slice(sl):'/*';
+  var a;try{a=new URL(u)}catch(e){return false}
+  var us=a.protocol.slice(0,-1).toLowerCase(),uh=a.hostname.toLowerCase();
+  if(ps!=='*'&&us!==ps)return false;if(ps==='*'&&us!=='http'&&us!=='https')return false;
+  var hostOk=ph==='*'||(ph.indexOf('*.')===0?(uh===ph.slice(2)||uh.endsWith('.'+ph.slice(2))):uh===ph);
+  return hostOk&&_globRx(pp).test((a.pathname||'/')+(a.search||''));
+}
+function _incPat(p,u){
+  p=p.trim();if(p.length>=2&&p[0]==='/'&&p[p.length-1]==='/'){try{return new RegExp(p.slice(1,-1)).test(u)}catch(e){return false}}
+  return _globRx(p).test(u);
+}
+function _urlOk(cfg,u){
+  var hit=cfg.m.some(function(p){return _matchPat(p,u)})||cfg.i.some(function(p){return _incPat(p,u)});
+  if(!hit)return false;
+  if(cfg.em.some(function(p){return _matchPat(p,u)}))return false;
+  if(cfg.e.some(function(p){return _incPat(p,u)}))return false;
+  return true;
+}
+function _boot(cfg,fn){
+  if(cfg.nf&&w!==w.top)return;
+  var url='';try{url=w.location.href}catch(e){return}
+  if(!_urlOk(cfg,url))return;
+  var sec=cfg.sec,cache=Object.create(null),trunc=cfg.tr,vSeq=1,vlis={},mSeq=1,mCmds={};
+  function _loadSnap(s,isTrunc){
+    trunc=!!isTrunc;
+    if(!s)return;
+    for(var k in cache)delete cache[k];
+    var ks=_OK(s);for(var j=0;j<ks.length;j++)cache[ks[j]]=s[ks[j]];
+  }
+  if(cfg.ra==='document-start'&&cfg.sn)_loadSnap(cfg.sn,cfg.tr);
+  function _notify(k,ov,nv,remote){
+    var ks=_OK(vlis);
+    for(var j=0;j<ks.length;j++){var l=vlis[ks[j]];if(l&&l.k===k){try{l.fn(k,ov,nv,!!remote)}catch(e){}}}
+  }
+  _bySec[sec]={push:function(m){
+    if(m.push==='menuInvoke'){var cb=mCmds[m.cmdId];if(cb)try{cb()}catch(e){}}
+    else if(m.push==='storageDelta'){
+      var ov=cache[m.key];
+      if(m.del){delete cache[m.key];_notify(m.key,ov,undefined,true)}
+      else{var nv;try{nv=_JP(m.vj)}catch(e){nv=undefined}cache[m.key]=nv;_notify(m.key,ov,nv,true)}
+    }
+  }};
+  var gSet={};for(var gi=0;gi<cfg.g.length;gi++)gSet[cfg.g[gi]]=1;
+  var allowMinimal=cfg.g.length===0||!!gSet['none'];
+  function hasG(a,b){return !!gSet[a]||(b&&!!gSet[b])}
+  var gmInfo={script:{name:cfg.n,version:cfg.v,namespace:cfg.ns,runAt:cfg.ra},scriptHandler:'OSIRIS',version:'1.0'};
+  var getVal=hasG('GM_getValue','GM.getValue')?function(k,def){return (k in cache)?cache[k]:def}:undefined;
+  var setVal=hasG('GM_setValue','GM.setValue')?function(k,v){
+    var ov=cache[k],vj=_JS(v===undefined?null:v);cache[k]=_JP(vj);
+    _notify(k,ov,cache[k],false);
+    return _call(sec,'storage.set',{key:String(k),valueJson:vj}).catch(function(){});
+  }:undefined;
+  var delVal=hasG('GM_deleteValue','GM.deleteValue')?function(k){
+    var ov=cache[k];delete cache[k];
+    _notify(k,ov,undefined,false);
+    return _call(sec,'storage.del',{key:String(k)}).catch(function(){});
+  }:undefined;
+  var listVals=hasG('GM_listValues','GM.listValues')?function(){return _OK(cache)}:undefined;
+  var addVcl=hasG('GM_addValueChangeListener')?function(k,fn){var id=vSeq++;vlis[id]={k:String(k),fn:fn};return id}:undefined;
+  var remVcl=hasG('GM_removeValueChangeListener')?function(id){delete vlis[id]}:undefined;
+  var addStyle=(allowMinimal||hasG('GM_addStyle'))?function(css){
+    var t=String(css==null?'':css);
+    try{var s=_ce('style');s.textContent=t;(d.head||d.documentElement).appendChild(s);if(s.sheet)return s;s.remove()}catch(e){}
+    try{if(typeof CSSStyleSheet!=='undefined'&&d.adoptedStyleSheets){var sh=new CSSStyleSheet();sh.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh]);return {sheet:sh,remove:function(){d.adoptedStyleSheets=d.adoptedStyleSheets.filter(function(x){return x!==sh})}}}}catch(e2){}
+    return null;
+  }:undefined;
+  var regMenu=hasG('GM_registerMenuCommand','GM.registerMenuCommand')?function(cap,cb){
+    var id=mSeq++;mCmds[id]=cb;_call(sec,'menu.register',{cmdId:id,label:String(cap)}).catch(function(){});return id;
+  }:undefined;
+  var unregMenu=hasG('GM_unregisterMenuCommand')?function(id){
+    delete mCmds[id];_call(sec,'menu.unregister',{cmdId:id}).catch(function(){});
+  }:undefined;
+  var resTxt=hasG('GM_getResourceText')?function(n){var r=cfg.res[n];return r?r.t:undefined}:undefined;
+  var resUrl=hasG('GM_getResourceURL','GM.getResourceUrl')?function(n){var r=cfg.res[n];return r?r.u:undefined}:undefined;
+  var xhrFn=hasG('GM_xmlhttpRequest','GM.xmlHttpRequest')?function(d0){
+    return _call(sec,'http.fetch',{url:d0&&d0.url,method:d0&&d0.method||'GET',headers:d0&&d0.headers||{},data:d0&&d0.data,responseType:d0&&d0.responseType||''})
+      .then(function(r){if(d0&&d0.onload)d0.onload(r);return r},function(e){if(d0&&d0.onerror)d0.onerror({error:String(e)});throw e});
+  }:undefined;
+  var openTab=hasG('GM_openInTab','GM.openInTab')?function(u,opt){_call(sec,'tabs.open',{url:String(u),active:!(opt===true||(opt&&opt.active===false))}).catch(function(){})}:undefined;
+  var setClip=hasG('GM_setClipboard','GM.setClipboard')?function(t){_call(sec,'clip.set',{text:String(t)}).catch(function(){})}:undefined;
+  var gmObj={
+    info:gmInfo,
+    getValue:hasG('GM.getValue','GM_getValue')?function(k,def){if(!trunc||(k in cache))return _P.resolve((k in cache)?cache[k]:def);return _call(sec,'storage.get',{key:String(k)}).then(function(r){return r&&r.found?r.val:def})}:undefined,
+    setValue:setVal,deleteValue:delVal,
+    listValues:listVals?function(){if(!trunc)return _P.resolve(_OK(cache));return _call(sec,'storage.list',{}).then(function(r){return (r&&r.keys)||_OK(cache)})}:undefined,
+    registerMenuCommand:regMenu,getResourceUrl:resUrl?function(n){return _P.resolve(resUrl(n))}:undefined,
+    xmlHttpRequest:xhrFn,openInTab:openTab,setClipboard:setClip
+  };
+  function _invoke(){
+    try{fn.call(w,gmInfo,getVal,setVal,delVal,listVals,addVcl,remVcl,addStyle,regMenu,unregMenu,resTxt,resUrl,xhrFn,openTab,setClip,w,gmObj)}catch(e){console.error('[OSIRIS ext]',cfg.n,e)}
+  }
+  var helloP=_call(sec,'hello',{url:url,isTop:w===w.top,wantSnap:cfg.ra!=='document-start'});
+  if(cfg.ra==='document-start'){helloP.catch(function(){});_invoke();return}
+  var ran=false,helloDone=false;
+  function isReady(){var s=d.readyState;return cfg.ra==='document-end'?(s==='interactive'||s==='complete'):(s==='complete')}
+  function tryRun(){if(!ran&&helloDone&&isReady()){ran=true;_invoke()}}
+  helloP.then(function(res){if(res&&res.snap)_loadSnap(res.snap,res.trunc);helloDone=true;tryRun()},function(){helloDone=true;tryRun()});
+  if(!isReady()){
+    if(cfg.ra==='document-end'){_dael('DOMContentLoaded',tryRun,{once:true})}
+    else{_ael('load',tryRun,{once:true})}
+  }
+}
+""".trimIndent())
+
+        for ((idx, sp) in specs.withIndex()) {
+            val resJson = buildString {
+                append('{')
+                var first = true
+                for ((rName, pair) in sp.resources) {
+                    if (!first) append(',')
+                    append(jsonQuote(rName)).append(":{t:").append(jsonQuote(pair.first))
+                        .append(",u:").append(jsonQuote(pair.second)).append('}')
+                    first = false
+                }
+                append('}')
+            }
+            sb.append("_boot({")
+                .append("sec:").append(jsonQuote(sp.secret))
+                .append(",n:").append(jsonQuote(sp.name))
+                .append(",v:").append(jsonQuote(sp.version))
+                .append(",ns:").append(jsonQuote(sp.namespace))
+                .append(",m:").append(jsonStringList(sp.matches))
+                .append(",i:").append(jsonStringList(sp.includes))
+                .append(",e:").append(jsonStringList(sp.excludes))
+                .append(",em:").append(jsonStringList(sp.excludeMatches))
+                .append(",ra:").append(jsonQuote(sp.runAt))
+                .append(",nf:").append(sp.noFrames)
+                .append(",g:").append(jsonStringList(sp.grants))
+                .append(",res:").append(resJson)
+                .append(",sn:").append(if (sp.runAt == "document-start") sp.initSnapshotJson else "null")
+                .append(",tr:").append(sp.initTruncated)
+                .append("},users[").append(idx).append("]);\n")
+        }
+        sb.append("})(_users);\n})();")
+        return sb.toString()
+    }
+}
