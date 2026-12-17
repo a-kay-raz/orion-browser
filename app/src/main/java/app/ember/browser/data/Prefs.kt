@@ -295,6 +295,26 @@ object Prefs {
     fun isHttpOnly(host: String?) = host != null && host in hostSet("httpOnly")
     fun setHttpOnly(host: String) = toggleHost("httpOnly", host, true)
 
+    /** Per-extension user consent for `@connect`-omitted cross-origin XHR targets (true=allow, false=deny, null=ask). */
+    fun extConnectDecision(extId: String, host: String): Boolean? {
+        if (!::p.isInitialized) return null
+        val key = "ext_conn_${extId}_${host.lowercase(java.util.Locale.US)}"
+        return if (p.contains(key)) p.getBoolean(key, false) else null
+    }
+
+    fun setExtConnectDecision(extId: String, host: String, allow: Boolean) {
+        if (!::p.isInitialized) return
+        p.edit().putBoolean("ext_conn_${extId}_${host.lowercase(java.util.Locale.US)}", allow).apply()
+    }
+
+    fun clearExtConnectDecisions(extId: String) {
+        if (!::p.isInitialized) return
+        val prefix = "ext_conn_${extId}_"
+        val e = p.edit()
+        for (k in p.all.keys) if (k.startsWith(prefix)) e.remove(k)
+        e.apply()
+    }
+
     fun searchUrl(query: String): String {
         val enc = java.net.URLEncoder.encode(query, "UTF-8")
         val tpl = if (searchEngine == SearchEngine.CUSTOM && customSearch.contains("%s")) customSearch

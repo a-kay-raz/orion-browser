@@ -70,7 +70,10 @@ object ExtMeta {
         val preprocessor: String = "default",
     ) {
         val runsInPageWorld: Boolean
-            get() = injectInto == "page" || (injectInto != "content" && "unsafeWindow" in grants)
+            get() = kind == "userscript" && (
+                injectInto == "page" ||
+                    (injectInto != "content" && (grants.isEmpty() || "none" in grants || "unsafeWindow" in grants))
+                )
     }
 
     /** Parse a .user.js (==UserScript==) or .user.css (==UserStyle==) script and collect warnings. */
@@ -280,14 +283,17 @@ object ExtMeta {
         includes: List<String>,
         excludes: List<String>,
         excludeMatches: List<String>,
+        pageUrl: String? = null,
     ): Boolean {
         if (originStr == "null" || (!originStr.startsWith("http://", ignoreCase = true) && !originStr.startsWith("https://", ignoreCase = true))) {
             return false
         }
+        val envPage = pageUrl?.takeIf { sameOrigin(originStr, it) }
         val checkUrl = when {
-            op == "hello" -> argsUrl?.takeIf { sameOrigin(originStr, it) } ?: "$originStr/"
+            op == "hello" -> (envPage ?: argsUrl?.takeIf { sameOrigin(originStr, it) }) ?: "$originStr/"
+            envPage != null -> envPage
             storedPageUrl != null && (storedOrigin == null || sameOrigin(originStr, storedOrigin)) -> storedPageUrl
-            argsUrl != null && sameOrigin(originStr, argsUrl) -> argsUrl
+            op != "http.fetch" && argsUrl != null && sameOrigin(originStr, argsUrl) -> argsUrl
             else -> "$originStr/"
         }
         return matchesUrl(checkUrl, matches, includes, excludes, excludeMatches)
@@ -335,13 +341,20 @@ object ExtMeta {
      * Enforce Tampermonkey `@connect` policy on [targetUrl] (scheme http/https only).
      * When `connects` is empty, restricts requests to same-host as [pageUrl] ("self").
      */
-    fun isConnectAllowed(targetUrl: String, pageUrl: String?, connects: List<String>): Boolean {
+    fun isConnectAllowed(
+        targetUrl: String,
+        pageUrl: String?,
+        connects: List<String>,
+        approvedHosts: Set<String> = emptySet(),
+    ): Boolean {
         val tu = runCatching { URI(targetUrl) }.getOrNull() ?: return false
         val scheme = tu.scheme?.lowercase(Locale.US) ?: return false
         if (scheme != "http" && scheme != "https") return false
         val tHost = tu.host?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: return false
         val pHost = pageUrl?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
-        if (connects.isEmpty()) return pHost != null && tHost == pHost
+        if (connects.isEmpty()) {
+            return (pHost != null && tHost == pHost) || tHost in approvedHosts
+        }
         for (rawRule in connects) {
             val rule = rawRule.trim().lowercase(Locale.US)
             if (rule.isEmpty()) continue
@@ -463,6 +476,20 @@ object ExtMeta {
             return false
         }
         return true
+    }
+
+    /**
+     * Validate a pre-connected platform [java.net.Socket] wrapped by `PinnedIpSslFactory`.
+     * Rejects null/private/loopback addresses (closing [s] and throwing [SecurityException]),
+     * and returns `true` only when [s.inetAddress] equals [pinnedIp].
+     */
+    fun checkWrappedSocket(s: java.net.Socket?, pinnedIp: java.net.InetAddress? = null): Boolean {
+        val addr = s?.inetAddress
+        if (addr == null || isBlockedIp(addr.address)) {
+            runCatching { s?.close() }
+            throw SecurityException("Blocked private or invalid IP: ${addr?.hostAddress}")
+        }
+        return pinnedIp == null || addr == pinnedIp
     }
 
     /** Canonicalize relative extension asset path, block traversal, and verify web_accessible_resources allowlist. */
@@ -615,6 +642,13 @@ function _finishXhrRes(r,rt){
     r.response=(rt==='blob')?new Blob([buf]):buf;
   }else if(r&&rt==='json'&&typeof r.responseText==='string'){
     try{r.response=_JP(r.responseText)}catch(e){r.response=null}
+  }else if(r&&rt==='document'&&typeof r.responseText==='string'){
+    try{
+      var mt=r.responseHeaders&&/(?:^|\n)content-type:\s*([^\r\n;]+)/i.exec(r.responseHeaders);
+      var mime=(mt&&/xml/i.test(mt[1])&&!/html/i.test(mt[1]))?'text/xml':'text/html';
+      r.responseXML=new DOMParser().parseFromString(r.responseText,mime);
+      r.response=r.responseXML;
+    }catch(e){r.response=null;r.responseXML=null}
   }else if(r&&r.response===undefined&&r.responseText!==undefined){
     r.response=r.responseText;
   }
@@ -638,26 +672,40 @@ _b.onmessage=function(ev){
   var rt=_bySec[m.sec];if(rt)rt.push(m);
 };
 function _call(sec,op,args,rt){
+  var pu='';try{pu=w.location.href}catch(e){}
   return new _P(function(rs,rj){
     var id=_seq++;_pending[id]={rs:rs,rj:rj,rt:rt||''};
-    try{_pm(_JS({id:id,sec:sec,op:op,args:args||null}))}catch(e){delete _pending[id];rj(e)}
+    try{_pm(_JS({id:id,sec:sec,op:op,pageUrl:pu,args:args||null}))}catch(e){delete _pending[id];rj(e)}
   });
 }
 function _globRx(g,ci){return new RegExp('^'+g.replace(/[.+^${'$'}{}()|[\]\\]/g,'\\${'$'}&').replace(/\*/g,'.*').replace(/\?/g,'.')+'${'$'}',ci?'i':'')}
-function _matchPat(p,u){
+function _matchHost(p,u){
   p=p.trim();if(p==='<all_urls>')return /^https?:\/\//.test(u);
   var i=p.indexOf('://');if(i<=0)return false;
   var ps=p.slice(0,i).toLowerCase(),rest=p.slice(i+3),sl=rest.indexOf('/');
-  var ph=(sl>=0?rest.slice(0,sl):rest).toLowerCase().split(':')[0],pp=sl>=0?rest.slice(sl):'/*';
+  var ph=(sl>=0?rest.slice(0,sl):rest).toLowerCase().split(':')[0];
   var a;try{a=new URL(u)}catch(e){return false}
   var us=a.protocol.slice(0,-1).toLowerCase(),uh=a.hostname.toLowerCase();
   if(ps!=='*'&&us!==ps)return false;if(ps==='*'&&us!=='http'&&us!=='https')return false;
-  var hostOk=ph==='*'||(ph.indexOf('*.')===0?(uh===ph.slice(2)||uh.endsWith('.'+ph.slice(2))):uh===ph);
-  return hostOk&&_globRx(pp).test((a.pathname||'/')+(a.search||''));
+  return ph==='*'||(ph.indexOf('*.')===0?(uh===ph.slice(2)||uh.endsWith('.'+ph.slice(2))):uh===ph);
+}
+function _matchPat(p,u){
+  if(!_matchHost(p,u))return false;
+  p=p.trim();if(p==='<all_urls>')return true;
+  var rest=p.slice(p.indexOf('://')+3),sl=rest.indexOf('/'),pp=sl>=0?rest.slice(sl):'/*';
+  var a=new URL(u);
+  return _globRx(pp).test((a.pathname||'/')+(a.search||''));
 }
 function _incPat(p,u){
   p=p.trim();if(p.length>=2&&p[0]==='/'&&p[p.length-1]==='/'){try{return new RegExp(p.slice(1,-1)).test(u)}catch(e){return false}}
   return _globRx(p,true).test(u);
+}
+function _hostOk(cfg,u){
+  return cfg.m.some(function(p){return _matchHost(p,u)})||cfg.i.some(function(p){
+    p=p.trim();if(!p)return false;
+    if(p[0]==='/'||p.indexOf('://')<0)return true;
+    return _matchHost(p,u);
+  });
 }
 function _urlOk(cfg,u){
   var hit=cfg.m.some(function(p){return _matchPat(p,u)})||cfg.i.some(function(p){return _incPat(p,u)});
@@ -666,10 +714,53 @@ function _urlOk(cfg,u){
   if(cfg.e.some(function(p){return _incPat(p,u)}))return false;
   return true;
 }
+var _spaCbs=[],_spaHooked=false,_spaPoll=0,_lastSpaUrl='';
+function _checkSpaUrl(u){
+  var nu=typeof u==='string'&&u?u:'';
+  if(!nu){try{nu=w.location.href}catch(e){return}}
+  if(!nu||nu===_lastSpaUrl)return;
+  _lastSpaUrl=nu;
+  try{w.dispatchEvent(new CustomEvent('__osiris_spa',{detail:nu}))}catch(_){}
+  for(var i=_spaCbs.length-1;i>=0;i--){
+    var done=false;
+    try{done=_spaCbs[i](nu)===true}catch(_){}
+    if(done)_spaCbs.splice(i,1);
+  }
+  if(_spaCbs.length===0&&_spaPoll){clearInterval(_spaPoll);_spaPoll=0}
+}
+function _watchSpa(cb){
+  _spaCbs.push(cb);
+  if(!_spaPoll){_spaPoll=setInterval(function(){_checkSpaUrl()},450)}
+  if(_spaHooked)return;
+  _spaHooked=true;
+  try{_lastSpaUrl=w.location.href}catch(_){}
+  function sched(u){if(typeof u==='string'&&u)_checkSpaUrl(u);else setTimeout(function(){_checkSpaUrl()},0)}
+  try{
+    if(w.history){
+      var ops=w.history.pushState,ors=w.history.replaceState;
+      if(typeof ops==='function')w.history.pushState=function(){var r=ops.apply(this,arguments);sched();return r};
+      if(typeof ors==='function')w.history.replaceState=function(){var r=ors.apply(this,arguments);sched();return r};
+    }
+  }catch(_){}
+  try{
+    if(w.navigation&&w.navigation.addEventListener){
+      w.navigation.addEventListener('navigate',function(ev){if(ev&&ev.destination&&ev.destination.url)sched(ev.destination.url)});
+      w.navigation.addEventListener('navigatesuccess',function(){sched()});
+    }
+  }catch(_){}
+  _ael('popstate',function(){sched()});
+  _ael('hashchange',function(){sched()});
+  try{
+    if(typeof MutationObserver!=='undefined'){
+      var _hmo=new MutationObserver(function(){sched()});
+      var _ah=function(){try{if(d.head)_hmo.observe(d.head,{childList:true})}catch(_){}};
+      if(d.head)_ah();else _dael('DOMContentLoaded',_ah,{once:true});
+    }
+  }catch(_){}
+}
 function _boot(cfg,fn){
   if(cfg.nf&&w!==w.top)return;
   var url='';try{url=w.location.href}catch(e){return}
-  if(!_urlOk(cfg,url))return;
   var sec=cfg.sec,cache=Object.create(null),trunc=cfg.tr,vSeq=1,vlis={},mSeq=1,mCmds={};
   function _loadSnap(s,isTrunc){
     trunc=!!isTrunc;
@@ -719,21 +810,23 @@ function _boot(cfg,fn){
   var addVcl=hasG('GM_addValueChangeListener')?function(k,fn){var id=vSeq++;vlis[id]={k:String(k),fn:fn};return id}:undefined;
   var remVcl=hasG('GM_removeValueChangeListener')?function(id){delete vlis[id]}:undefined;
   var addStyle=(allowMinimal||hasG('GM_addStyle'))?function(css){
-    var t=String(css==null?'':css);
-    try{
-      if(!d.head&&typeof CSSStyleSheet!=='undefined'&&d.adoptedStyleSheets){
-        var sh0=new CSSStyleSheet();sh0.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh0]);
-        return {sheet:sh0,remove:function(){d.adoptedStyleSheets=d.adoptedStyleSheets.filter(function(x){return x!==sh0})}};
-      }
-    }catch(e0){}
+    var t=String(css==null?'':css),cspBlocked=false;
     try{
       var s=_ce('style');s.textContent=t;
       var p=d.head||d.documentElement;
-      if(p){p.appendChild(s);if(s.sheet)return s;try{s.remove()}catch(_){}}
+      if(p){p.appendChild(s);if(s.sheet)return s;cspBlocked=true;try{s.remove()}catch(_){}}
     }catch(e){}
-    try{if(typeof CSSStyleSheet!=='undefined'&&d.adoptedStyleSheets){var sh=new CSSStyleSheet();sh.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh]);return {sheet:sh,remove:function(){d.adoptedStyleSheets=d.adoptedStyleSheets.filter(function(x){return x!==sh})}}}}catch(e2){}
+    if(cspBlocked){
+      try{if(typeof CSSStyleSheet!=='undefined'&&d.adoptedStyleSheets){var sh=new CSSStyleSheet();sh.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh]);return {sheet:sh,remove:function(){d.adoptedStyleSheets=d.adoptedStyleSheets.filter(function(x){return x!==sh})}}}}catch(e2){}
+    }
     var s2=_ce('style');s2.textContent=t;
-    var attach=function(){try{var p2=d.head||d.documentElement;if(p2)p2.appendChild(s2)}catch(_){}};
+    var attach=function(){
+      try{
+        var p2=d.head||d.documentElement;
+        if(p2){p2.appendChild(s2);if(s2.sheet||typeof CSSStyleSheet==='undefined'||!d.adoptedStyleSheets)return;try{s2.remove()}catch(_){}}
+        var sh2=new CSSStyleSheet();sh2.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh2]);
+      }catch(_){}
+    };
     if(d.readyState==='loading')_dael('DOMContentLoaded',attach,{once:true});else attach();
     return s2;
   }:undefined;
@@ -745,44 +838,55 @@ function _boot(cfg,fn){
   }:undefined;
   var resTxt=hasG('GM_getResourceText')?function(n){var r=cfg.res[n];return r?r.t:undefined}:undefined;
   var resUrl=hasG('GM_getResourceURL','GM.getResourceUrl')?function(n){var r=cfg.res[n];return r?r.u:undefined}:undefined;
-  var xhrFn=(hasG('GM_xmlhttpRequest','GM.xmlHttpRequest')||hasG('GM.xmlhttpRequest','GM.xmlhttpRequest'))?function(d0){
-    var rt=(d0&&d0.responseType?String(d0.responseType):'').toLowerCase(),aborted=false,settled=false,hid=_seq;
-    var p=_call(sec,'http.fetch',{
-      url:d0&&d0.url,
-      method:d0&&d0.method||'GET',
-      headers:d0&&d0.headers||{},
-      data:d0&&d0.data!=null?String(d0.data):null,
-      responseType:rt,
-      anonymous:!!(d0&&d0.anonymous),
-      timeout:d0&&typeof d0.timeout==='number'?d0.timeout:0
-    },rt).then(
-      function(r){
-        settled=true;
-        if(aborted)return r;
-        if(r)r.readyState=4;
-        if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(r)}catch(_){}
-        if(d0&&d0.onload)d0.onload(r);
-        if(d0&&d0.onloadend)try{d0.onloadend(r)}catch(_){}
-        return r;
-      },
-      function(e){
-        settled=true;
-        if(aborted)return {readyState:4,status:0,aborted:true};
-        var errObj={error:String(e),readyState:4,status:0};
-        if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(errObj)}catch(_){}
-        if(d0&&d0.onerror)d0.onerror(errObj);
-        if(d0&&d0.onloadend)try{d0.onloadend(errObj)}catch(_){}
-        throw e;
-      }
-    );
-    p.abort=function(){
-      if(aborted||settled)return;
-      aborted=true;
-      try{_pm(_JS({id:0,sec:sec,op:'http.abort',args:{callId:hid}}))}catch(_){}
-      if(d0&&d0.onabort)try{d0.onabort({readyState:4,status:0})}catch(_){}
+  function makeXhr(rejectOnErr){
+    return function(d0){
+      var rt=(d0&&d0.responseType?String(d0.responseType):'').toLowerCase(),aborted=false,settled=false,hid=_seq;
+      var ctx=d0?d0.context:undefined;
+      var reqUrl='';try{reqUrl=new URL(String(d0&&d0.url||''),w.location.href).href}catch(_){reqUrl=String(d0&&d0.url||'')}
+      var p=_call(sec,'http.fetch',{
+        url:reqUrl,
+        method:d0&&d0.method||'GET',
+        headers:d0&&d0.headers||{},
+        data:d0&&d0.data!=null?String(d0.data):null,
+        responseType:rt,
+        anonymous:!!(d0&&d0.anonymous),
+        timeout:d0&&typeof d0.timeout==='number'?d0.timeout:0
+      },rt).then(
+        function(r){
+          settled=true;
+          if(r&&ctx!==undefined)r.context=ctx;
+          if(aborted)return r;
+          if(r)r.readyState=4;
+          if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(r)}catch(_){}
+          if(d0&&d0.onload)d0.onload(r);
+          if(d0&&d0.onloadend)try{d0.onloadend(r)}catch(_){}
+          return r;
+        },
+        function(e){
+          settled=true;
+          var errObj={error:String(e),readyState:4,status:0};
+          if(ctx!==undefined)errObj.context=ctx;
+          if(aborted){errObj.aborted=true;return errObj}
+          if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(errObj)}catch(_){}
+          if(d0&&d0.onerror)d0.onerror(errObj);
+          if(d0&&d0.onloadend)try{d0.onloadend(errObj)}catch(_){}
+          if(rejectOnErr||!(d0&&d0.onerror))throw e;
+          return errObj;
+        }
+      );
+      p.abort=function(){
+        if(aborted||settled)return;
+        aborted=true;
+        try{_pm(_JS({id:0,sec:sec,op:'http.abort',args:{callId:hid}}))}catch(_){}
+        var aObj={readyState:4,status:0};
+        if(ctx!==undefined)aObj.context=ctx;
+        if(d0&&d0.onabort)try{d0.onabort(aObj)}catch(_){}
+      };
+      return p;
     };
-    return p;
-  }:undefined;
+  }
+  var xhrFn=hasG('GM_xmlhttpRequest','GM.xmlHttpRequest')||hasG('GM.xmlhttpRequest','GM.xmlHttpRequest')?makeXhr(false):undefined;
+  var xhrAsyncFn=hasG('GM.xmlHttpRequest','GM_xmlhttpRequest')||hasG('GM.xmlhttpRequest','GM.xmlhttpRequest')?makeXhr(true):undefined;
   var openTab=hasG('GM_openInTab','GM.openInTab')?function(u,opt){_call(sec,'tabs.open',{url:String(u),active:!(opt===true||(opt&&opt.active===false))}).catch(function(){})}:undefined;
   var setClip=hasG('GM_setClipboard','GM.setClipboard')?function(t){_call(sec,'clip.set',{text:String(t)}).catch(function(){})}:undefined;
   var dlFn=hasG('GM_download','GM.download')?function(u,name){
@@ -805,22 +909,37 @@ function _boot(cfg,fn){
     listValues:listVals?function(){if(!trunc)return _P.resolve(_OK(cache));return _call(sec,'storage.list',{}).then(function(r){return (r&&r.keys)||_OK(cache)})}:undefined,
     addStyle:addStyleFn,
     registerMenuCommand:regMenu,getResourceUrl:resUrl?function(n){return _P.resolve(resUrl(n))}:undefined,
-    xmlHttpRequest:xhrFn,xmlhttpRequest:xhrFn,
+    xmlHttpRequest:xhrAsyncFn,xmlhttpRequest:xhrAsyncFn,
     download:dlFn,notification:notifFn,
     openInTab:openTab,setClipboard:setClip
   };
   function _invoke(){
     try{fn.call(w,gmInfo,getVal,setVal,delVal,listVals,addVcl,remVcl,addStyleFn,regMenu,unregMenu,resTxt,resUrl,xhrFn,openTab,setClip,dlFn,notifFn,logFn,w,gmObj)}catch(e){console.error('[OSIRIS ext]',cfg.n,e)}
   }
-  var helloP=_call(sec,'hello',{url:url,isTop:w===w.top,wantSnap:cfg.ra!=='document-start'});
-  if(cfg.ra==='document-start'){helloP.catch(function(){});_invoke();return}
-  var ran=false,helloDone=false;
-  function isReady(){var s=d.readyState;return cfg.ra==='document-end'?(s==='interactive'||s==='complete'):(s==='complete')}
-  function tryRun(){if(!ran&&helloDone&&isReady()){ran=true;_invoke()}}
-  helloP.then(function(res){if(res&&res.snap)_loadSnap(res.snap,res.trunc);helloDone=true;tryRun()},function(){helloDone=true;tryRun()});
-  if(!isReady()){
-    if(cfg.ra==='document-end'){_dael('DOMContentLoaded',tryRun,{once:true})}
-    else{_ael('load',tryRun,{once:true})}
+  function _start(startUrl){
+    var helloP=_call(sec,'hello',{url:startUrl,isTop:w===w.top,wantSnap:cfg.ra!=='document-start'});
+    if(cfg.ra==='document-start'){helloP.catch(function(){});_invoke();return}
+    var ran=false,helloDone=false;
+    function isReady(){var s=d.readyState;return cfg.ra==='document-end'?(s==='interactive'||s==='complete'):(s==='complete')}
+    function tryRun(){if(!ran&&helloDone&&isReady()){ran=true;_invoke()}}
+    helloP.then(function(res){if(res&&res.snap)_loadSnap(res.snap,res.trunc);helloDone=true;tryRun()},function(){helloDone=true;tryRun()});
+    if(!isReady()){
+      if(cfg.ra==='document-end'){_dael('DOMContentLoaded',tryRun,{once:true})}
+      else{_ael('load',tryRun,{once:true})}
+    }
+  }
+  var booted=false,lastBootUrl=url;
+  if(_urlOk(cfg,url)){
+    booted=true;
+    _start(url);
+  }else if(_hostOk(cfg,url)){
+    _watchSpa(function(nu){
+      if(booted)return true;
+      if(nu===lastBootUrl)return false;
+      lastBootUrl=nu;
+      if(_urlOk(cfg,nu)){booted=true;_start(nu);return true}
+      return false;
+    });
   }
 }
 """.trimIndent())

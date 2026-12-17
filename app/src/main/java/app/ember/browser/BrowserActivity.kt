@@ -210,6 +210,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onNotificationRequest = { title, text ->
             island.flash(if (text.isNotBlank()) "$title: $text" else title)
         }
+        app.ember.browser.ext.Extensions.onConnectConfirmRequest = { extName, targetHost, pageHost, cb ->
+            app.ember.browser.ui.ExtUi.openConnectConfirmSheet(this, extName, targetHost, pageHost, cb)
+        }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
         chromeVer = UserClient.extractChromeVersion(def)
@@ -369,6 +372,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
         app.ember.browser.ext.Extensions.onDocStartStorageChanged = null
         app.ember.browser.ext.Extensions.onOpenTabRequest = null
+        app.ember.browser.ext.Extensions.onConnectConfirmRequest = null
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
