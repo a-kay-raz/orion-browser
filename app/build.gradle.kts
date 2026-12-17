@@ -11,8 +11,8 @@ android {
         applicationId = "app.ember.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 43
-        versionName = "0.9.15.17"
+        versionCode = 44
+        versionName = "0.9.15.18"
     }
 
     // Releases are signed with the Orion key (the phone's debug keystore). Where that file lives is set
