@@ -60,7 +60,7 @@ object Palette {
     val glass get() = theme == Theme.GLASS
     /**
      * Glass clarity material: clear glass, no frost, no shine. The slider drives
-     * tint opacity/lightness (and the pill lens refraction) only — the edge is a
+     * tint opacity/lightness (and the AGSL lens refraction) only — the edge is a
      * fixed hairline at every setting, never a bright band. Overlap rule still
      * holds for cards at every setting: even at 100 the card tint is 90% opaque,
      * so a stacked card's text behind never reads through.
@@ -74,7 +74,7 @@ object Palette {
     /**
      * Clear material for surfaces floating over a page (island pill, bubble, plus):
      * Apple-Music-style see-through glass, so the page behind genuinely shows through
-     * the tint (and, on the pill, refracted — see Island's backdrop lens). Clarity is
+     * the tint (and refracted by the shared AGSL lens — see GlassLens). Clarity is
      * how clear: 0.74 opaque at 0, ~0.45 at the default 50, 0.20 at 100. Stacked tab
      * cards do NOT use this — they keep [glassCard]'s near-opaque band (overlap rule).
      */
@@ -123,7 +123,7 @@ object Palette {
             Theme.GLASS -> {
                 // Liquid glass on pure black, two materials: SOLID is the CLEAR tint for
                 // surfaces floating over a page (pill, bubble, plus — the page shows
-                // through, refracted on the pill), CARD stays near-opaque so a stacked
+                // through, refracted by the AGSL lens), CARD stays near-opaque so a stacked
                 // tab card never lets the text behind it read through (overlap rule).
                 // No milky frost wash and no shine: clear tint + hairline edge only.
                 SOLID = glassClear(); BORDER = 0x33FFFFFF
@@ -179,10 +179,11 @@ fun View.clipRound(radiusPx: Float) {
 /**
  * Clear glass (reference screenshot): a plain clear tint and ONE thin uniform
  * hairline edge so the shape reads — no frost wash, no bright band, no corner
- * shine, at any clarity. The island pill additionally samples the page behind
- * it and refracts that sample at its edges (Island backdrop lens); every other
- * surface gets this hairline plus a genuinely clear tint, so the page behind
- * still shows through undistorted. Light styles get a hairline border instead.
+ * shine, at any clarity. Surfaces floating over a page (pill, bubble, plus,
+ * sheets, peek) additionally sample what is behind them and refract that
+ * sample at their edges (shared AGSL lens, GlassLens.kt); surfaces over solid
+ * black (tab cards, settings, downloads) get this hairline plus their dark
+ * tint — sampling black would refract nothing. Light styles get a hairline border instead.
  */
 class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER,
             @Suppress("UNUSED_PARAMETER") clarity: Int = Palette.clarity) : GradientDrawable() {

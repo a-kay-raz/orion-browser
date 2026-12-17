@@ -43,7 +43,7 @@ class Peek(
     private val icon = ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val site = Kit.text(ctx, "", 13.5f, col.ink, Kit.FUNKY)
     private val radius = ctx.dp(26f)
-    val card = LinearLayout(ctx).apply {
+    val card = LensLinearLayout(ctx).apply {
         orientation = LinearLayout.VERTICAL
         background = if (col.glass) Glass(ctx.dp(1f), rim = true).apply { setColor(Palette.SOLID_BIG); cornerRadius = radius }
             else rounded(if (Kit.night(ctx)) 0xFF1C1C1E.toInt() else col.bg, radius)   // lifts off the black around it
@@ -52,6 +52,20 @@ class Peek(
         }
         clipToOutline = true
         elevation = ctx.dp(12f)
+        // Shared AGSL lens: the page behind the card refracted under the clear
+        // tint (visible in the head strip; the live page covers the rest).
+        lens.radiusPx = radius; lens.dark = 0.72f; lens.strengthDp = 9f; lens.edgeDp = 30f
+    }
+    private val lensSampler = LensSampler()
+    private val lensHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val lensTick = object : Runnable {
+        override fun run() {
+            if (leaving || !isAttachedToWindow) return
+            val bmp = lensSampler.capture(card, behind, divisor = 4)
+            card.lens.bitmap = if (lensSampler.uniform) null else bmp
+            card.invalidate()
+            if (!lensSampler.uniform) lensHandler.postDelayed(this, 1200)
+        }
     }
     private val head = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
     private val chipViews = ArrayList<View>()
@@ -100,6 +114,14 @@ class Peek(
             card.spring(Spring.SCALE_X, 1f, Spring.SOFT, 0.8f); card.spring(Spring.SCALE_Y, 1f, Spring.SOFT, 0.8f)
         }
         behind.spring(Spring.SCALE_X, 0.92f, Spring.SOFT, 0.9f); behind.spring(Spring.SCALE_Y, 0.92f, Spring.SOFT, 0.9f)
+        // Sample once the card has settled, then throttled — never per frame.
+        if (col.glass) lensHandler.postDelayed(lensTick, 420)
+    }
+
+    override fun onDetachedFromWindow() {
+        lensHandler.removeCallbacks(lensTick)
+        card.lens.bitmap = null; lensSampler.release()
+        super.onDetachedFromWindow()
     }
 
     /** The card goes: 0 dropped down, 1 grown into the page, 2 tucked into the pill. */

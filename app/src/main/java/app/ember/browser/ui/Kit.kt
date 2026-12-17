@@ -325,12 +325,29 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     private val d = Dialog(a)
     private val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
     private val footer = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
-    private lateinit var panel: View
+    private lateinit var panel: LensLinearLayout
+    // Glass backdrop lens: the page behind the sheet, sampled from the activity
+    // decor (the sheet is its own window, so no feedback) and refracted under
+    // the clear tint by the shared AGSL lens. One sample as it settles, then
+    // throttled — never per frame. A flat sample (solid screen behind, e.g.
+    // Settings) or a failed capture just leaves the clear tint: no lens.
+    private val lensSampler = LensSampler()
+    private val lensHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private var closeCb: (() -> Unit)? = null
+    private val lensTick = object : Runnable {
+        override fun run() {
+            if (!col.glass) return
+            val bmp = lensSampler.capture(panel, a.window.decorView, divisor = 4)
+            panel.lens.bitmap = if (lensSampler.uniform) null else bmp
+            panel.invalidate()
+            if (!lensSampler.uniform) lensHandler.postDelayed(this, 900)
+        }
+    }
 
     init {
         val sidePad = a.dp(8f).toInt()
         val bottomPad = a.dp(24f).toInt()  // clear space below the last row / footer, above nav or keyboard
-        val root = LinearLayout(a).apply {
+        val root = LensLinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
             // Glass: smoked clear sheet, dark tint + dim only (blur-behind is frost)
             background = (if (col.glass) Glass(a.dp(1f), rim = true) else GradientDrawable()).apply {
@@ -338,6 +355,9 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
                 val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
             }
             setPadding(sidePad, a.dp(10f).toInt(), sidePad, bottomPad)
+            val r = a.dp(Kit.R_SHEET)
+            lens.radii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only, like the fill
+            lens.dark = 0.82f; lens.strengthDp = 11f; lens.edgeDp = 30f
         }
         root.addView(View(a).apply { background = rounded(col.soft and 0x66FFFFFF, a.dp(2f)) },
             LinearLayout.LayoutParams(a.dp(36f).toInt(), a.dp(4f).toInt()).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = a.dp(14f).toInt() })
@@ -351,6 +371,11 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         root.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12f).toInt() })
         d.setContentView(root)
         panel = root
+        d.setOnDismissListener {
+            lensHandler.removeCallbacks(lensTick)
+            panel.lens.bitmap = null; lensSampler.release()
+            closeCb?.invoke()
+        }
         d.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -454,6 +479,8 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     /** Springs up with a little overshoot, then its rows pop in one after another. */
     fun show() = apply {
         d.show()
+        // Sample once the spring has mostly settled, then throttled (lensTick).
+        if (col.glass) lensHandler.postDelayed(lensTick, 380)
         panel.translationY = a.dp(420f)
         panel.spring(Spring.TY, 0f, 320f, 0.72f)
         for (k in 0 until body.childCount) body.getChildAt(k).apply {
@@ -462,7 +489,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
                 .setInterpolator(android.view.animation.OvershootInterpolator(1.8f)).start()
         }
     }
-    fun onClose(f: () -> Unit) = apply { d.setOnDismissListener { f() } }
+    fun onClose(f: () -> Unit) = apply { closeCb = f }
     fun dismiss() = d.dismiss()
 }
 
