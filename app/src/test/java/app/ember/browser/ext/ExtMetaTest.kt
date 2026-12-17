@@ -210,4 +210,23 @@ class ExtMetaTest {
         assertTrue("GM_log" in ExtMeta.SUPPORTED_GRANTS)
         assertTrue("GM.xmlhttpRequest" in ExtMeta.SUPPORTED_GRANTS)
     }
+
+    @Test fun downloadAndNotifySanitizersBlockBadUrlsTraversalAndSpamText() {
+        assertTrue(ExtMeta.isHttpUrl("https://example.com/v.mp4"))
+        assertTrue(ExtMeta.isHttpUrl("http://cdn.example.com/v.mp4"))
+        assertFalse(ExtMeta.isHttpUrl("file:///etc/passwd"))
+        assertFalse(ExtMeta.isHttpUrl("content://media/1"))
+        assertFalse(ExtMeta.isHttpUrl("javascript:alert(1)"))
+        assertFalse(ExtMeta.isHttpUrl("https://"))
+
+        assertEquals("evil.mp4", ExtMeta.sanitizeDownloadFilename("../../secret/evil.mp4"))
+        assertEquals("clip.mp4", ExtMeta.sanitizeDownloadFilename("dir\\..\\clip.mp4"))
+        assertEquals("foobar.mp4", ExtMeta.sanitizeDownloadFilename("foo..bar.mp4"))
+        assertEquals(null, ExtMeta.sanitizeDownloadFilename("../.."))
+
+        assertEquals("Hello world", ExtMeta.sanitizeNotifyText("Hello\n\t  world", 60))
+        val capped = ExtMeta.sanitizeNotifyText("x".repeat(200), 140)
+        assertEquals(140, capped.length)
+        assertTrue(capped.endsWith("…"))
+    }
 }

@@ -527,6 +527,34 @@ object ExtMeta {
     fun sanitizeCssToJs(cssText: String): String =
         UserCss.buildStyleJs(cssText)
 
+    fun isHttpUrl(raw: String?): Boolean {
+        val s = raw?.trim() ?: return false
+        if (!s.startsWith("http://", ignoreCase = true) && !s.startsWith("https://", ignoreCase = true)) return false
+        val uri = runCatching { URI(s) }.getOrNull() ?: return false
+        val scheme = uri.scheme?.lowercase(Locale.US) ?: return false
+        return (scheme == "http" || scheme == "https") && !uri.host.isNullOrBlank()
+    }
+
+    fun sanitizeDownloadFilename(raw: String?): String? {
+        val base = raw?.trim().orEmpty()
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .replace("..", "")
+            .replace(Regex("""[/\\\u0000-\u001f\u007f"*;]"""), "")
+            .trim('.', ' ')
+            .take(120)
+            .trim('.', ' ')
+        return base.ifEmpty { null }
+    }
+
+    fun sanitizeNotifyText(raw: String?, maxLen: Int): String {
+        val collapsed = raw.orEmpty()
+            .replace(Regex("""[\u0000-\u001f\u007f]+"""), " ")
+            .replace(Regex("""\s+"""), " ")
+            .trim()
+        return if (collapsed.length <= maxLen) collapsed else collapsed.take(maxLen - 1).trimEnd() + "…"
+    }
+
     /**
      * Build JS runner for one extension in its isolated world, or combine multiple scripts for PAGE_WORLD fallback.
      * Crucially: user code is declared in `_users = [...]` completely outside the runtime closure so `secret`
@@ -718,7 +746,7 @@ function _boot(cfg,fn){
   var resTxt=hasG('GM_getResourceText')?function(n){var r=cfg.res[n];return r?r.t:undefined}:undefined;
   var resUrl=hasG('GM_getResourceURL','GM.getResourceUrl')?function(n){var r=cfg.res[n];return r?r.u:undefined}:undefined;
   var xhrFn=(hasG('GM_xmlhttpRequest','GM.xmlHttpRequest')||hasG('GM.xmlhttpRequest','GM.xmlhttpRequest'))?function(d0){
-    var rt=(d0&&d0.responseType?String(d0.responseType):'').toLowerCase(),aborted=false;
+    var rt=(d0&&d0.responseType?String(d0.responseType):'').toLowerCase(),aborted=false,settled=false,hid=_seq;
     var p=_call(sec,'http.fetch',{
       url:d0&&d0.url,
       method:d0&&d0.method||'GET',
@@ -729,6 +757,7 @@ function _boot(cfg,fn){
       timeout:d0&&typeof d0.timeout==='number'?d0.timeout:0
     },rt).then(
       function(r){
+        settled=true;
         if(aborted)return r;
         if(r)r.readyState=4;
         if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(r)}catch(_){}
@@ -737,16 +766,21 @@ function _boot(cfg,fn){
         return r;
       },
       function(e){
+        settled=true;
+        if(aborted)return {readyState:4,status:0,aborted:true};
         var errObj={error:String(e),readyState:4,status:0};
-        if(!aborted){
-          if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(errObj)}catch(_){}
-          if(d0&&d0.onerror)d0.onerror(errObj);
-          if(d0&&d0.onloadend)try{d0.onloadend(errObj)}catch(_){}
-        }
+        if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(errObj)}catch(_){}
+        if(d0&&d0.onerror)d0.onerror(errObj);
+        if(d0&&d0.onloadend)try{d0.onloadend(errObj)}catch(_){}
         throw e;
       }
     );
-    p.abort=function(){if(!aborted){aborted=true;if(d0&&d0.onabort)try{d0.onabort({readyState:4,status:0})}catch(_){}}};
+    p.abort=function(){
+      if(aborted||settled)return;
+      aborted=true;
+      try{_pm(_JS({id:0,sec:sec,op:'http.abort',args:{callId:hid}}))}catch(_){}
+      if(d0&&d0.onabort)try{d0.onabort({readyState:4,status:0})}catch(_){}
+    };
     return p;
   }:undefined;
   var openTab=hasG('GM_openInTab','GM.openInTab')?function(u,opt){_call(sec,'tabs.open',{url:String(u),active:!(opt===true||(opt&&opt.active===false))}).catch(function(){})}:undefined;

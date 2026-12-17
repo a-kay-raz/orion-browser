@@ -19,6 +19,7 @@ import android.view.ViewGroup
 import android.view.animation.LinearInterpolator
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
+import android.webkit.RenderProcessGoneDetail
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -355,15 +356,7 @@ class ExtStoreScreen(
         stopSkeletonPulse()
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
-        storeHandlers.forEachIndexed { i, h -> runCatching { h?.remove() }; storeHandlers[i] = null }
-        storeViews.forEachIndexed { i, w ->
-            if (w != null) {
-                (w.parent as? ViewGroup)?.removeView(w)
-                w.stopLoading()
-                w.destroy()
-                storeViews[i] = null
-            }
-        }
+        storeViews.indices.forEach { destroyStoreWebView(it) }
     }
 
     /** Back exits WebView history -> Cards mode -> All tab -> exits store screen. */
@@ -634,6 +627,19 @@ class ExtStoreScreen(
                     return false
                 }
 
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    if (storeViews[idx] === view) {
+                        destroyStoreWebView(idx)
+                        storeLoading[idx] = false
+                        if (webMode[idx]) webMode[idx] = false
+                        updateStoreViewsUi(idx)
+                    } else {
+                        (view.parent as? ViewGroup)?.removeView(view)
+                        runCatching { view.destroy() }
+                    }
+                    return true
+                }
+
                 override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
                     Adblock.intercept(req, storeUrls[idx])
             }
@@ -670,9 +676,24 @@ class ExtStoreScreen(
                 storeStatus[idx] = res.status
                 storeItems[idx] = res.items
                 storeLoading[idx] = false
+                if (res.status == "ok" && !webMode[idx] && storeViews[idx] === view) {
+                    destroyStoreWebView(idx)
+                }
                 updateStoreViewsUi(idx)
             }
         }, delayMs)
+    }
+
+    private fun destroyStoreWebView(idx: Int) {
+        runCatching { storeHandlers[idx]?.remove() }
+        storeHandlers[idx] = null
+        val w = storeViews[idx] ?: return
+        storeViews[idx] = null
+        (w.parent as? ViewGroup)?.removeView(w)
+        runCatching {
+            w.stopLoading()
+            w.destroy()
+        }
     }
 
     private fun updateStoreViewsUi(updatedIdx: Int) {

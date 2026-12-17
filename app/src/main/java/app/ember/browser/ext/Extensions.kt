@@ -141,12 +141,23 @@ object Extensions {
         var pageBridgeBound = false
     }
 
+    private class ActiveXhr {
+        val cancelled = java.util.concurrent.atomic.AtomicBoolean(false)
+        val conn = java.util.concurrent.atomic.AtomicReference<HttpURLConnection?>(null)
+        fun cancel() {
+            cancelled.set(true)
+            conn.getAndSet(null)?.let { c -> runCatching { c.disconnect() } }
+        }
+    }
+
     private val lock = Any()
     @Volatile private var loadedList: List<LoadedExt> = emptyList()
     @Volatile private var byId: Map<String, LoadedExt> = emptyMap()
     @Volatile private var bySecret: Map<String, LoadedExt> = emptyMap()
     private val processSecrets = ConcurrentHashMap<String, String>()
     private val attached = HashMap<WebView, AttachedState>()
+    private val activeXhrs = ConcurrentHashMap<String, ActiveXhr>()
+    private val notifyLastMs = ConcurrentHashMap<String, Long>()
     /** extId -> (frameKey -> LiveProxy) */
     private val proxies = ConcurrentHashMap<String, ConcurrentHashMap<String, LiveProxy>>()
     /** tabId -> list of registered menu commands */
@@ -722,20 +733,35 @@ object Extensions {
             } else replyErr(replyProxy, callId, "Grant missing")
 
             "dl.start" -> if (hasAnyGrant(ext, "GM_download", "GM.download")) {
-                val dlUrl = args.optString("url")
-                val dlName = args.optString("name").takeIf { it.isNotEmpty() }
-                if (dlUrl.startsWith("https://", ignoreCase = true) || dlUrl.startsWith("http://", ignoreCase = true)) {
+                val dlUrl = args.optString("url").trim()
+                val dlName = ExtMeta.sanitizeDownloadFilename(args.optString("name"))
+                if (ExtMeta.isHttpUrl(dlUrl)) {
                     main.post { onDownloadRequest?.invoke(tabId, dlUrl, dlName) }
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 } else replyErr(replyProxy, callId, "Invalid download URL")
             } else replyErr(replyProxy, callId, "Grant missing")
 
             "notify" -> if (hasAnyGrant(ext, "GM_notification", "GM.notification")) {
-                val title = args.optString("title", ext.row.name)
-                val text = args.optString("text")
-                main.post { onNotificationRequest?.invoke(title, text) }
+                val now = android.os.SystemClock.elapsedRealtime()
+                val prev = notifyLastMs[ext.row.id] ?: 0L
+                if (now - prev >= 1000L) {
+                    notifyLastMs[ext.row.id] = now
+                    val fallbackTitle = ExtMeta.sanitizeNotifyText(ext.row.name, 60)
+                    val title = ExtMeta.sanitizeNotifyText(args.optString("title"), 60).ifEmpty { fallbackTitle }
+                    val text = ExtMeta.sanitizeNotifyText(args.optString("text"), 140)
+                    main.post { onNotificationRequest?.invoke(title, text) }
+                }
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Grant missing")
+
+            "http.abort" -> if (hasAnyGrant(ext, "GM_xmlhttpRequest", "GM.xmlHttpRequest", "GM.xmlhttpRequest")) {
+                val targetId = args.optLong("callId", 0L)
+                if (targetId > 0L) {
+                    activeXhrs["${ext.row.id}:${replyProxy.hashCode()}:$targetId"]?.let { ax ->
+                        rpcIo.execute { ax.cancel() }
+                    }
+                }
+            }
 
             "http.fetch" -> if (hasAnyGrant(ext, "GM_xmlhttpRequest", "GM.xmlHttpRequest", "GM.xmlhttpRequest")) {
                 val targetUrl = args.optString("url")
@@ -746,16 +772,23 @@ object Extensions {
                 val anonymous = args.optBoolean("anonymous", false)
                 val timeoutMs = args.optInt("timeout", 15_000).let { if (it <= 0) 15_000 else it.coerceIn(1_000, 30_000) }
                 val verifiedPageUrl = existingLp?.pageUrl ?: argsUrl ?: "$originStr/"
+                val xhrKey = "${ext.row.id}:${replyProxy.hashCode()}:$callId"
+                val activeXhr = ActiveXhr()
+                activeXhrs[xhrKey] = activeXhr
                 rpcIo.execute {
-                    runCatching {
+                    try {
+                        if (activeXhr.cancelled.get()) throw IOException("Aborted")
                         executeXhr(
                             ext = ext, pageUrl = verifiedPageUrl, incognito = incognito,
                             url = targetUrl, method = method, reqHeaders = reqHeaders,
                             bodyData = bodyStr, responseType = respType, anonymous = anonymous,
                             timeoutMs = timeoutMs, replyProxy = replyProxy, callId = callId,
+                            activeXhr = activeXhr,
                         )
-                    }.onFailure { err ->
+                    } catch (err: Throwable) {
                         replyErr(replyProxy, callId, err.message ?: "Request failed")
+                    } finally {
+                        activeXhrs.remove(xhrKey, activeXhr)
                     }
                 }
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -1094,6 +1127,7 @@ object Extensions {
         timeoutMs: Int,
         replyProxy: JavaScriptReplyProxy,
         callId: Long,
+        activeXhr: ActiveXhr,
     ) {
         if (method !in setOf("GET", "POST", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS")) {
             throw SecurityException("Unsupported HTTP method: $method")
@@ -1123,7 +1157,14 @@ object Extensions {
             var redirectTarget: String? = null
 
             for (pinned in candidates) {
+                if (activeXhr.cancelled.get()) throw IOException("Aborted")
                 val conn = openPinnedConnection(u, pinned, connectTimeoutMs = timeoutMs.coerceAtMost(10_000), readTimeoutMs = timeoutMs)
+                activeXhr.conn.set(conn)
+                if (activeXhr.cancelled.get()) {
+                    activeXhr.conn.compareAndSet(conn, null)
+                    conn.disconnect()
+                    throw IOException("Aborted")
+                }
                 try {
                     conn.requestMethod = curMethod
                     var hasCustomCookie = false
@@ -1194,8 +1235,10 @@ object Extensions {
                     }
                     return
                 } catch (e: IOException) {
+                    if (activeXhr.cancelled.get()) throw e
                     lastIo = e
                 } finally {
+                    activeXhr.conn.compareAndSet(conn, null)
                     conn.disconnect()
                 }
             }
