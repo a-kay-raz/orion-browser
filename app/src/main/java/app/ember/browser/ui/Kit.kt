@@ -190,6 +190,7 @@ object Kit {
         "📍" to R.drawable.ic_location, "↗" to R.drawable.ic_external,
         "📷" to R.drawable.ic_camera, "🎙" to R.drawable.ic_mic,
         "✦" to R.drawable.ic_sparkles, "🔔" to R.drawable.ic_bell,
+        "↻" to R.drawable.ic_reload, "🧩" to R.drawable.ic_extensions,
     )
 
     /** Status / nav bar icons dark on light screens, light on dark ones. */

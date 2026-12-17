@@ -1,0 +1,251 @@
+package app.ember.browser.ui
+
+import android.app.Activity
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.view.Gravity
+import android.widget.LinearLayout
+import app.ember.browser.R
+import app.ember.browser.Tab
+import app.ember.browser.ext.ExtMeta
+import app.ember.browser.ext.Extensions
+
+/** Shared One UI bottom sheets for managing, toggling, and preview-installing extensions. */
+object ExtUi {
+
+    private const val MAX_IMPORT_BYTES = 2 * 1024 * 1024
+
+    fun openManagerSheet(
+        act: Activity,
+        tabs: List<Tab>,
+        onImportClick: () -> Unit,
+        onChanged: (reloadExtId: String?) -> Unit,
+    ) {
+        val list = Extensions.list()
+        val sub = if (list.isEmpty()) "Import a .user.js userscript or .user.css style" else "${list.count { it.row.enabled }} of ${list.size} active"
+        val s = Sheet(act, "Extensions", sub)
+        s.option("Import script or style", "Pick a .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
+        for (ext in list) {
+            val rules = when {
+                "*://*/*" in ext.matches || "<all_urls>" in ext.matches -> "All sites"
+                ext.matches.isNotEmpty() -> "${ext.matches.size} site rule(s)"
+                else -> "${ext.includes.size} rule(s)"
+            }
+            val ver = ext.row.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
+            val inc = if (ext.row.incognito) " · Incognito" else ""
+            val st = if (ext.row.enabled) "On" else "Off"
+            s.option(ext.row.name, "$ver$rules · $st$inc", R.drawable.ic_extensions, selected = ext.row.enabled) {
+                openDetailSheet(act, ext, tabs, onChanged)
+            }
+        }
+        s.show()
+    }
+
+    fun openDetailSheet(
+        act: Activity,
+        ext: Extensions.LoadedExt,
+        tabs: List<Tab>,
+        onChanged: (reloadExtId: String?) -> Unit,
+    ) {
+        val desc = ext.row.description.ifBlank { (ext.matches + ext.includes).take(3).joinToString(", ") }
+        val s = Sheet(act, ext.row.name, desc)
+        var enabled = ext.row.enabled
+        var incog = ext.row.incognito
+        s.check("Enabled", enabled) { on ->
+            enabled = on
+            Extensions.setEnabled(ext.row.id, on)
+            onChanged(ext.row.id)
+        }
+        s.check("Allow in Incognito", incog) { on ->
+            incog = on
+            Extensions.setIncognito(ext.row.id, on)
+            onChanged(ext.row.id)
+        }
+        if (ext.warnings.isNotEmpty()) {
+            addInfoRow(act, s, R.drawable.ic_alert, 0xFFF5862D.toInt(), ext.warnings.joinToString("\n"))
+        }
+        s.option("Remove", "Deletes script and saved extension storage", R.drawable.ic_trash) {
+            Sheet(act, "Remove ${ext.row.name}?", "This removes the script and its stored data.")
+                .buttons("Cancel", "Remove") {
+                    Extensions.uninstall(ext.row.id)
+                    onChanged(ext.row.id)
+                }.show()
+        }
+        s.show()
+    }
+
+    fun openTabSheet(
+        act: Activity,
+        tab: Tab?,
+        tabs: List<Tab>,
+        onImportClick: () -> Unit,
+        onChanged: (reloadExtId: String?) -> Unit,
+    ) {
+        val url = tab?.url ?: ""
+        val cmds = if (tab != null) Extensions.menuCommands(tab.id) else emptyList()
+        val matching = if (tab != null && url.startsWith("http")) {
+            Extensions.list().filter { ext ->
+                (!tab.incognito || ext.row.incognito) &&
+                    ExtMeta.matchesUrl(url, ext.matches, ext.includes, ext.excludes, ext.excludeMatches)
+            }
+        } else emptyList()
+
+        val titleHost = tab?.host?.removePrefix("www.")?.takeIf { it.isNotBlank() } ?: "this page"
+        val sub = when {
+            cmds.isNotEmpty() -> "${cmds.size} page command(s)"
+            matching.isNotEmpty() -> "${matching.count { it.row.enabled }} active on $titleHost"
+            else -> "No scripts match $titleHost"
+        }
+        val s = Sheet(act, "Extensions", sub)
+        for (cmd in cmds) {
+            s.option(cmd.label, cmd.extName, R.drawable.ic_extensions) {
+                Extensions.invokeMenuCommand(cmd)
+            }
+        }
+        for (ext in matching) {
+            s.check(ext.row.name, ext.row.enabled) { on ->
+                Extensions.setEnabled(ext.row.id, on)
+                onChanged(ext.row.id)
+            }
+        }
+        val total = Extensions.list().size
+        s.option("Manage extensions", if (total == 0) "Import .user.js or .user.css" else "$total installed", R.drawable.ic_settings) {
+            openManagerSheet(act, tabs, onImportClick, onChanged)
+        }
+        s.show()
+    }
+
+    fun openInstallPreview(
+        act: Activity,
+        preview: Extensions.InstallPreview,
+        onCommit: (incognito: Boolean) -> Unit,
+    ) {
+        val m = preview.meta
+        val ver = m.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
+        val targets = (m.matches + m.includes).take(3).joinToString(", ")
+        val title = if (preview.existingId != null) "Update ${m.name}" else "Install ${m.name}"
+        val s = Sheet(act, title, "$ver${m.kind} · Runs on: $targets")
+
+        if (m.description.isNotBlank()) {
+            addInfoRow(act, s, R.drawable.ic_info, s.col.soft, m.description)
+        }
+        val caps = describeCapabilities(m)
+        if (caps.isNotEmpty()) {
+            addInfoRow(act, s, R.drawable.ic_shield, s.col.accent, "Capabilities:\n" + caps.joinToString(" · "))
+        }
+        if (preview.requires.isNotEmpty() || preview.resources.isNotEmpty()) {
+            addInfoRow(act, s, R.drawable.ic_lock, 0xFF34B35B.toInt(),
+                "Pinned ${preview.requires.size} library + ${preview.resources.size} resource hash(es)")
+        }
+        if (preview.warnings.isNotEmpty()) {
+            addInfoRow(act, s, R.drawable.ic_alert, 0xFFF5862D.toInt(), preview.warnings.joinToString("\n"))
+        }
+
+        var allowIncognito = false
+        s.check("Allow in Incognito", false) { allowIncognito = it }
+        s.buttons("Cancel", if (preview.existingId != null) "Update" else "Install") {
+            onCommit(allowIncognito)
+        }
+        s.show()
+    }
+
+    private fun addInfoRow(act: Activity, s: Sheet, iconRes: Int, iconTint: Int, text: String) {
+        val row = LinearLayout(act).apply {
+            gravity = Gravity.TOP
+            setPadding(act.dp(16f).toInt(), act.dp(8f).toInt(), act.dp(16f).toInt(), act.dp(8f).toInt())
+        }
+        row.addView(Kit.icon(act, iconRes, iconTint, 18f),
+            LinearLayout.LayoutParams(act.dp(20f).toInt(), act.dp(20f).toInt()).apply { topMargin = act.dp(2f).toInt(); marginEnd = act.dp(12f).toInt() })
+        row.addView(Kit.text(act, text, 13f, s.col.soft, lines = 12), LinearLayout.LayoutParams(0, -2, 1f))
+        s.add(row)
+    }
+
+    private fun describeCapabilities(m: ExtMeta.ParsedMeta): List<String> {
+        val out = LinkedHashSet<String>()
+        for (g in m.grants) {
+            when {
+                g.startsWith("GM_getValue") || g.startsWith("GM.getValue") || g.startsWith("GM_setValue") || g.startsWith("GM.setValue") -> out += "Store extension data"
+                g.contains("xmlhttpRequest", ignoreCase = true) -> out += "Cross-site requests"
+                g == "GM_addStyle" -> out += "Inject CSS styles"
+                g.contains("MenuCommand") -> out += "Add page menu actions"
+                g.contains("openInTab", ignoreCase = true) -> out += "Open tabs"
+                g.contains("Clipboard", ignoreCase = true) -> out += "Write clipboard"
+                g == "unsafeWindow" -> out += "Page JS global access"
+            }
+        }
+        if (m.kind == "userstyle") out += "Inject CSS styles"
+        return out.toList()
+    }
+
+    fun buildImportIntent(): android.content.Intent =
+        android.content.Intent(android.content.Intent.ACTION_OPEN_DOCUMENT)
+            .addCategory(android.content.Intent.CATEGORY_OPENABLE)
+            .setType("*/*")
+            .putExtra(
+                android.content.Intent.EXTRA_MIME_TYPES,
+                arrayOf("text/javascript", "application/javascript", "text/css", "text/plain", "application/octet-stream"),
+            )
+
+    /** Shared read -> prepareInstall -> install preview -> commit flow for Settings and BrowserActivity. */
+    fun importFromUri(
+        act: Activity,
+        io: java.util.concurrent.Executor,
+        main: android.os.Handler,
+        uri: Uri,
+        onError: (String) -> Unit,
+        onInstalled: (Extensions.LoadedExt) -> Unit,
+    ) {
+        io.execute {
+            val res = runCatching {
+                val (name, text, isStyle) = readPickedScript(act, uri)
+                Extensions.prepareInstall(text, sourceUrl = null, isStyleHint = isStyle).let { prev ->
+                    if (prev.meta.name == "Script" && name.isNotBlank()) {
+                        val cleaned = name.removeSuffix(".user.js").removeSuffix(".user.css")
+                        prev.copy(meta = prev.meta.copy(name = cleaned))
+                    } else prev
+                }
+            }
+            main.post {
+                if (act.isFinishing || act.isDestroyed) return@post
+                res.onFailure { onError("Import failed: ${it.message ?: "invalid script"}") }
+                    .onSuccess { preview ->
+                        openInstallPreview(act, preview) { allowIncog ->
+                            io.execute {
+                                val saved = runCatching { Extensions.commitInstall(preview, incognito = allowIncog) }
+                                main.post {
+                                    if (act.isFinishing || act.isDestroyed) return@post
+                                    saved.onFailure { onError("Install failed: ${it.message ?: "error"}") }
+                                        .onSuccess { ext -> onInstalled(ext) }
+                                }
+                            }
+                        }
+                    }
+            }
+        }
+    }
+
+    /** Read a picked local .user.js/.user.css file off the main thread with strict size limit. */
+    fun readPickedScript(c: Context, uri: Uri): Triple<String, String, Boolean> {
+        var displayName = uri.lastPathSegment ?: "script.user.js"
+        c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
+            if (cur.moveToFirst()) displayName = cur.getString(0) ?: displayName
+        }
+        val bytes = c.contentResolver.openInputStream(uri)?.use { inp ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = inp.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > MAX_IMPORT_BYTES) throw SecurityException("File exceeds 2 MB limit")
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IllegalStateException("Could not open file")
+        val text = bytes.toString(Charsets.UTF_8)
+        val isStyle = displayName.endsWith(".user.css", ignoreCase = true) || displayName.endsWith(".css", ignoreCase = true)
+        return Triple(displayName, text, isStyle)
+    }
+}

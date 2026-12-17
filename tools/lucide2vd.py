@@ -29,6 +29,7 @@ ICONS = {
     "palette": "palette", "info": "info", "refresh": "refresh-cw", "key": "key-round",
     "app": "app-window", "eye_off": "eye-off", "cookie": "cookie", "zoom": "zoom-in",
     "pin": "pin", "pdf": "file-down", "fullscreen": "maximize", "edit": "pencil",
+    "extensions": "puzzle",
 }
 
 STROKE = 2.3

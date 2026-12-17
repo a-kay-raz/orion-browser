@@ -42,6 +42,8 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private var insetTop = 0
     private var visible = false
     private var shownOnce = false
+    private val extIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val extMain = android.os.Handler(android.os.Looper.getMainLooper())
     private val onStatus: () -> Unit = { if (visible && !act.isFinishing && !act.isDestroyed) build() }
 
     // tile colours, One UI-ish
@@ -81,7 +83,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     }
 
     override fun onHide() { visible = false; Adblock.offStatusChange(onStatus) }
-    override fun onDestroy() { visible = false; Adblock.offStatusChange(onStatus) }
+    override fun onDestroy() { visible = false; Adblock.offStatusChange(onStatus); extIo.shutdownNow(); extMain.removeCallbacksAndMessages(null) }
 
     private fun build() {
         val y = scroll.scrollY
@@ -110,6 +112,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_lock, BLUE, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
         toggle(R.drawable.ic_eye_off, PURPLE, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
         row(R.drawable.ic_key, BLUE, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
+        row(R.drawable.ic_extensions, TEAL, "Extensions", extSummary()) { openExtensions() }
         row(R.drawable.ic_refresh, GREEN, "Filter lists", listsStatus()) { Adblock.update(); build(); toast("Updating filter lists…") }
         row(R.drawable.ic_trash, RED, "Clear browsing data", null) { clearData() }
 
@@ -126,6 +129,36 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             gravity = Gravity.CENTER; alpha = 0.7f
         }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(4f) })
         scroll.post { scroll.scrollTo(0, y) }
+    }
+
+    private fun extSummary(): String {
+        val list = app.ember.browser.ext.Extensions.list()
+        if (list.isEmpty()) return "None"
+        return "${list.count { it.row.enabled }} active"
+    }
+
+    private fun openExtensions() {
+        val ba = act as? BrowserActivity
+        ExtUi.openManagerSheet(
+            act = act,
+            tabs = ba?.openTabsSnapshot().orEmpty(),
+            onImportClick = { startActivityForResult(ExtUi.buildImportIntent(), 2) },
+            onChanged = { extId ->
+                build()
+                ba?.onExtensionsChanged(extId, fromSettings = true)
+            },
+        )
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 2 && resultCode == Activity.RESULT_OK) {
+            val uri = data?.data ?: return
+            ExtUi.importFromUri(act, extIo, extMain, uri, onError = { toast(it) }) { ext ->
+                build()
+                toast("${ext.row.name} installed")
+                (act as? BrowserActivity)?.onExtensionsChanged(ext.row.id, fromSettings = true)
+            }
+        }
     }
 
     private fun listsStatus() = Adblock.status.let {

@@ -92,6 +92,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     companion object {
         private const val REQ_FILE = 1
+        private const val REQ_EXT_IMPORT = 3
         private const val PERM_NOTIF = 77
         private const val PERM_WEB = 10
         private const val PERM_GEO = 11
@@ -536,6 +537,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 add(Action("reload", "Reload", R.drawable.ic_reload))
             }
             if (t?.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
+            add(Action("extensions", extActionLabel(t), R.drawable.ic_extensions))
             add(Action("newtab", "New tab", R.drawable.ic_plus))
             add(Action("incognito", "Incognito", R.drawable.ic_incognito))
             add(Action("bookmarks", "Bookmarks", R.drawable.ic_bookmark))
@@ -562,7 +564,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val s = Sheet(this, "Your menu", "Hold the pill to open it · most used come first")
         val names = linkedMapOf("bookmark" to "Bookmark", "pin" to "Pin tab", "desktop" to "Desktop site", "reader" to "Reader",
             "share" to "Share", "copy" to "Copy link", "find" to "Find on page", "translate" to "Translate", "pdf" to "Save as PDF",
-            "shield" to "Shield", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
+            "shield" to "Shield", "extensions" to "Extensions", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
             "incognito" to "Incognito tab", "bookmarks" to "Bookmarks", "history" to "History", "downloads" to "Downloads",
             "passwords" to "Passwords", "settings" to "Settings")
         names.forEach { (id, label) -> s.check(label, id !in hidden) { on -> if (on) hidden -= id else hidden += id; Prefs.hiddenActions = hidden.toSet() } }
@@ -822,7 +824,34 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
                 .show()
             "bookmarks", "history", "downloads", "settings" -> openInternal(id)
+            "extensions" -> app.ember.browser.ui.ExtUi.openTabSheet(
+                act = this,
+                tab = t,
+                tabs = tabs,
+                onImportClick = { runCatching { @Suppress("DEPRECATION") startActivityForResult(app.ember.browser.ui.ExtUi.buildImportIntent(), REQ_EXT_IMPORT) } },
+                onChanged = { extId -> onExtensionsChanged(extId, fromSettings = false) },
+            )
 
+        }
+    }
+
+    private fun extActionLabel(t: Tab?): String {
+        val n = if (t != null) app.ember.browser.ext.Extensions.menuCommands(t.id).size else 0
+        return if (n > 0) "Extensions ($n)" else "Extensions"
+    }
+
+    fun openTabsSnapshot(): List<Tab> = tabs.toList()
+
+    fun onExtensionsChanged(reloadExtId: String?, fromSettings: Boolean) {
+        app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)
+        if (reloadExtId == null || !app.ember.browser.ext.Extensions.affectsOpenTabs(tabs, reloadExtId)) return
+        val cur = current
+        if (!fromSettings && cur != null && app.ember.browser.ext.Extensions.affectsOpenTabs(listOf(cur), reloadExtId)) {
+            island.ask("↻", "Reload this page?", "To apply your extension change", "Later", "Reload", timeoutMs = 5000) {
+                if (it) cur.webView?.reload()
+            }
+        } else {
+            island.flash("↻ Reload affected tab(s) to apply")
         }
     }
 
@@ -2405,6 +2434,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val url = UrlUtil.fromInput(text)
             val cur = current
             if (cur != null && cur.isHome) load(cur, url) else openTab(url, parent = null)
+            return
+        }
+        if (requestCode == REQ_EXT_IMPORT && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            app.ember.browser.ui.ExtUi.importFromUri(
+                act = this, io = io, main = main, uri = uri,
+                onError = { island.flash(it) },
+                onInstalled = { ext ->
+                    island.flash("Installed ${ext.row.name}")
+                    onExtensionsChanged(ext.row.id, fromSettings = false)
+                },
+            )
             return
         }
         if (requestCode == REQ_FILE) {
