@@ -199,6 +199,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
             }
         }
+        app.ember.browser.ext.Extensions.onDownloadRequest = { tabId, dlUrl, dlName ->
+            val tab = tabs.firstOrNull { it.id == tabId } ?: current
+            val w = tab?.webView
+            if (tab != null && w != null) {
+                val cd = dlName?.replace("\"", "")?.let { "attachment; filename=\"$it\"" }
+                downloads.start(w, dlUrl, w.settings.userAgentString, cd, null, tab.incognito) {}
+            }
+        }
+        app.ember.browser.ext.Extensions.onNotificationRequest = { title, text ->
+            island.flash(if (text.isNotBlank()) "$title: $text" else title)
+        }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
         chromeVer = UserClient.extractChromeVersion(def)

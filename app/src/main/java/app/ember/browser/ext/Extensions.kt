@@ -76,6 +76,8 @@ object Extensions {
     var onDocStartStorageChanged: ((String, Boolean) -> Unit)? = null
     var onOpenTabRequest: ((url: String, active: Boolean) -> Unit)? = null
     var onStylusCompiled: ((extId: String) -> Unit)? = null
+    var onDownloadRequest: ((tabId: Long, url: String, filename: String?) -> Unit)? = null
+    var onNotificationRequest: ((title: String, text: String) -> Unit)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -719,7 +721,23 @@ object Extensions {
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Grant missing")
 
-            "http.fetch" -> if (hasAnyGrant(ext, "GM_xmlhttpRequest", "GM.xmlHttpRequest")) {
+            "dl.start" -> if (hasAnyGrant(ext, "GM_download", "GM.download")) {
+                val dlUrl = args.optString("url")
+                val dlName = args.optString("name").takeIf { it.isNotEmpty() }
+                if (dlUrl.startsWith("https://", ignoreCase = true) || dlUrl.startsWith("http://", ignoreCase = true)) {
+                    main.post { onDownloadRequest?.invoke(tabId, dlUrl, dlName) }
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                } else replyErr(replyProxy, callId, "Invalid download URL")
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "notify" -> if (hasAnyGrant(ext, "GM_notification", "GM.notification")) {
+                val title = args.optString("title", ext.row.name)
+                val text = args.optString("text")
+                main.post { onNotificationRequest?.invoke(title, text) }
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "http.fetch" -> if (hasAnyGrant(ext, "GM_xmlhttpRequest", "GM.xmlHttpRequest", "GM.xmlhttpRequest")) {
                 val targetUrl = args.optString("url")
                 val method = args.optString("method", "GET").uppercase(Locale.US)
                 val reqHeaders = args.optJSONObject("headers")
