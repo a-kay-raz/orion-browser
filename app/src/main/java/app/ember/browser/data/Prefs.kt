@@ -64,10 +64,6 @@ object Prefs {
         get() = p.getInt("glassClarity", 50).coerceIn(0, 100)
         set(v) { p.edit().putInt("glassClarity", v.coerceIn(0, 100)).commit() }
 
-    /** How often each quick action was used, so favourites come first. */
-    fun cmdUses(id: String) = p.getInt("cmd_$id", 0)
-    fun useCmd(id: String) = p.edit().putInt("cmd_$id", cmdUses(id) + 1).apply()
-
     var searchSuggestions: Boolean
         get() = p.getBoolean("suggest", true)
         set(v) = p.edit().putBoolean("suggest", v).apply()

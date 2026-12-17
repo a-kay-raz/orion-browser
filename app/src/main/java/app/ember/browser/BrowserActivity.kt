@@ -509,7 +509,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         load(t, UrlUtil.fromInput(input))
     }
 
-    /** Quick actions for the current page, most used first. */
+    /** Quick actions for the current page, always in the same fixed order. */
     /** Switches in the menu's first row: they flip in place and the menu stays open. */
     private val menuSwitches = setOf("bookmark", "pin", "desktop", "reader")
 
@@ -547,8 +547,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             add(Action("passwords", "Passwords", R.drawable.ic_key))
             add(Action("settings", "Settings", R.drawable.ic_settings))
         }
-        // most-used first (stable sort keeps the default order for ties)
-        return switches + rest.sortedByDescending { Prefs.cmdUses(it.id) }
+        // fixed order: options never move, whatever was tapped or held before
+        return switches + rest
     }
 
     private fun actions(): List<Action> {
@@ -559,10 +559,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** The text size the menu's stepper shows, or null where there's no page to size. */
     private fun menuZoom(): Int? = current?.takeIf { !it.isHome && it.internal == null }?.host?.let { Prefs.textZoomFor(it) }
 
-    /** Edit: tick what the menu shows. Order stays automatic (most used first). */
+    /** Edit: tick what the menu shows. The order itself is fixed. */
     private fun editMenu() {
         val hidden = Prefs.hiddenActions.toMutableSet()
-        val s = Sheet(this, "Your menu", "Hold the pill to open it · most used come first")
+        val s = Sheet(this, "Your menu", "Hold the pill to open it")
         val names = linkedMapOf("bookmark" to "Bookmark", "pin" to "Pin tab", "desktop" to "Desktop site", "reader" to "Reader",
             "share" to "Share", "copy" to "Copy link", "find" to "Find on page", "translate" to "Translate", "pdf" to "Save as PDF",
             "shield" to "Shield", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
@@ -805,12 +805,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return
         }
         when (id) {
-            "shield" -> { Prefs.useCmd(id); openShield(); return }
-            "find" -> { Prefs.useCmd(id); island.openFind(); return }
+            "shield" -> { openShield(); return }
+            "find" -> { island.openFind(); return }
         }
         if (id in menuSwitches) {
             // a switch flips where it is; the menu stays open and shows the new state
-            Prefs.useCmd(id)
             when (id) {
                 "bookmark" -> t?.let { if (Db.isBookmarked(it.url)) Db.removeBookmark(it.url) else Db.addBookmark(it.url, it.displayTitle) }
                 "pin" -> t?.let { togglePin(it) }
@@ -823,7 +822,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.refreshActions(actions(), menuZoom())
             return
         }
-        Prefs.useCmd(id)
         island.rest()
         when (id) {
             "copy" -> t?.let { copy(it.url) }
