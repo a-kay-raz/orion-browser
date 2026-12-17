@@ -10,12 +10,12 @@ html[data-theme=white]{--bg:#F4F4F6;--card:#fff;--ink:#111113;--soft:#8E8E93;--l
 /* Glass: liquid glass on pure black — clear tint, specular edge, no frost/blur.
    Clarity drives how clear + rim strength (mirrors Palette.glassClear in Widgets.kt;
    home widgets float over the black home page, so clear is safe here). */
-html[data-theme=glass]{--bg:#000;--card:rgba(var(--cardrgb,21,21,26),var(--tint,.50));--ink:#fff;--soft:#D8D8DE;--line:rgba(255,255,255,var(--lineA,.18));--raised:rgba(255,255,255,var(--raisedA,.08));--accent:#fff}
+html[data-theme=glass]{--bg:#000;--card:rgba(var(--cardrgb,21,21,26),var(--tint,.50));--ink:#fff;--soft:#D8D8DE;--line:rgba(255,255,255,var(--lineA,.13));--raised:rgba(255,255,255,var(--raisedA,.08));--accent:#fff}
 html[data-theme=glass] body{background:#000}
 html[data-theme=glass] .w,html[data-theme=glass] .slide,html[data-theme=glass] #pull{
-  background:radial-gradient(120% 90% at 16% 0%,rgba(255,255,255,var(--spec,.13)),rgba(255,255,255,0) 45%),rgba(var(--cardrgb,21,21,26),var(--tint,.50));
-  border:1px solid rgba(255,255,255,var(--lineA,.18));
-  box-shadow:inset 0 1px 0 rgba(255,255,255,var(--rim,.55)),inset 0 0 0 1px rgba(255,255,255,var(--lineB,.08)),inset 0 -1px 0 rgba(255,255,255,var(--catch,.15)),0 14px 34px #00000080}
+  background:radial-gradient(140% 110% at 22% 0%,rgba(255,255,255,var(--spec,.08)),rgba(255,255,255,0) 55%),rgba(var(--cardrgb,21,21,26),var(--tint,.50));
+  border:1px solid rgba(255,255,255,var(--lineA,.13));
+  box-shadow:inset 0 1px 0 rgba(255,255,255,var(--rim,.39)),inset 0 0 0 1px rgba(255,255,255,var(--lineB,.06)),inset 0 -1px 0 rgba(255,255,255,var(--catch,.09)),0 14px 34px #00000080}
 html[data-theme=glass] .slide.note{background:rgba(46,40,20,.92);color:#FFE9A8}
 html[data-theme=glass] #ntools button{background:#ffffff1a}
 /* Paper: cream page with grain and a soft vignette, sepia ink */
@@ -226,11 +226,11 @@ let D = {};
 function load(){ try{ D = JSON.parse(B ? B.data() : '{}') }catch(e){ D = {} }
   // Orion's theme (Black / White / Paper) wins over the phone's dark mode
   if(D.theme) document.documentElement.dataset.theme=D.theme;
-  if(D.theme==='glass'){ const c=(D.clarity??50)/100, s=0.45+1.1*c, v=Math.round(10+44*c*c), st=document.documentElement.style;
-    st.setProperty('--tint',(0.80-0.70*c+0.18*c*c).toFixed(3)); st.setProperty('--cardrgb',v+','+v+','+(v+5));
-    st.setProperty('--spec',(0.13*s).toFixed(3)); st.setProperty('--rim',Math.min(0.85,0.55*s).toFixed(3));
-    st.setProperty('--lineA',(0.18*s).toFixed(3)); st.setProperty('--lineB',(0.08*s).toFixed(3));
-    st.setProperty('--catch',(0.15*s).toFixed(3)); st.setProperty('--raisedA',(0.04+0.08*c).toFixed(3)) } }
+  if(D.theme==='glass'){ const c=(D.clarity??50)/100, s=0.55+0.9*c-0.25*c*c, v=Math.round(10+44*c*c), st=document.documentElement.style;
+    st.setProperty('--tint',(0.82-0.68*c+0.14*c*c).toFixed(3)); st.setProperty('--cardrgb',v+','+v+','+(v+5));
+    st.setProperty('--spec',(0.09*s).toFixed(3)); st.setProperty('--rim',(0.42*s).toFixed(3));
+    st.setProperty('--lineA',(0.14*s).toFixed(3)); st.setProperty('--lineB',(0.06*s).toFixed(3));
+    st.setProperty('--catch',(0.10*s).toFixed(3)); st.setProperty('--raisedA',(0.04+0.08*c).toFixed(3)) } }
 function isDark(){ return D.incognito || (D.theme ? (D.theme==='black'||D.theme==='glass') : matchMedia('(prefers-color-scheme: dark)').matches) }
 
 function phaseOfDay(h){ // [top, bottom, starAlpha]
