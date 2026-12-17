@@ -792,8 +792,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 "bookmark" -> t?.let { if (Db.isBookmarked(it.url)) Db.removeBookmark(it.url) else Db.addBookmark(it.url, it.displayTitle) }
                 "pin" -> t?.let { togglePin(it) }
                 "desktop" -> t?.let {
-                    it.host?.let { h -> Prefs.setDesktopFor(h, !it.desktop) }
-                    applyDesktop(it, !it.desktop); it.webView?.reload()
+                    val next = !it.desktop
+                    it.host?.let { h -> Prefs.setDesktopFor(h, next) }
+                    applyDesktop(it, next)
+                    val curUrl = it.webView?.url ?: it.url
+                    val desktopUrl = if (next) desktopUrlFor(curUrl) else curUrl
+                    if (desktopUrl != curUrl) it.webView?.loadUrl(desktopUrl) else it.webView?.reload()
                 }
                 "reader" -> t?.let { toggleReader(it) }
             }
@@ -1477,9 +1481,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (t === current) updateIsland()
     }
 
+    private fun desktopUrlFor(url: String): String {
+        val u = runCatching { Uri.parse(url) }.getOrNull() ?: return url
+        val h = u.host ?: return url
+        val nh = when {
+            h.startsWith("m.", ignoreCase = true) -> "www." + h.substring(2)
+            h.startsWith("mobile.", ignoreCase = true) -> "www." + h.substring(7)
+            ".m." in h.lowercase() -> h.replace(Regex("\\.m\\.", RegexOption.IGNORE_CASE), ".")
+            else -> return url
+        }
+        return u.buildUpon().encodedAuthority(nh + if (u.port > 0) ":${u.port}" else "").build().toString()
+    }
+
     private fun applyDesktop(t: Tab, on: Boolean) {
         t.desktop = on
-        t.webView?.settings?.userAgentString = if (on) desktopUA else mobileUA
+        t.webView?.apply {
+            settings.userAgentString = if (on) desktopUA else mobileUA
+            settings.useWideViewPort = true
+            settings.loadWithOverviewMode = true
+            setInitialScale(0)
+        }
     }
 
     private fun deleteIncognitoProfile() {
@@ -1854,6 +1875,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (url == HOME_URL && t.incognito) view.evaluateJavascript("document.documentElement.classList.add('incog')", null)
             if (t === current) { swipe.isRefreshing = false; updateIsland() }
+            if (t.desktop && url.startsWith("http")) {
+                // Force desktop viewport width on responsive sites whose viewport meta locks initial-scale=1.
+                view.evaluateJavascript(
+                    "(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head&&document.head.appendChild(m)}m.content='width=1024';})();",
+                    null,
+                )
+            }
             if (url.startsWith("http")) readPageInfo(t, view)
             if (!t.incognito && url.startsWith("http")) {
                 val title = t.title
