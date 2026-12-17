@@ -273,7 +273,6 @@ object Extensions {
                 manifestJson = manifest, entryPath = entryName,
                 installedAt = existing?.row?.installedAt ?: now, updatedAt = now,
             )
-            Db.upsertExtension(row)
             val hadExistingDir = dir.exists()
             if (hadExistingDir && !dir.renameTo(oldDir)) {
                 throw IllegalStateException("Failed to rotate extension directory")
@@ -281,6 +280,13 @@ object Extensions {
             if (!stageDir.renameTo(dir)) {
                 if (hadExistingDir) oldDir.renameTo(dir)
                 throw IllegalStateException("Failed to activate staged extension directory")
+            }
+            try {
+                Db.upsertExtension(row)
+            } catch (t: Throwable) {
+                dir.renameTo(stageDir)
+                if (hadExistingDir) oldDir.renameTo(dir)
+                throw t
             }
             oldDir.deleteRecursively()
             reloadFromDb()
@@ -1032,23 +1038,22 @@ object Extensions {
 
             for (pinned in candidates) {
                 val conn = openPinnedConnection(u, pinned, connectTimeoutMs = timeoutMs.coerceAtMost(10_000), readTimeoutMs = timeoutMs)
-                conn.requestMethod = curMethod
-                var hasCustomCookie = false
-                for ((hk, hv) in activeHeaders) {
-                    if (hk.equals("cookie", ignoreCase = true)) hasCustomCookie = true
-                    conn.setRequestProperty(hk, hv)
-                }
-                if (cm != null && !hasCustomCookie) {
-                    cm.getCookie(curUrl)?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Cookie", it) }
-                }
-                if (curBody != null && curMethod in setOf("POST", "PUT", "PATCH", "DELETE")) {
-                    val outBytes = curBody.toByteArray(Charsets.UTF_8)
-                    conn.doOutput = true
-                    conn.setFixedLengthStreamingMode(outBytes.size)
-                    conn.outputStream.use { it.write(outBytes) }
-                }
-
                 try {
+                    conn.requestMethod = curMethod
+                    var hasCustomCookie = false
+                    for ((hk, hv) in activeHeaders) {
+                        if (hk.equals("cookie", ignoreCase = true)) hasCustomCookie = true
+                        conn.setRequestProperty(hk, hv)
+                    }
+                    if (cm != null && !hasCustomCookie) {
+                        cm.getCookie(curUrl)?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Cookie", it) }
+                    }
+                    if (curBody != null && curMethod in setOf("POST", "PUT", "PATCH", "DELETE")) {
+                        val outBytes = curBody.toByteArray(Charsets.UTF_8)
+                        conn.doOutput = true
+                        conn.setFixedLengthStreamingMode(outBytes.size)
+                        conn.outputStream.use { it.write(outBytes) }
+                    }
                     val code = conn.responseCode
                     if (cm != null) {
                         for ((hn, hvals) in conn.headerFields) {
