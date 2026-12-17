@@ -96,6 +96,31 @@ object KyantGlass {
         if (!ok) { full.recycle(); cb(null) }
     }
 
+    /**
+     * Capture the strip just above [view] (same size) and map it under the view:
+     * floating surfaces (peek head, wallet pill, list search bar) get the Kyant0
+     * blurred backdrop without capturing themselves. Falls back to the strip
+     * below when there is no room above. Callback gets the cropped bitmap
+     * (caller owns it) or null for drawn glass. Glass theme + incognito guards
+     * live in [captureWindow] / the caller.
+     */
+    fun captureAbove(window: Window, view: View, handler: Handler, cb: (Bitmap?) -> Unit) {
+        if (!supported || !samplingAllowed || !Palette.glass || view.width == 0 || view.height == 0 || !view.isShown) { cb(null); return }
+        val decor = window.decorView
+        val dLoc = IntArray(2); decor.getLocationOnScreen(dLoc)
+        val vLoc = IntArray(2); view.getLocationOnScreen(vLoc)
+        val x = vLoc[0] - dLoc[0]
+        var y = vLoc[1] - dLoc[1] - view.height
+        if (y < 0) y = vLoc[1] - dLoc[1] + view.height
+        val rect = Rect(x, y, x + view.width, y + view.height)
+        if (!rect.intersect(0, 0, decor.width, decor.height) || rect.height() < view.height) { cb(null); return }
+        captureWindow(window, rect, 0.45f, vLoc[0], vLoc[1], handler) { sample ->
+            val crop = sample?.crop(view)
+            sample?.bmp?.recycle()
+            cb(crop)
+        }
+    }
+
     /** True only when the capture is mostly transparent (nothing was copied).
      *  A solid-colour page is a valid backdrop — blurred white is glass too. */
     private fun isBlank(b: Bitmap): Boolean {
@@ -264,6 +289,9 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
 
     /** Slider moved: blur/lens strength follows without a new capture. */
     fun applyClarity() { if (active) applyEffect() }
+
+    /** Backdrop strength from the slider; [extra] darkens text-heavy surfaces. */
+    fun refreshAlpha(extra: Float = 0f) { alpha = 1f - KyantGlass.tintAlpha(Palette.clarity, extra) }
 
     override fun onSizeChanged(w: Int, h: Int, ow: Int, oh: Int) {
         super.onSizeChanged(w, h, ow, oh)

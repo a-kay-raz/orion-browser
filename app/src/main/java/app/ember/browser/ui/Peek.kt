@@ -2,10 +2,13 @@ package app.ember.browser.ui
 
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
+import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Outline
 import android.graphics.Rect
+import android.os.Handler
+import android.os.Looper
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
@@ -54,6 +57,9 @@ class Peek(
         elevation = ctx.dp(12f)
     }
     private val head = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    // Kyant0 blurred page under the peek head (Glass theme only); drawn tint until sampled.
+    private val headBackdrop = KyantBackdrop(ctx)
+    private val headFrame = FrameLayout(ctx)
     private val chipViews = ArrayList<View>()
 
     init {
@@ -74,7 +80,10 @@ class Peek(
             }, LinearLayout.LayoutParams(ctx.dp(38f).toInt(), ctx.dp(38f).toInt()))
         }
         head.addView(row)
-        card.addView(head)
+        headBackdrop.radii = floatArrayOf(radius, radius, 0f, 0f)
+        headFrame.addView(headBackdrop, LayoutParams(-1, -1))
+        headFrame.addView(head, LayoutParams(-1, -2))
+        card.addView(headFrame)
         card.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         // ends above the pill, which stays visible: it drives the peek too
         addView(card, LayoutParams(-1, -1).apply {
@@ -93,6 +102,13 @@ class Peek(
 
     fun show() {
         Haptics.open(this)
+        if (col.glass) headFrame.postDelayed({
+            val win = (context as? Activity)?.window
+            if (win != null && !leaving) KyantGlass.captureAbove(win, headFrame, Handler(Looper.getMainLooper())) { bmp ->
+                if (leaving) bmp?.recycle()
+                else if (headBackdrop.setSample(bmp)) headBackdrop.refreshAlpha(0.10f)
+            }
+        }, 500)  // at rest, after the spring: strip above the card is the page
         scrim.animate().alpha(1f).setDuration(220).start()
         card.post {
             card.translationY = card.height * 0.55f; card.scaleX = 0.9f; card.scaleY = 0.9f
@@ -106,6 +122,7 @@ class Peek(
     fun leave(how: Int, vel: Float = 0f) {
         if (leaving) return
         leaving = true
+        headBackdrop.clear()
         head.setOnTouchListener(null)
         chipViews.forEach { it.isEnabled = false; it.setOnClickListener(null) } // no chip actions while the card goes
         scrim.animate().alpha(0f).setDuration(220).start()

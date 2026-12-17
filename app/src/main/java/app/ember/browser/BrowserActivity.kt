@@ -3,7 +3,6 @@ package app.ember.browser
 import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
-import android.app.AlertDialog
 import android.app.PictureInPictureParams
 import android.app.SearchManager
 import android.content.ActivityNotFoundException
@@ -2003,16 +2002,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
-            val user = EditText(this@BrowserActivity).apply { hint = "Username"; setSingleLine() }
-            val pass = EditText(this@BrowserActivity).apply {
-                hint = "Password"; setSingleLine()
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            // Same Kyant0 sheet as every other dialog (was the one system AlertDialog).
+            val c = Kit.Colors(this@BrowserActivity)
+            fun field(hint: String, password: Boolean = false) = EditText(this@BrowserActivity).apply {
+                this.hint = hint; setSingleLine(); textSize = 15f
+                if (password) inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                setTextColor(c.ink); setHintTextColor(c.soft)
+                background = app.ember.browser.ui.rounded(c.raised, dp(18).toFloat()); setPadding(dp(16), 0, dp(16), 0)
             }
-            val box = LinearLayout(this@BrowserActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0); addView(user); addView(pass) }
-            AlertDialog.Builder(this@BrowserActivity).setTitle("Sign in to $host").setView(box)
-                .setPositiveButton("Sign in") { _, _ -> handler.proceed(user.text.toString(), pass.text.toString()) }
-                .setNegativeButton("Cancel") { _, _ -> handler.cancel() }
-                .setOnCancelListener { handler.cancel() }
+            val user = field("Username")
+            val pass = field("Password", password = true)
+            var answered = false
+            val lp = { LinearLayout.LayoutParams(-1, dp(52)).apply { setMargins(dp(16), dp(8), dp(16), 0) } }
+            Sheet(this@BrowserActivity, "Sign in to $host")
+                .add(user, lp()).add(pass, lp())
+                .buttons("Cancel", "Sign in") {
+                    answered = true; handler.proceed(user.text.toString(), pass.text.toString())
+                }
+                .onClose { if (!answered) handler.cancel() }
                 .show()
         }
     }

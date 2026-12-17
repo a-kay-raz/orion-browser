@@ -3,6 +3,8 @@ package app.ember.browser.ui
 import android.app.Activity
 import android.content.Intent
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.text.Editable
 import android.text.TextWatcher
 import android.text.format.DateUtils
@@ -39,6 +41,26 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     private lateinit var search: EditText
     private lateinit var empty: TextView
     private lateinit var c: Kit.Colors
+    // Kyant0 blurred list behind the floating search bar (Glass theme only).
+    private val fieldBackdrop = KyantBackdrop(act)
+    private val moreBackdrop = KyantBackdrop(act)
+    private val fieldWrap = FrameLayout(act)
+    private val moreWrap = FrameLayout(act)
+    private val main = Handler(Looper.getMainLooper())
+    private val sampleGlass = Runnable {
+        val win = act.window
+        if (!::c.isInitialized || !c.glass || win == null) return@Runnable
+        KyantGlass.captureAbove(win, fieldWrap, main) { bmp ->
+            if (fieldBackdrop.setSample(bmp)) fieldBackdrop.refreshAlpha()
+        }
+        KyantGlass.captureAbove(win, moreWrap, main) { bmp ->
+            if (moreBackdrop.setSample(bmp)) moreBackdrop.refreshAlpha()
+        }
+    }
+    private fun scheduleGlass() {
+        if (!::c.isInitialized || !c.glass || !KyantGlass.supported) return
+        main.removeCallbacks(sampleGlass); main.postDelayed(sampleGlass, 500)  // throttled, at rest
+    }
 
     override fun create() {
         c = Kit.Colors(this)
@@ -53,7 +75,13 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         root.addView(top, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.17f).toInt()))
 
         val field = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; background = barBg(); elevation = dp(8f); clipRound(dp(28f)); setPadding(dpi(18f), 0, dpi(12f), 0)
+            gravity = Gravity.CENTER_VERTICAL; setPadding(dpi(18f), 0, dpi(12f), 0)
+        }
+        fieldWrap.apply {
+            background = barBg(); elevation = dp(8f); clipRound(dp(28f))
+            fieldBackdrop.radii = floatArrayOf(dp(28f), dp(28f), dp(28f), dp(28f))
+            addView(fieldBackdrop, FrameLayout.LayoutParams(-1, -1))
+            addView(field, FrameLayout.LayoutParams(-1, -1))
         }
         field.addView(Kit.icon(this, R.drawable.ic_search, c.soft, 20f))
         search = EditText(this).apply {
@@ -68,15 +96,21 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         }
         field.addView(search, LinearLayout.LayoutParams(0, -1, 1f))
         val more = FrameLayout(this).apply {
-            background = barBg(); elevation = dp(8f); clipRound(dp(28f)); contentDescription = "More"
+            contentDescription = "More"
             addView(Kit.icon(this@ListScreen, R.drawable.ic_more, c.ink, 22f), FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
             Kit.pressable(this)
             setOnClickListener { Haptics.tap(it); moreMenu() }
         }
+        moreWrap.apply {
+            background = barBg(); elevation = dp(8f); clipRound(dp(28f))
+            moreBackdrop.radii = floatArrayOf(dp(28f), dp(28f), dp(28f), dp(28f))
+            addView(moreBackdrop, FrameLayout.LayoutParams(-1, -1))
+            addView(more, FrameLayout.LayoutParams(-1, -1))
+        }
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; clipToPadding = false; setPadding(dpi(14f), dpi(8f), dpi(14f), dpi(12f))
-            addView(field, LinearLayout.LayoutParams(0, dpi(56f), 1f))
-            addView(more, LinearLayout.LayoutParams(dpi(56f), dpi(56f)).apply { marginStart = dpi(10f) })
+            addView(fieldWrap, LinearLayout.LayoutParams(0, dpi(56f), 1f))
+            addView(moreWrap, LinearLayout.LayoutParams(dpi(56f), dpi(56f)).apply { marginStart = dpi(10f) })
         }
 
         val listFrame = FrameLayout(this)
@@ -97,6 +131,12 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             }
         }
         list.adapter = adapter
+        list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+            override fun onScrollStateChanged(v: android.widget.AbsListView?, s: Int) {
+                if (s == android.widget.AbsListView.OnScrollListener.SCROLL_STATE_IDLE) scheduleGlass()
+            }
+            override fun onScroll(v: android.widget.AbsListView?, f: Int, n: Int, t: Int) {}
+        })
         list.setOnItemClickListener { _, _, p, _ ->
             val e = (rows[p] as? Row.Visit)?.e ?: return@setOnItemClickListener
             openUrl(e.url)
@@ -115,6 +155,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
 
         root.setPadding(0, 0, 0, dpi(Screen.PILL_ROOM))
         reload()
+        scheduleGlass()
     }
 
     /** One UI 9.5's floating bar: Glass drawable in Glass theme only, plain
@@ -274,6 +315,12 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         list.filter { it.url !in seen }.forEach { walk(it, 0, BooleanArray(0), false, false) }
     }
 
+    override fun onShow() { scheduleGlass() }
+    override fun onHide() {
+        main.removeCallbacks(sampleGlass)
+        fieldBackdrop.clear(); moreBackdrop.clear()
+    }
+
     private fun reload() {
         val q = search.text.toString()
         items.clear()
@@ -290,6 +337,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             else if (mode == "bookmarks") "No bookmarks yet.\nHold the pill and tap Bookmark to save a page."
             else "Nothing here yet."
         empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        scheduleGlass()  // rows behind the bar changed
     }
 
     private fun itemMenu(e: Entry) {

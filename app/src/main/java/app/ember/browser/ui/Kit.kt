@@ -138,11 +138,13 @@ object Kit {
         if (col.glass) Glass(c.dp(1f), rim = true).apply { setColor(col.card); cornerRadius = c.dp(radiusDp) }
         else rounded(col.card, c.dp(radiusDp))
 
-    /** Screen colours for Settings / lists / sheets (One UI: black + grouped dark cards, or grey + white cards). */
-    class Colors(c: Context) {
+    /** Screen colours for Settings / lists / sheets (One UI: black + grouped dark cards, or grey + white cards).
+     *  [official] = the original upstream look even in Glass theme (Settings page only,
+     *  KING: every other surface is Kyant0 glass, Settings stays official). */
+    class Colors(c: Context, official: Boolean = false) {
         val dark = night(c)
         val paper = Palette.theme == Theme.PAPER
-        val glass = Palette.theme == Theme.GLASS
+        val glass = Palette.theme == Theme.GLASS && !official
         // Glass groups/cards: fully opaque dark card material (Palette.glassCard),
         // so nothing behind a group/card can ever show through it.
         private val tint = if (glass) Palette.glassCard() else 0  // glass tint computed in Glass theme only
