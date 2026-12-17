@@ -14,6 +14,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -328,6 +330,8 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     private val backdrop = KyantBackdrop(a)
     private var sheetBg: GradientDrawable? = null
     private val backdropRetry = Runnable { sampleBackdrop() }
+    private val mainHandler = Handler(Looper.getMainLooper())
+    private var closed = false
     private var closeCb: (() -> Unit)? = null
 
     init {
@@ -363,6 +367,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         d.setContentView(frame)
         panel = frame
         d.setOnDismissListener {
+            closed = true
             backdrop.removeCallbacks(backdropRetry); backdrop.clear(); closeCb?.invoke()
         }
         d.window?.apply {
@@ -465,22 +470,31 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         footer.addView(btn(ok, true) { d.dismiss(); onOk() }, lp())
     }
 
-    /** Kyant0 backdrop for the sheet: one capture of the activity behind it. */
+    /**
+     * Kyant0 backdrop for the sheet: PixelCopy the activity window region the
+     * sheet covers. The sheet lives in its own dialog window, so the activity
+     * capture is the page alone — no sheet in its own backdrop. (Drawing the
+     * decor into a software canvas returned a blank WebView; that was the
+     * v0.9.15.20 bug.)
+     */
     private fun sampleBackdrop() {
         if (!col.glass || !KyantGlass.supported || panel.width == 0 || panel.height == 0) return
-        val decor = a.window?.decorView ?: return
+        val win = a.window ?: return
+        val decor = win.decorView
         val dLoc = IntArray(2); decor.getLocationOnScreen(dLoc)
         val pLoc = IntArray(2); panel.getLocationOnScreen(pLoc)
         val rect = android.graphics.Rect(pLoc[0] - dLoc[0], pLoc[1] - dLoc[1],
             pLoc[0] - dLoc[0] + panel.width, pLoc[1] - dLoc[1] + panel.height)
         if (!rect.intersect(0, 0, decor.width, decor.height)) return
-        val sample = KyantGlass.capture(decor, rect, 0.4f) ?: return
-        val crop = sample.crop(panel)
-        sample.bmp.recycle()
-        if (backdrop.setSample(crop)) {
-            // Tint over the blurred page; stronger than the pill so menu text
-            // stays readable and page text behind stays a blurred shape.
-            sheetBg?.setColor(KyantGlass.withAlpha(Palette.SOLID_BIG, KyantGlass.tintAlpha(Palette.clarity, 0.10f)))
+        KyantGlass.captureWindow(win, rect, 0.4f, pLoc[0], pLoc[1], mainHandler) { sample ->
+            if (closed) { sample?.bmp?.recycle(); return@captureWindow }
+            val crop = sample?.crop(panel)
+            sample?.bmp?.recycle()
+            if (backdrop.setSample(crop)) {
+                // Tint over the blurred page; stronger than the pill so menu text
+                // stays readable and page text behind stays a blurred shape.
+                sheetBg?.setColor(KyantGlass.withAlpha(Palette.SOLID_BIG, KyantGlass.tintAlpha(Palette.clarity, 0.10f)))
+            }
         }
     }
 

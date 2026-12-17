@@ -10,8 +10,10 @@ import android.graphics.Path
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
+import android.os.Handler
+import android.view.PixelCopy
 import android.view.View
-import android.webkit.WebView
+import android.view.Window
 import android.widget.ImageView
 
 /**
@@ -37,9 +39,11 @@ object KyantGlass {
     /** Off while an incognito tab is current: its page is never sampled. */
     var samplingAllowed = true
 
-    /** Dark tint over the blurred backdrop: slider low = darker, high = clearer. */
+    /** Dark tint over the blurred backdrop: slider low = darker, high = clearer.
+     *  At the default 50 the backdrop carries 55% — Zenith-like presence; the
+     *  18dp blur keeps page text a shape, never readable. */
     fun tintAlpha(clarity: Int, extra: Float = 0f): Float =
-        (0.80f - 0.35f * clarity.coerceIn(0, 100) / 100f + extra).coerceIn(0f, 1f)
+        (0.65f - 0.40f * clarity.coerceIn(0, 100) / 100f + extra).coerceIn(0f, 1f)
 
     fun withAlpha(color: Int, alpha: Float): Int =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
@@ -60,48 +64,54 @@ object KyantGlass {
     }
 
     /**
-     * Draw [rect] (in [source] view coordinates) of the page into a small bitmap.
-     * Returns null for a blank or flat capture (video surface, solid page) so the
-     * caller falls back to drawn glass instead of showing a dead patch.
+     * Copy [rect] (window coordinates) of the real screen into a small bitmap
+     * with PixelCopy. This is the only capture that sees the page: drawing a
+     * hardware-accelerated WebView into a software canvas yields a blank bitmap
+     * (the v0.9.15.20 bug — every sample was rejected and the drawn fallback
+     * always showed). [originX]/[originY] is where the sample pretends to sit
+     * on screen for cropping; the island samples the strip just above itself
+     * and maps it under the pill, so the pill never captures itself.
+     * Calls back with null only for a genuinely blank (transparent) capture.
      */
-    fun capture(source: View, rect: Rect, scale: Float = 0.45f): Sample? {
-        if (!supported || !samplingAllowed || rect.width() <= 0 || rect.height() <= 0) return null
-        val bmp = runCatching {
-            val b = Bitmap.createBitmap(
-                (rect.width() * scale).toInt().coerceAtLeast(1),
-                (rect.height() * scale).toInt().coerceAtLeast(1),
-                Bitmap.Config.ARGB_8888)
-            val c = Canvas(b)
-            c.scale(scale, scale)
-            if (source is WebView) c.translate(-(rect.left + source.scrollX).toFloat(), -(rect.top + source.scrollY).toFloat())
-            else c.translate(-rect.left.toFloat(), -rect.top.toFloat())
-            source.draw(c)
-            b
-        }.getOrNull() ?: return null
-        if (isFlat(bmp)) { bmp.recycle(); return null }
-        val loc = IntArray(2); source.getLocationOnScreen(loc)
-        return Sample(bmp, scale, loc[0] + rect.left, loc[1] + rect.top)
+    fun captureWindow(window: Window, rect: Rect, scale: Float,
+                      originX: Int, originY: Int, handler: Handler, cb: (Sample?) -> Unit) {
+        if (!supported || !samplingAllowed || rect.width() <= 0 || rect.height() <= 0) { cb(null); return }
+        val full = runCatching {
+            Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
+        }.getOrNull() ?: run { cb(null); return }
+        val ok = runCatching {
+            PixelCopy.request(window, rect, full, { result ->
+                if (result != PixelCopy.SUCCESS) { full.recycle(); cb(null); return@request }
+                val small = runCatching {
+                    Bitmap.createScaledBitmap(full,
+                        (rect.width() * scale).toInt().coerceAtLeast(1),
+                        (rect.height() * scale).toInt().coerceAtLeast(1), true)
+                }.getOrNull()
+                if (small == null) { full.recycle(); cb(null); return@request }
+                if (small !== full) full.recycle()
+                if (isBlank(small)) { small.recycle(); cb(null) }
+                else cb(Sample(small, scale, originX, originY))
+            }, handler)
+        }.isSuccess
+        if (!ok) { full.recycle(); cb(null) }
     }
 
-    /** True when the capture has no visible variation worth blurring. */
-    private fun isFlat(b: Bitmap): Boolean {
-        var lo = 255; var hi = 0; var opaque = 0; var n = 0
+    /** True only when the capture is mostly transparent (nothing was copied).
+     *  A solid-colour page is a valid backdrop — blurred white is glass too. */
+    private fun isBlank(b: Bitmap): Boolean {
+        var opaque = 0; var n = 0
         val stepX = (b.width / 12).coerceAtLeast(1); val stepY = (b.height / 8).coerceAtLeast(1)
         var y = stepY / 2
         while (y < b.height) {
             var x = stepX / 2
             while (x < b.width) {
-                val p = b.getPixel(x, y); n++
-                if (Color.alpha(p) > 200) {
-                    opaque++
-                    val l = (Color.red(p) * 3 + Color.green(p) * 6 + Color.blue(p)) / 10
-                    if (l < lo) lo = l; if (l > hi) hi = l
-                }
+                n++
+                if (Color.alpha(b.getPixel(x, y)) > 200) opaque++
                 x += stepX
             }
             y += stepY
         }
-        return n == 0 || opaque < n / 2 || hi - lo < 14
+        return n == 0 || opaque < n / 2
     }
 
     // Kyant0 colorControls matrix (effects/ColorFilter.kt), vibrancy = saturation 1.5.

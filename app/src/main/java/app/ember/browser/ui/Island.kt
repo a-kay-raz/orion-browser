@@ -76,8 +76,9 @@ interface IslandHost {
     fun islandNav(dir: Int)
     /** Quick actions' text size stepper: -1 smaller, +1 bigger, 0 back to 100%. Returns the new size. */
     fun islandTextSize(step: Int): Int
-    /** Kyant0 backdrop: the page region under the island, or null for drawn glass. */
-    fun islandBackdrop(island: Island): KyantGlass.Sample?
+    /** Kyant0 backdrop: a PixelCopy sample of the page by the island (async),
+     *  or null for drawn glass. */
+    fun islandBackdrop(island: Island, cb: (KyantGlass.Sample?) -> Unit)
 }
 
 /**
@@ -215,6 +216,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val bubbleBackdrop = KyantBackdrop(ctx)
     private val plusBackdrop = KyantBackdrop(ctx)
     private var backdropActive = false
+    private var backdropBusy = false
     private val backdropTick = object : Runnable {
         override fun run() {
             sampleBackdrop()
@@ -1147,9 +1149,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     /**
-     * Kyant0 backdrop sample: one throttled capture of the page under the whole
-     * island row, cropped per surface. Glass theme only, never incognito; a
-     * blank/flat capture falls back to the drawn opaque glass.
+     * Kyant0 backdrop sample: one throttled PixelCopy capture of the page by
+     * the island row, cropped per surface. Glass theme only, never incognito;
+     * a blank capture falls back to the drawn opaque glass.
      */
     private fun sampleBackdrop() {
         if (!Palette.glass || !KyantGlass.supported || incognito || !isShown) {
@@ -1159,17 +1161,27 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             }
             return
         }
-        val sample = runCatching { host.islandBackdrop(this) }.getOrNull()
-        val r = card.bg.cornerRadius
-        cardBackdrop.radii = floatArrayOf(r, r, r, r)
-        val pr = dp(PILL_H / 2)
-        bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
-        plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
-        backdropActive = cardBackdrop.setSample(sample?.crop(card))
-        bubbleBackdrop.setSample(if (bubble.isShown) sample?.crop(bubble) else null)
-        plusBackdrop.setSample(if (plus.isShown && plus.alpha > 0.5f) sample?.crop(plus) else null)
-        cardBackdrop.alpha = backdropAlpha(); bubbleBackdrop.alpha = backdropAlpha(); plusBackdrop.alpha = backdropAlpha()
-        sample?.bmp?.recycle()
+        if (backdropBusy) return
+        backdropBusy = true
+        host.islandBackdrop(this) { sample ->
+            backdropBusy = false
+            if (!Palette.glass || incognito || !isShown) {
+                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
+                backdropActive = false
+                sample?.bmp?.recycle()
+                return@islandBackdrop
+            }
+            val r = card.bg.cornerRadius
+            cardBackdrop.radii = floatArrayOf(r, r, r, r)
+            val pr = dp(PILL_H / 2)
+            bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+            plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+            backdropActive = cardBackdrop.setSample(sample?.crop(card))
+            bubbleBackdrop.setSample(if (bubble.isShown) sample?.crop(bubble) else null)
+            plusBackdrop.setSample(if (plus.isShown && plus.alpha > 0.5f) sample?.crop(plus) else null)
+            cardBackdrop.alpha = backdropAlpha(); bubbleBackdrop.alpha = backdropAlpha(); plusBackdrop.alpha = backdropAlpha()
+            sample?.bmp?.recycle()
+        }
     }
 
     fun setLoading(on: Boolean) { card.loading = on }

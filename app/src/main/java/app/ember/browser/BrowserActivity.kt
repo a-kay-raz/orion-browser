@@ -576,18 +576,29 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label }
 
-    /** Kyant0 backdrop: capture the page region under the island row. */
-    override fun islandBackdrop(island: Island): app.ember.browser.ui.KyantGlass.Sample? {
-        val t = current ?: return null
-        if (t.incognito || webContainer.alpha < 1f) return null
-        val source: android.view.View = t.webView ?: t.screen?.root ?: return null
-        if (source.width == 0 || source.height == 0 || island.width == 0) return null
-        val srcLoc = IntArray(2); source.getLocationOnScreen(srcLoc)
+    /**
+     * Kyant0 backdrop: PixelCopy the page strip just above the island row and
+     * map it under the pill. The strip above (not the pill's own rect) keeps
+     * the pill out of its own backdrop — no feedback, no flicker — and under
+     * an 18dp blur the shifted content is indistinguishable. PixelCopy is
+     * required: a hardware-accelerated WebView drawn into a software canvas
+     * comes back blank.
+     */
+    override fun islandBackdrop(island: Island, cb: (app.ember.browser.ui.KyantGlass.Sample?) -> Unit) {
+        val t = current
+        val decor = window?.decorView
+        if (t == null || t.incognito || webContainer.alpha < 1f || decor == null ||
+            island.width == 0 || island.height == 0) { cb(null); return }
+        val dLoc = IntArray(2); decor.getLocationOnScreen(dLoc)
         val islLoc = IntArray(2); island.getLocationOnScreen(islLoc)
-        val rect = Rect(islLoc[0] - srcLoc[0], islLoc[1] - srcLoc[1],
-            islLoc[0] - srcLoc[0] + island.width, islLoc[1] - srcLoc[1] + island.height)
-        if (!rect.intersect(0, 0, source.width, source.height)) return null
-        return app.ember.browser.ui.KyantGlass.capture(source, rect)
+        val x = islLoc[0] - dLoc[0]
+        var y = islLoc[1] - dLoc[1] - island.height
+        if (y < 0) y = islLoc[1] - dLoc[1] + island.height  // no room above: strip below
+        val rect = Rect(x, y, x + island.width, y + island.height)
+        if (!rect.intersect(0, 0, decor.width, decor.height) ||
+            rect.height() < island.height) { cb(null); return }
+        app.ember.browser.ui.KyantGlass.captureWindow(
+            window, rect, 0.45f, islLoc[0], islLoc[1], main, cb)
     }
 
     override fun islandOpenActions() {
