@@ -75,6 +75,7 @@ import app.ember.browser.ui.Spring
 import app.ember.browser.ui.spring
 import app.ember.browser.ui.stopSprings
 import app.ember.browser.ui.growFrom
+import app.ember.browser.ui.clipRound
 import app.ember.browser.ui.Wallet
 import app.ember.browser.ui.WalletHost
 import org.json.JSONArray
@@ -1627,7 +1628,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             pair.forEach { (id, label) ->
                 val sky = Kit.sky()
                 val tile = LinearLayout(this).apply {
-                    orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(14), dp(14), dp(14))
+                    orientation = LinearLayout.VERTICAL; setPadding(dp(16), dp(16), dp(16), dp(16))
                     val glyph = Kit.icon(context, icons[id] ?: R.drawable.ic_sparkles, c.ink, 24f)
                     val name = Kit.text(context, label, 14f, c.ink, Kit.FUNKY, lines = 2)
                     addView(glyph, LinearLayout.LayoutParams(dp(24), dp(24)))
@@ -2305,8 +2306,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val s = Sheet(this, if (link != null) (host ?: "Link") else "Image", (link ?: image)?.take(90))
         if (image != null && image.startsWith("http")) {
             val pic = android.widget.ImageView(this).apply {
-                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; clipToOutline = true
+                scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
                 background = android.graphics.drawable.GradientDrawable().apply { setColor(Kit.Colors(this@BrowserActivity).raised); cornerRadius = dp(18).toFloat() }
+                clipRound(dp(18).toFloat())
             }
             s.add(pic, LinearLayout.LayoutParams(-1, dp(150)).apply { setMargins(dp(8), dp(4), dp(8), dp(10)) })
             io.execute {

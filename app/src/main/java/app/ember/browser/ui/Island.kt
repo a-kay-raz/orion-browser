@@ -121,6 +121,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         init {
             background = bg
+            outlineProvider = object : android.view.ViewOutlineProvider() {
+                override fun getOutline(v: View, o: android.graphics.Outline) =
+                    o.setRoundRect(0, 0, v.width, v.height, bg.cornerRadius)
+            }
             clipToOutline = true
             elevation = c.dp(8f)
         }
@@ -128,7 +132,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         fun applySize() {
             val lp = layoutParams ?: return
             lp.width = curW.toInt(); lp.height = curH.toInt()
-            bg.cornerRadius = if (face.big) min(dp(26f), curH / 2) else curH / 2
+            bg.cornerRadius = if (face.big) min(dp(Kit.R_GROUP), curH / 2) else curH / 2
+            invalidateOutline()  // the clip must follow the new radius, not the old face's
+            idleFill.radius = bg.cornerRadius; miniFill.radius = bg.cornerRadius; dlFill.radius = bg.cornerRadius
             layoutParams = lp
         }
 
@@ -318,13 +324,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
-        bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f)
+        bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2))
         bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
         bubble.visibility = GONE
         bubble.setOnClickListener { Haptics.tap(it); host.islandDownloadTap() }
         addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
         // just under the pill (elevation 7 < 8), so the drop is born from inside the pill's end
-        plus.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f)
+        plus.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2))
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
         plus.visibility = INVISIBLE
         plus.addView(plusIcon, FrameLayout.LayoutParams(dpi(18f), dpi(18f), Gravity.CENTER))

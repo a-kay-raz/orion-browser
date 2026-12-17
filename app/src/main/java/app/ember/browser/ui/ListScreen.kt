@@ -54,7 +54,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         root.addView(top, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.17f).toInt()))
 
         val field = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; background = glass(); elevation = dp(8f); setPadding(dpi(18f), 0, dpi(12f), 0)
+            gravity = Gravity.CENTER_VERTICAL; background = glass(); elevation = dp(8f); clipRound(dp(28f)); setPadding(dpi(18f), 0, dpi(12f), 0)
         }
         field.addView(Kit.icon(this, R.drawable.ic_search, c.soft, 20f))
         search = EditText(this).apply {
@@ -69,7 +69,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         }
         field.addView(search, LinearLayout.LayoutParams(0, -1, 1f))
         val more = FrameLayout(this).apply {
-            background = glass(); elevation = dp(8f); contentDescription = "More"
+            background = glass(); elevation = dp(8f); clipRound(dp(28f)); contentDescription = "More"
             addView(Kit.icon(this@ListScreen, R.drawable.ic_more, c.ink, 22f), FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
             Kit.pressable(this)
             setOnClickListener { Haptics.tap(it); moreMenu() }

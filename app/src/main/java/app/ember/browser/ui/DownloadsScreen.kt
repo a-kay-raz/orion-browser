@@ -148,11 +148,13 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val meta = Kit.text(ctx, "", 11.5f, 0x99FFFFFF.toInt())
         var forId = -1L
         init {
-            clipToOutline = true
+            clipRound(dp(Kit.R_CARD))
+            pic.clipRound(dp(Kit.R_CARD))
+            fill.radius = dp(Kit.R_CARD)
             addView(pic, LayoutParams(-1, -1))
             addView(fill, LayoutParams(-1, -1))
             addView(LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), dpi(14f), dpi(14f), dpi(14f))
+                orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), dpi(16f), dpi(16f), dpi(16f))
                 addView(type)
                 addView(View(ctx), LinearLayout.LayoutParams(1, 0, 1f))
                 addView(name)
@@ -176,12 +178,9 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val v = cv ?: Cell(this)
         v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (w * 1.05f).toInt())
         val color = typeColor(i)
-        v.background = CardArt(color, i.ext.hashCode(), dp(22f))
-        v.foreground = if (c.glass) Glass(dp(1f), rim = true).apply { cornerRadius = dp(22f) }
-            else rounded(0, dp(22f)).apply { setStroke(1, 0x1FFFFFFF) }
-        v.outlineProvider = object : android.view.ViewOutlineProvider() {
-            override fun getOutline(view: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, view.width, view.height, dp(22f))
-        }
+        v.background = CardArt(color, i.ext.hashCode(), dp(Kit.R_CARD))
+        v.foreground = if (c.glass) Glass(dp(1f), rim = true).apply { cornerRadius = dp(Kit.R_CARD) }
+            else rounded(0, dp(Kit.R_CARD)).apply { setStroke(1, 0x1FFFFFFF) }
         val cachedThumb = if (i.mime.startsWith("image/") && i.uri != null) thumbs[i.id] else null
         v.type.text = when {
             i.failed -> "Oops"

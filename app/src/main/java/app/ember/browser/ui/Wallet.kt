@@ -542,13 +542,15 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val light = Palette.walletLight
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(20f) }
-                else GradientDrawable().apply { setColor(if (light) Color.WHITE else 0xFF1C1C1E.toInt()); cornerRadius = dp(20f) }
+            background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(Kit.R_SAVED) }
+                else GradientDrawable().apply { setColor(if (light) Color.WHITE else 0xFF1C1C1E.toInt()); cornerRadius = dp(Kit.R_SAVED) }
+            clipRound(dp(Kit.R_SAVED))
             setPadding(dpi(14f), 0, dpi(16f), 0)
             elevation = dp(2f)
         }
         val mark = FrameLayout(context).apply {
-            background = GradientDrawable().apply { setColor(if (s.icon != null) Color.WHITE else s.color); cornerRadius = dp(11f) }
+            background = GradientDrawable().apply { setColor(if (s.icon != null) Color.WHITE else s.color); cornerRadius = dp(Kit.R_TILE) }
+            clipRound(dp(Kit.R_TILE))
             if (s.icon != null) addView(android.widget.ImageView(context).apply { setImageBitmap(s.icon) }, LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
             else addView(Kit.text(context, s.host.firstOrNull()?.uppercase() ?: "•", 16f, Color.WHITE, Kit.FUNKY), LayoutParams(-2, -2, Gravity.CENTER))
         }
@@ -671,7 +673,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         // Paper cards are light parchment written in black; the others are dark with white text
         val ink = if (Palette.theme == Theme.PAPER) 0xFF111111.toInt() else Color.WHITE
         val card = FrameLayout(context)
-        val r = dp(18f)
+        val r = dp(Kit.R_TAB)
         val kind = when { c.incognito -> CardArt.Kind.INCOGNITO; c.home -> CardArt.Kind.HOME; else -> CardArt.Kind.SITE }
         // the card's colour: the site's theme colour if it has one, else the brightest colour in its icon
         val hsv = FloatArray(3).also { Color.colorToHSV(c.color, it) }
@@ -720,7 +722,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val body = FrameLayout(context)
         val hasThumb = c.thumb != null || c.thumbKey != null
         if (hasThumb) body.addView(FrameLayout(context).apply {
-            background = rounded(Color.WHITE, dp(12f)); clipToOutline = true; elevation = dp(2f)
+            background = rounded(Color.WHITE, dp(12f)); clipRound(dp(12f)); elevation = dp(2f)
             addView(TopCropImageView(context).apply { tag = "thumb"; setImageBitmap(c.thumb) }, LayoutParams(-1, -1))
         }, LayoutParams((cardW * 0.36f).toInt(), -1, Gravity.END))
         val big = FunkyText(context).apply {

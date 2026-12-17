@@ -155,7 +155,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun section() {
         group = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = Kit.surface(this@SettingsScreen, c, 26f); clipToOutline = true
+            background = Kit.surface(this@SettingsScreen, c, Kit.R_GROUP); clipRound(dp(Kit.R_GROUP))
         }
         col.addView(group, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dpi(14f); marginEnd = dpi(14f); topMargin = dpi(14f) })
     }
@@ -289,6 +289,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             }
             row.addView(android.widget.ImageView(this).apply {
                 runCatching { setImageDrawable(packageManager.getApplicationIcon(pkg)) }
+                clipRound(dp(9f))  // app icons are not all rounded; the tile shape is ours
             }, LinearLayout.LayoutParams(dpi(34f), dpi(34f)))
             row.addView(Kit.text(this, label, 16f, c.ink, Kit.MEDIUM).apply { setPadding(dpi(14f), 0, dpi(8f), 0) },
                 LinearLayout.LayoutParams(0, -2, 1f))

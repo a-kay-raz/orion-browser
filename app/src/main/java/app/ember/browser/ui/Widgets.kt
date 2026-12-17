@@ -133,6 +133,20 @@ fun View.dpi(v: Float) = context.dp(v).toInt()
 fun rounded(color: Int, radius: Float) = GradientDrawable().apply { setColor(color); cornerRadius = radius }
 
 /**
+ * Clip this view (and its children) to a rounded rect of [radiusPx]. An explicit outline
+ * provider, set once: relying on the background drawable's outline goes stale when the
+ * background or its corner radius changes, and square child layers (progress fills,
+ * pictures) then peek out at the corners.
+ */
+fun View.clipRound(radiusPx: Float) {
+    outlineProvider = object : android.view.ViewOutlineProvider() {
+        override fun getOutline(v: View, o: android.graphics.Outline) =
+            o.setRoundRect(0, 0, v.width, v.height, radiusPx)
+    }
+    clipToOutline = true
+}
+
+/**
  * One UI 9.5 glass: a solid fill with a light rim that is bright along the top edge and fades
  * away down the sides (light catching the top of the bar). Light styles get a plain hairline.
  */
@@ -216,7 +230,7 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
 
     init {
         background = bg
-        clipToOutline = true
+        clipRound(ctx.dp(radiusDp))
         addView(art, LayoutParams(-1, -1))
         addView(letter, LayoutParams(-1, -1))
         // icon stays square and centred, so a wide tile (One UI style) doesn't stretch it
@@ -373,6 +387,9 @@ class TopCropImageView(ctx: Context) : ImageView(ctx) {
 /** A pill that fills from the left with [color]; [animateTo] glides to the new value. */
 class FillView(ctx: Context) : View(ctx) {
     var p = 0f; set(v) { field = v; invalidate() }
+    /** Corner radius of the box this fill sits in; the wash is drawn inside it, never square. */
+    var radius = 0f; set(v) { if (field != v) { field = v; invalidate() } }
+    private val clip = Path()
     var color = Palette.ACCENT; set(v) { field = v; invalidate() }
     /** Glyph/track follow the pill's ink (auto-contrast flips them on light pages). */
     var ink = Palette.INK; set(v) { field = v; invalidate() }
@@ -395,7 +412,13 @@ class FillView(ctx: Context) : View(ctx) {
         val h = height.toFloat()
         if (p <= 0f) return
         paint.color = color
-        // a plain edge: the pill's own rounded outline clips the start, no blob at 0%
+        // Clip to the host box's rounded outline ourselves: a plain square rect relied on
+        // the parent's clipToOutline, and where that went stale the wash's square corners
+        // showed behind the rounded card (the downloads shelf at 99%).
+        val r = radius.coerceAtMost(h / 2)
+        clip.reset(); clip.addRoundRect(0f, 0f, width.toFloat(), h, r, r, Path.Direction.CW)
+        c.save(); c.clipPath(clip)
         c.drawRect(0f, 0f, width * p, h, paint)
+        c.restore()
     }
 }

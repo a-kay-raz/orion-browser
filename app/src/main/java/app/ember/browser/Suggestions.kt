@@ -100,7 +100,7 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
             orientation = LinearLayout.HORIZONTAL
             gravity = android.view.Gravity.CENTER_VERTICAL
             // the pill's wide site tile (colour + letter or logo), in a column above the field's logo tile
-            setPadding(dp(5), dp(9), dp(14), dp(9))
+            setPadding(dp(6), dp(9), dp(14), dp(9))
             // a small rounded icon tile: the logo, or the initial in the site's colour on a faint wash of it
             addView(app.ember.browser.ui.FavView(ctx, 34f, 10f, 15f).apply { melt = false },
                 LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(8) })

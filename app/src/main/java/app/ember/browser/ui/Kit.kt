@@ -37,6 +37,15 @@ import app.ember.browser.R
  * colour tiles, bold type, line icons, springy presses.
  */
 object Kit {
+    // The one corner-radius scale (dp) every box draws from, so a card's fill, rim,
+    // clip and ripple always agree. Pill-shaped things use half their height instead.
+    const val R_SHEET = 30f   // bottom sheet, top corners only (bottom flush)
+    const val R_GROUP = 26f   // settings groups, peek card, wallet pill
+    const val R_CARD = 22f    // download shelf cards, home widget tiles
+    const val R_SAVED = 20f   // saved-page rows
+    const val R_TAB = 18f     // tab cards, rows, fields, ripples
+    const val R_CHIP = 16f    // chips, stepper, action tiles (17)
+    const val R_TILE = 11f    // icon tiles
     // Paper theme reads like a book: Orion's own text switches to the system serif (Noto Serif)
     private val paper get() = Palette.theme == Theme.PAPER
     private val SANS_BOLD = Typeface.create("sans-serif", Typeface.BOLD)
@@ -324,7 +333,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
             // Glass: frosted translucent sheet over the window blur-behind (real backdrop blur)
             background = (if (col.glass) Glass(a.dp(1f), rim = true) else GradientDrawable()).apply {
                 setColor(if (col.glass) Palette.SOLID_BIG else col.card)
-                val r = a.dp(30f); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
+                val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
             }
             setPadding(sidePad, a.dp(10f).toInt(), sidePad, bottomPad)
         }
@@ -395,7 +404,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         val row = LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = a.dp(56f).toInt()
             setPadding(a.dp(16f).toInt(), a.dp(8f).toInt(), a.dp(16f).toInt(), a.dp(8f).toInt())
-            background = rounded(Color.TRANSPARENT, a.dp(18f))
+            background = rounded(Color.TRANSPARENT, a.dp(Kit.R_TAB))
             foreground = rippleRounded(a, col)
             setOnClickListener { Haptics.tap(it); d.dismiss(); onPick() }
         }
@@ -454,7 +463,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
 }
 
 fun rippleRounded(c: Context, col: Kit.Colors) = android.graphics.drawable.RippleDrawable(
-    ColorStateList.valueOf(if (col.dark) 0x1FFFFFFF else 0x14000000), null, rounded(Color.WHITE, c.dp(18f)))
+    ColorStateList.valueOf(if (col.dark) 0x1FFFFFFF else 0x14000000), null, rounded(Color.WHITE, c.dp(Kit.R_TAB)))
 
 /**
  * Book paper: the cream colour with a soft vignette, fine grain and a few faint fibres, so the

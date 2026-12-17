@@ -69,7 +69,8 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
         c.drawRoundRect(r, radius, radius, fill)
         bloom.shader = glow1; c.drawRoundRect(r, radius, radius, bloom)
         bloom.shader = glow2; c.drawRoundRect(r, radius, radius, bloom)
-        if (kind == Kind.INCOGNITO) { // incognito: a few quiet stars
+        if (kind == Kind.INCOGNITO) { // incognito: a few quiet stars, inside the corners
+            p.reset(); p.addRoundRect(r, radius, radius, Path.Direction.CW); c.clipPath(p)
             var s = 7919 + seed
             for (k in 0 until 14) {
                 s = (s * 1103515245 + 12345) and 0x7FFFFFFF
