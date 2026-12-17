@@ -10,7 +10,10 @@ import java.util.concurrent.atomic.AtomicInteger
 const val HOME_URL = "file:///android_asset/home.html"
 /** Orion's own pages live at orion://settings, orion://history… */
 const val ORION_SCHEME = "orion://"
-val INTERNAL_PAGES = mapOf("settings" to "Settings", "history" to "History", "bookmarks" to "Bookmarks", "downloads" to "Downloads")
+val INTERNAL_PAGES = mapOf(
+    "settings" to "Settings", "history" to "History", "bookmarks" to "Bookmarks",
+    "downloads" to "Downloads", "extensions" to "Extensions",
+)
 
 class Tab(
     val id: Long,

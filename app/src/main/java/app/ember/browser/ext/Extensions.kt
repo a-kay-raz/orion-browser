@@ -334,12 +334,17 @@ object Extensions {
 
     // ---------- WebView attachment, refresh & lifecycle ----------
 
+    fun attachStoreHelper(w: WebView): ScriptHandler? {
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return null
+        return runCatching { WebViewCompat.addDocumentStartJavaScript(w, STORE_HELPER_JS, STORE_ORIGINS) }.getOrNull()
+    }
+
     fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
         synchronized(lock) {
             detachLocked(w, clearMenus = false)
             val state = AttachedState(tab.id, tab.incognito)
             if (docStartSupported) {
-                runCatching { state.storeHandle = WebViewCompat.addDocumentStartJavaScript(w, STORE_HELPER_JS, STORE_ORIGINS) }
+                state.storeHandle = attachStoreHelper(w)
             }
             val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
             val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)

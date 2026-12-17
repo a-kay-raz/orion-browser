@@ -20,15 +20,15 @@ object ExtUi {
         act: Activity,
         tabs: List<Tab>,
         onImportClick: () -> Unit,
-        onOpenUrl: (String) -> Unit,
+        onOpenStore: (siteHost: String?) -> Unit,
         onChanged: (reloadExtId: String?) -> Unit,
         siteHost: String? = null,
     ) {
         val list = Extensions.list()
-        val sub = if (list.isEmpty()) "Browse script stores or import a .user.js / .user.css file" else "${list.count { it.row.enabled }} of ${list.size} active"
+        val sub = if (list.isEmpty()) "Browse all 4 script stores or import a file" else "${list.count { it.row.enabled }} of ${list.size} active"
         val s = Sheet(act, "Extensions", sub)
-        s.option("Get extensions & scripts", "Greasy Fork · UserStyles.world · OpenUserJS", R.drawable.ic_globe) {
-            openStoreSheet(act, siteHost, onOpenUrl)
+        s.option("Open Extension Store", "Search Greasy Fork · UserStyles · OpenUserJS · GitHub", R.drawable.ic_globe) {
+            onOpenStore(siteHost)
         }
         s.option("Import from device", "Pick a local .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
         for (ext in list) {
@@ -43,27 +43,6 @@ object ExtUi {
             s.option(ext.row.name, "$ver$rules · $st$inc", R.drawable.ic_extensions, selected = ext.row.enabled) {
                 openDetailSheet(act, ext, tabs, onChanged)
             }
-        }
-        s.show()
-    }
-
-    fun openStoreSheet(act: Activity, siteHost: String?, onOpenUrl: (String) -> Unit) {
-        val cleanHost = siteHost?.removePrefix("www.")?.removePrefix("m.")?.takeIf { it.isNotBlank() }
-        val sub = "Tap Install on any .user.js or .user.css script"
-        val s = Sheet(act, "Get extensions & scripts", sub)
-        if (cleanHost != null) {
-            s.option("Scripts for $cleanHost", "Greasy Fork · scripts matching this site", R.drawable.ic_search) {
-                onOpenUrl("https://greasyfork.org/scripts/by-site/${Uri.encode(cleanHost)}")
-            }
-        }
-        s.option("Greasy Fork", "Largest userscript library (.user.js)", R.drawable.ic_globe) {
-            onOpenUrl("https://greasyfork.org/scripts")
-        }
-        s.option("UserStyles.world", "Site themes & dark styles (.user.css)", R.drawable.ic_palette) {
-            onOpenUrl("https://userstyles.world/")
-        }
-        s.option("OpenUserJS", "Community userscripts (.user.js)", R.drawable.ic_extensions) {
-            onOpenUrl("https://openuserjs.org/")
         }
         s.show()
     }
@@ -106,7 +85,7 @@ object ExtUi {
         tab: Tab?,
         tabs: List<Tab>,
         onImportClick: () -> Unit,
-        onOpenUrl: (String) -> Unit,
+        onOpenStore: (siteHost: String?) -> Unit,
         onChanged: (reloadExtId: String?) -> Unit,
     ) {
         val url = tab?.url ?: ""
@@ -138,15 +117,15 @@ object ExtUi {
             }
         }
         s.option(
-            if (siteHost != null) "Get scripts for $siteHost" else "Get extensions & scripts",
-            "Greasy Fork · UserStyles.world · OpenUserJS",
+            if (siteHost != null) "Find scripts for $siteHost" else "Open Extension Store",
+            "All 4 stores in one page",
             R.drawable.ic_globe,
         ) {
-            openStoreSheet(act, siteHost, onOpenUrl)
+            onOpenStore(siteHost)
         }
         val total = Extensions.list().size
-        s.option("Manage extensions", if (total == 0) "Import file or view installed" else "$total installed", R.drawable.ic_settings) {
-            openManagerSheet(act, tabs, onImportClick, onOpenUrl, onChanged, siteHost)
+        s.option("Manage installed", if (total == 0) "Import file or view installed" else "$total installed", R.drawable.ic_settings) {
+            openManagerSheet(act, tabs, onImportClick, onOpenStore, onChanged, siteHost)
         }
         s.show()
     }
