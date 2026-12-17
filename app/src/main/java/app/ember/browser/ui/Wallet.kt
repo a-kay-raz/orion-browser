@@ -107,9 +107,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     // ---- the Saved shelf
     private val stage = FrameLayout(ctx)
-    private val savedBtn = LinearLayout(ctx)
-    private val savedIcon = Kit.icon(ctx, app.ember.browser.R.drawable.ic_bookmark, Palette.WALLET_INK, 17f)
-    private val savedCount = Kit.text(ctx, "", 14f, Palette.WALLET_INK, Kit.FUNKY)
+    private val savedBtn = FrameLayout(ctx)
+    private val savedIcon = Kit.icon(ctx, app.ember.browser.R.drawable.ic_bookmark, Palette.INK, 19f)
     private val shelf = android.widget.ScrollView(ctx)
     private val shelfList = LinearLayout(ctx)
     private var saved: List<SavedInfo> = emptyList()
@@ -129,16 +128,6 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         subtitle.textSize = 13f; subtitle.setTextColor(Palette.SOFT); subtitle.typeface = Kit.MEDIUM
         texts.addView(title); texts.addView(subtitle, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(2f) })
         header.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        savedBtn.apply {
-            gravity = Gravity.CENTER; contentDescription = "Saved pages"
-            background = GradientDrawable().apply { setColor(if (Palette.walletLight) 0x14000000 else 0x1AFFFFFF); cornerRadius = dp(19f) }
-            setPadding(dpi(13f), 0, dpi(15f), 0)
-            addView(savedIcon)
-            addView(savedCount, LinearLayout.LayoutParams(-2, -2).apply { leftMargin = dpi(7f) })
-            setOnTouchListener(squish)
-            setOnClickListener { Haptics.tap(it); if (shelfOpen) closeShelf() else openShelf() }
-        }
-        header.addView(savedBtn, LinearLayout.LayoutParams(-2, dpi(38f)))
 
         val col = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
         col.addView(header)
@@ -154,16 +143,19 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         col.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(col, LayoutParams(-1, -1))
 
-        // the same pill as the browser's: [incognito tile]  New tab  ✓  (all in thumb reach)
+        // the same pill as the browser's: [incognito tile  New tab  ✓] [saved], all in thumb reach
         bottom.orientation = LinearLayout.HORIZONTAL
         bottom.gravity = Gravity.CENTER
+        bottom.clipChildren = false; bottom.clipToPadding = false
         val light = Palette.walletLight
         val pillInk = if (Palette.theme == Theme.WHITE) Color.WHITE else Palette.INK
+        val pillBg = if (Palette.theme == Theme.WHITE) 0xFF111113.toInt() else Palette.SOLID
+        val pillStroke = if (light) 0 else 0x2EFFFFFF
+        savedIcon.imageTintList = android.content.res.ColorStateList.valueOf(pillInk)
         val pill = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL; elevation = dp(8f)
             background = GradientDrawable().apply {
-                setColor(if (Palette.theme == Theme.WHITE) 0xFF111113.toInt() else Palette.SOLID); cornerRadius = dp(26f)
-                setStroke(1, if (light) 0 else 0x2EFFFFFF)
+                setColor(pillBg); cornerRadius = dp(26f); setStroke(1, pillStroke)
             }
             setPadding(dpi(6f), 0, dpi(6f), 0)
             addView(Kit.tile(ctx, app.ember.browser.R.drawable.ic_incognito, 0xFF3A2D5C.toInt(), 38f, 10f).apply {
@@ -181,6 +173,16 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             }, LinearLayout.LayoutParams(dpi(50f), -1))
         }
         bottom.addView(pill, LinearLayout.LayoutParams(-2, dpi(52f)))
+        savedBtn.apply {
+            contentDescription = "Saved pages"; elevation = dp(8f)
+            background = GradientDrawable().apply {
+                setColor(pillBg); cornerRadius = dp(26f); setStroke(1, pillStroke)
+            }
+            addView(savedIcon, LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
+            setOnTouchListener(squish)
+            setOnClickListener { Haptics.tap(it); if (shelfOpen) closeShelf() else openShelf() }
+        }
+        bottom.addView(savedBtn, LinearLayout.LayoutParams(dpi(52f), dpi(52f)).apply { marginStart = dpi(8f) })
         addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(20f) })
     }
 
@@ -201,16 +203,17 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private fun updateTitles() {
         val n = cards.size
         title.text = if (shelfOpen) "Saved" else "Tabs"
-        // the button names where it goes: the saved pages, or back to the tabs
-        savedCount.text = if (shelfOpen) "$n" else "${saved.size}"
+        // the button switches between saved pages and open tabs
         savedIcon.setImageResource(if (shelfOpen) app.ember.browser.R.drawable.ic_tabs else app.ember.browser.R.drawable.ic_bookmark)
+        savedBtn.contentDescription = if (shelfOpen) "Open tabs" else "Saved pages"
         savedBtn.visibility = if (saved.isEmpty() && !shelfOpen) GONE else VISIBLE
+        val savedHint = if (saved.isNotEmpty()) " · ${saved.size} saved" else ""
         subtitle.text = when {
             shelfOpen -> if (saved.isEmpty()) "Nothing saved · swipe the pill down on a page" else "${saved.size} for later · tap one to open it"
-            n == 1 -> "1 open"
+            n == 1 -> "1 open$savedHint"
             gathered != null -> "Swipe away to close all $n"
-            spread >= 0.5f -> "$n open · tap one to open it"
-            else -> "$n open · pull down to spread them out"
+            spread >= 0.5f -> "$n open$savedHint · tap one to open it"
+            else -> "$n open$savedHint · pull down to spread"
         }
     }
 
@@ -221,11 +224,28 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         cardH = cardW * 0.64f // close to a payment card's proportions
     }
 
-    private fun listY(i: Int) = padTop + i * step - offset
+    private fun pillTopInArea(): Float {
+        val col = area.parent as? View ?: return Float.MAX_VALUE
+        if (bottom.top == 0 || area.height == 0) return Float.MAX_VALUE
+        return (bottom.top - col.top - area.top).toFloat()
+    }
+
+    private fun frontAnchor(): Float {
+        val pTop = pillTopInArea()
+        return if (pTop == Float.MAX_VALUE) area.height - dp(110f) - cardH else pTop - dp(20f) - cardH
+    }
+
+    /** Short decks hug the bottom above the pill in thumb reach, then grow upward until clamped at padTop. */
+    private fun baseTop(): Float {
+        if (cards.isEmpty() || area.height == 0) return padTop
+        return restBaseTop(cards.size, step, padTop, frontAnchor())
+    }
+
+    private fun listY(i: Int) = baseTop() + i * step - offset
 
     private fun maxOffset(): Float {
-        val content = padTop + (cards.size - 1) * step + cardH + dp(110f)
-        return max(0f, content - area.height)
+        if (cards.isEmpty() || area.height == 0) return 0f
+        return stackMaxOffset(cards.size, step, padTop, frontAnchor())
     }
 
     /** Where cards stop and pile up above the bottom pill (area coordinates). */
@@ -312,7 +332,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val a = anchor.coerceIn(0, max(0, cards.size - 1))
         val y = listY(a)
         spread = v
-        offset = (padTop + a * step - y).coerceIn(0f, maxOffset())
+        offset = (baseTop() + a * step - y).coerceIn(0f, maxOffset())
         lastOff = offset // not a scroll: no scroll tilt
         layoutCards(false)
         // the cards lean back while they move apart, and lie flat again once settled
@@ -371,7 +391,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     }
 
     /** The card at the top of the screen in the deck. */
-    private fun topCard() = (offset / step).toInt().coerceIn(0, max(0, cards.size - 1))
+    private fun topCard() = ((offset + padTop - baseTop()) / step).toInt().coerceIn(0, max(0, cards.size - 1))
 
     // ================================================================== show / dismiss / modes
 
@@ -397,9 +417,9 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                 c.thumbKey?.let { thumbKeys[v] = it }
                 if (c.pinned) pinnedCards += v
             }
-            // scroll so the current tab sits near the bottom, fully visible
+            // scroll so the current tab sits near the bottom in thumb reach, fully visible
             val ci = cards.indexOfFirst { it.tag == current }.coerceAtLeast(0)
-            offset = (padTop + ci * step + cardH + dp(130f) - area.height).coerceIn(0f, maxOffset())
+            offset = (baseTop() + ci * step - frontAnchor()).coerceIn(0f, maxOffset())
             updateTitles()
             showNearThumbs()
             val h = area.height.toFloat()
@@ -458,10 +478,11 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         scroller.forceFinished(true)
         shelfOpen = true
         Haptics.open(this)
-        // the deck tilts back and sinks away, like a stack pushed to the back of the table
-        area.pivotY = 0f; area.pivotX = area.width / 2f; area.cameraDistance = dp(2400f)
-        area.animate().rotationX(32f).scaleX(0.84f).scaleY(0.84f).translationY(dp(190f)).alpha(0.16f)
-            .setInterpolator(android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)).setStartDelay(0).setDuration(420).start()
+        // the deck recedes smoothly into the background without dropping behind the bottom pill
+        area.animate().cancel()
+        area.pivotY = area.height * 0.65f; area.pivotX = area.width / 2f; area.cameraDistance = dp(2400f)
+        area.animate().rotationX(12f).scaleX(0.88f).scaleY(0.88f).translationY(-dp(20f)).alpha(0.08f)
+            .setInterpolator(android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)).setStartDelay(0).setDuration(260).start()
         shelfList.removeAllViews()
         saved.forEach { shelfList.addView(savedRow(it)) }
         shelf.scrollTo(0, 0)
@@ -473,9 +494,9 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             for (i in 0 until shelfList.childCount) {
                 val r = shelfList.getChildAt(i)
                 val at = IntArray(2); r.getLocationOnScreen(at)
-                r.pivotX = r.width.toFloat(); r.pivotY = 0f
-                r.translationX = (b[0] + savedBtn.width) - (at[0] + r.width).toFloat()
-                r.translationY = (b[1] - at[1]).toFloat()
+                r.pivotX = r.width / 2f; r.pivotY = r.height / 2f
+                r.translationX = (b[0] + savedBtn.width / 2f) - (at[0] + r.width / 2f)
+                r.translationY = (b[1] + savedBtn.height / 2f) - (at[1] + r.height / 2f)
                 r.scaleX = 0.2f; r.scaleY = 0.2f; r.alpha = 0f; r.rotation = 8f
                 main.postDelayed({
                     if (!shelfOpen) return@postDelayed
@@ -500,13 +521,14 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             val r = shelfList.getChildAt(i)
             r.stopSprings()
             val at = IntArray(2); r.getLocationOnScreen(at)
-            r.animate().translationXBy((b[0] + savedBtn.width) - (at[0] + r.width).toFloat()).translationYBy((b[1] - at[1]).toFloat())
+            r.animate().translationXBy((b[0] + savedBtn.width / 2f) - (at[0] + r.width / 2f)).translationYBy((b[1] + savedBtn.height / 2f) - (at[1] + r.height / 2f))
                 .scaleX(0.2f).scaleY(0.2f).alpha(0f).setStartDelay((n - 1 - i).coerceAtMost(8) * 22L).setDuration(240)
                 .setInterpolator(android.view.animation.AccelerateInterpolator(1.4f)).start()
         }
         main.postDelayed({ if (!shelfOpen) { shelf.visibility = GONE; shelfList.removeAllViews() } }, 240L + min(n, 9) * 22L)
+        area.animate().cancel()
         area.animate().rotationX(0f).scaleX(1f).scaleY(1f).translationY(0f).alpha(1f)
-            .setInterpolator(android.view.animation.OvershootInterpolator(0.8f)).setStartDelay(90).setDuration(420).start()
+            .setInterpolator(android.view.animation.OvershootInterpolator(0.75f)).setStartDelay(70).setDuration(360).start()
         updateTitles()
     }
 
@@ -792,7 +814,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                             abs(dx) > abs(dy) && hit != null -> 1
                             // pulling down at the top (or on the front card of the stacked deck) spreads the
                             // cards out; pulling down again at the top stacks them back
-                            dy > 0 && (offset <= 0f || (spread == 0f && hit != null && hit === cards.lastOrNull())) -> {
+                            cards.size > 1 && dy > 0 && (offset <= 0f || (spread == 0f && hit != null && hit === cards.lastOrNull())) -> {
                                 spreadAnim?.cancel(); scroller.forceFinished(true)
                                 spreadFrom = spread; anchor = hit?.let { cards.indexOf(it) } ?: topCard()
                                 4
@@ -909,7 +931,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             val scrolled = offset != before
             h.translationY = dragStartY + y
             val i = cards.indexOf(h)
-            val slot = ((h.translationY - padTop + offset) / step).roundToInt().coerceIn(0, cards.size - 1)
+            val slot = ((h.translationY - baseTop() + offset) / step).roundToInt().coerceIn(0, cards.size - 1)
             if (slot != i) {
                 cards.removeAt(i); cards.add(slot, h)
                 Haptics.tick(h)
@@ -927,6 +949,14 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             Haptics.confirm(h)
             host.walletReorder(cards.map { it.tag as Long })
         }
+    }
+
+    companion object {
+        internal fun restBaseTop(count: Int, step: Float, padTop: Float, frontAnchor: Float): Float =
+            if (count <= 0) padTop else max(padTop, frontAnchor - (count - 1) * step)
+
+        internal fun stackMaxOffset(count: Int, step: Float, padTop: Float, frontAnchor: Float): Float =
+            if (count <= 0) 0f else max(0f, padTop + (count - 1) * step - frontAnchor)
     }
 
     override fun onDetachedFromWindow() {
