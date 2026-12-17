@@ -60,7 +60,7 @@ android {
 
 dependencies {
     testImplementation("junit:junit:4.13.2")
-    implementation("androidx.webkit:webkit:1.12.1")
+    implementation("androidx.webkit:webkit:1.18.0")
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
