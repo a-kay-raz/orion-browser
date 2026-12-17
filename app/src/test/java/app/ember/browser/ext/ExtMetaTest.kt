@@ -42,7 +42,10 @@ class ExtMetaTest {
     }
 
     @Test fun originRulesAndUrlMatchingRespectExcludes() {
-        assertEquals(setOf("http://*.youtube.com", "https://*.youtube.com"), ExtMeta.originRulesFor(listOf("*://*.youtube.com/watch*"), emptyList()))
+        assertEquals(
+            setOf("http://youtube.com", "http://*.youtube.com", "https://youtube.com", "https://*.youtube.com"),
+            ExtMeta.originRulesFor(listOf("*://*.youtube.com/watch*"), emptyList()),
+        )
         assertEquals(setOf("*"), ExtMeta.originRulesFor(listOf("https://*.google.*/*"), emptyList()))
 
         val m = listOf("https://*.example.com/app/*")
@@ -191,5 +194,20 @@ class ExtMetaTest {
         // 20 * ~256,002 bytes > 5 MB if adding one more large chunk, while overwriting an existing key succeeds cleanly
         ExtMeta.validateInMemoryStorageQuota(map, "c0", chunk)
         assertTrue(runCatching { ExtMeta.validateInMemoryStorageQuota(map, "overflow", chunk) }.isFailure)
+    }
+
+    @Test fun apexOriginRulesEmptyPathMatchCaseInsensitiveIncludeAndStandardGrants() {
+        val rules = ExtMeta.originRulesFor(listOf("*://*.web.whatsapp.com/*"), emptyList())
+        assertTrue("https://web.whatsapp.com" in rules)
+        assertTrue("https://*.web.whatsapp.com" in rules)
+        assertTrue("http://web.whatsapp.com" in rules)
+        assertTrue("http://*.web.whatsapp.com" in rules)
+
+        assertTrue(ExtMeta.matchPattern("*://github.com/*", "https://github.com"))
+        assertTrue(ExtMeta.includePattern("https://www.tikTok.com/*", "https://www.tiktok.com/@user/video/1"))
+        assertTrue("GM_download" in ExtMeta.SUPPORTED_GRANTS)
+        assertTrue("GM_notification" in ExtMeta.SUPPORTED_GRANTS)
+        assertTrue("GM_log" in ExtMeta.SUPPORTED_GRANTS)
+        assertTrue("GM.xmlhttpRequest" in ExtMeta.SUPPORTED_GRANTS)
     }
 }

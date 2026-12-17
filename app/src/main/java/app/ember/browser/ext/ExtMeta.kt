@@ -21,11 +21,14 @@ object ExtMeta {
         "GM_deleteValue", "GM.deleteValue",
         "GM_listValues", "GM.listValues",
         "GM_addValueChangeListener", "GM_removeValueChangeListener",
-        "GM_addStyle",
+        "GM_addStyle", "GM.addStyle",
         "GM_registerMenuCommand", "GM.registerMenuCommand",
         "GM_unregisterMenuCommand",
         "GM_getResourceText", "GM_getResourceURL", "GM.getResourceUrl",
-        "GM_xmlhttpRequest", "GM.xmlHttpRequest",
+        "GM_xmlhttpRequest", "GM.xmlHttpRequest", "GM.xmlhttpRequest",
+        "GM_download", "GM.download",
+        "GM_notification", "GM.notification",
+        "GM_log",
         "GM_openInTab", "GM.openInTab",
         "GM_setClipboard", "GM.setClipboard",
         "GM_info",
@@ -212,12 +215,22 @@ object ExtMeta {
             val innerHost = if (host.startsWith("*.")) host.substring(2) else host
             // WebView only supports wildcard on the leftmost subdomain label ("*.example.com").
             if (innerHost.contains('*')) return setOf("*")
-            val normHost = (if (host.startsWith("*.")) "*.$innerHost" else innerHost) + port
+            // WebView wildcard "*.example.com" does not match apex "example.com", so include both
+            // (matching Tampermonkey / UserStyles @match & @-moz-document domain() semantics).
+            val normWild = if (host.startsWith("*.")) "*.$innerHost$port" else null
+            val normApex = "$innerHost$port"
             when (scheme) {
-                "http", "https" -> rules += "$scheme://$normHost"
+                "http", "https" -> {
+                    rules += "$scheme://$normApex"
+                    if (normWild != null) rules += "$scheme://$normWild"
+                }
                 "*" -> {
-                    rules += "http://$normHost"
-                    rules += "https://$normHost"
+                    rules += "http://$normApex"
+                    rules += "https://$normApex"
+                    if (normWild != null) {
+                        rules += "http://$normWild"
+                        rules += "https://$normWild"
+                    }
                 }
                 else -> return setOf("*")
             }
@@ -382,7 +395,8 @@ object ExtMeta {
             else -> uHost == lh
         }
         if (!hostOk) return false
-        val uPath = (u.rawPath ?: "/") + (u.rawQuery?.let { "?$it" } ?: "")
+        val pathPart = u.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+        val uPath = pathPart + (u.rawQuery?.let { "?$it" } ?: "")
         return globMatches(pPath, uPath)
     }
 
@@ -391,10 +405,10 @@ object ExtMeta {
         if (p.length >= 2 && p.startsWith("/") && p.endsWith("/")) {
             return runCatching { Regex(p.substring(1, p.length - 1)).containsMatchIn(url) }.getOrDefault(false)
         }
-        return globMatches(p, url)
+        return globMatches(p, url, ignoreCase = true)
     }
 
-    private fun globMatches(glob: String, value: String): Boolean {
+    private fun globMatches(glob: String, value: String, ignoreCase: Boolean = false): Boolean {
         if (glob == "*") return true
         val rx = buildString {
             append('^')
@@ -408,7 +422,7 @@ object ExtMeta {
             }
             append('$')
         }
-        return Regex(rx).matches(value)
+        return (if (ignoreCase) Regex(rx, RegexOption.IGNORE_CASE) else Regex(rx)).matches(value)
     }
 
     /** Block loopback, private LAN, CGNAT, link-local, multicast, unspecified, and IPv4-mapped IPv6. */
@@ -546,7 +560,7 @@ object ExtMeta {
         sb.append("var _users = [\n")
         for ((idx, sp) in specs.withIndex()) {
             if (idx > 0) sb.append(",\n")
-            sb.append("function(GM_info,GM_getValue,GM_setValue,GM_deleteValue,GM_listValues,GM_addValueChangeListener,GM_removeValueChangeListener,GM_addStyle,GM_registerMenuCommand,GM_unregisterMenuCommand,GM_getResourceText,GM_getResourceURL,GM_xmlhttpRequest,GM_openInTab,GM_setClipboard,unsafeWindow,GM){\n")
+            sb.append("function(GM_info,GM_getValue,GM_setValue,GM_deleteValue,GM_listValues,GM_addValueChangeListener,GM_removeValueChangeListener,GM_addStyle,GM_registerMenuCommand,GM_unregisterMenuCommand,GM_getResourceText,GM_getResourceURL,GM_xmlhttpRequest,GM_openInTab,GM_setClipboard,GM_download,GM_notification,GM_log,unsafeWindow,GM){\n")
             sb.append(sp.codeWithRequires)
             sb.append("\n}")
         }
@@ -601,7 +615,7 @@ function _call(sec,op,args,rt){
     try{_pm(_JS({id:id,sec:sec,op:op,args:args||null}))}catch(e){delete _pending[id];rj(e)}
   });
 }
-function _globRx(g){return new RegExp('^'+g.replace(/[.+^${'$'}{}()|[\]\\]/g,'\\${'$'}&').replace(/\*/g,'.*').replace(/\?/g,'.')+'${'$'}')}
+function _globRx(g,ci){return new RegExp('^'+g.replace(/[.+^${'$'}{}()|[\]\\]/g,'\\${'$'}&').replace(/\*/g,'.*').replace(/\?/g,'.')+'${'$'}',ci?'i':'')}
 function _matchPat(p,u){
   p=p.trim();if(p==='<all_urls>')return /^https?:\/\//.test(u);
   var i=p.indexOf('://');if(i<=0)return false;
@@ -615,7 +629,7 @@ function _matchPat(p,u){
 }
 function _incPat(p,u){
   p=p.trim();if(p.length>=2&&p[0]==='/'&&p[p.length-1]==='/'){try{return new RegExp(p.slice(1,-1)).test(u)}catch(e){return false}}
-  return _globRx(p).test(u);
+  return _globRx(p,true).test(u);
 }
 function _urlOk(cfg,u){
   var hit=cfg.m.some(function(p){return _matchPat(p,u)})||cfg.i.some(function(p){return _incPat(p,u)});
@@ -703,8 +717,8 @@ function _boot(cfg,fn){
   }:undefined;
   var resTxt=hasG('GM_getResourceText')?function(n){var r=cfg.res[n];return r?r.t:undefined}:undefined;
   var resUrl=hasG('GM_getResourceURL','GM.getResourceUrl')?function(n){var r=cfg.res[n];return r?r.u:undefined}:undefined;
-  var xhrFn=hasG('GM_xmlhttpRequest','GM.xmlHttpRequest')?function(d0){
-    var rt=(d0&&d0.responseType?String(d0.responseType):'').toLowerCase();
+  var xhrFn=(hasG('GM_xmlhttpRequest','GM.xmlHttpRequest')||hasG('GM.xmlhttpRequest','GM.xmlhttpRequest'))?function(d0){
+    var rt=(d0&&d0.responseType?String(d0.responseType):'').toLowerCase(),aborted=false;
     var p=_call(sec,'http.fetch',{
       url:d0&&d0.url,
       method:d0&&d0.method||'GET',
@@ -714,23 +728,55 @@ function _boot(cfg,fn){
       anonymous:!!(d0&&d0.anonymous),
       timeout:d0&&typeof d0.timeout==='number'?d0.timeout:0
     },rt).then(
-      function(r){if(d0&&d0.onload)d0.onload(r);return r},
-      function(e){if(d0&&d0.onerror)d0.onerror({error:String(e)});throw e}
+      function(r){
+        if(aborted)return r;
+        if(r)r.readyState=4;
+        if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(r)}catch(_){}
+        if(d0&&d0.onload)d0.onload(r);
+        if(d0&&d0.onloadend)try{d0.onloadend(r)}catch(_){}
+        return r;
+      },
+      function(e){
+        var errObj={error:String(e),readyState:4,status:0};
+        if(!aborted){
+          if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(errObj)}catch(_){}
+          if(d0&&d0.onerror)d0.onerror(errObj);
+          if(d0&&d0.onloadend)try{d0.onloadend(errObj)}catch(_){}
+        }
+        throw e;
+      }
     );
+    p.abort=function(){if(!aborted){aborted=true;if(d0&&d0.onabort)try{d0.onabort({readyState:4,status:0})}catch(_){}}};
     return p;
   }:undefined;
   var openTab=hasG('GM_openInTab','GM.openInTab')?function(u,opt){_call(sec,'tabs.open',{url:String(u),active:!(opt===true||(opt&&opt.active===false))}).catch(function(){})}:undefined;
   var setClip=hasG('GM_setClipboard','GM.setClipboard')?function(t){_call(sec,'clip.set',{text:String(t)}).catch(function(){})}:undefined;
+  var dlFn=hasG('GM_download','GM.download')?function(u,name){
+    var o=(u&&typeof u==='object')?u:{url:String(u),name:name};
+    return _call(sec,'dl.start',{url:String(o.url||''),name:o.name?String(o.name):''}).then(
+      function(r){if(o.onload)try{o.onload(r)}catch(_){}return r},
+      function(e){if(o.onerror)try{o.onerror({error:String(e)})}catch(_){}throw e}
+    );
+  }:undefined;
+  var notifFn=hasG('GM_notification','GM.notification')?function(t,title){
+    var o=(t&&typeof t==='object')?t:{text:String(t||''),title:title?String(title):cfg.n};
+    return _call(sec,'notify',{title:String(o.title||cfg.n),text:String(o.text||'')}).then(function(r){if(o.ondone)try{o.ondone()}catch(_){}return r});
+  }:undefined;
+  var logFn=hasG('GM_log')?console.log.bind(console):undefined;
+  var addStyleFn=(allowMinimal||hasG('GM_addStyle','GM.addStyle'))?addStyle:undefined;
   var gmObj={
     info:gmInfo,
     getValue:hasG('GM.getValue','GM_getValue')?function(k,def){if(!trunc||(k in cache))return _P.resolve((k in cache)?cache[k]:def);return _call(sec,'storage.get',{key:String(k)}).then(function(r){return r&&r.found?r.val:def})}:undefined,
     setValue:setValAsync,deleteValue:delValAsync,
     listValues:listVals?function(){if(!trunc)return _P.resolve(_OK(cache));return _call(sec,'storage.list',{}).then(function(r){return (r&&r.keys)||_OK(cache)})}:undefined,
+    addStyle:addStyleFn,
     registerMenuCommand:regMenu,getResourceUrl:resUrl?function(n){return _P.resolve(resUrl(n))}:undefined,
-    xmlHttpRequest:xhrFn,openInTab:openTab,setClipboard:setClip
+    xmlHttpRequest:xhrFn,xmlhttpRequest:xhrFn,
+    download:dlFn,notification:notifFn,
+    openInTab:openTab,setClipboard:setClip
   };
   function _invoke(){
-    try{fn.call(w,gmInfo,getVal,setVal,delVal,listVals,addVcl,remVcl,addStyle,regMenu,unregMenu,resTxt,resUrl,xhrFn,openTab,setClip,w,gmObj)}catch(e){console.error('[OSIRIS ext]',cfg.n,e)}
+    try{fn.call(w,gmInfo,getVal,setVal,delVal,listVals,addVcl,remVcl,addStyleFn,regMenu,unregMenu,resTxt,resUrl,xhrFn,openTab,setClip,dlFn,notifFn,logFn,w,gmObj)}catch(e){console.error('[OSIRIS ext]',cfg.n,e)}
   }
   var helloP=_call(sec,'hello',{url:url,isTop:w===w.top,wantSnap:cfg.ra!=='document-start'});
   if(cfg.ra==='document-start'){helloP.catch(function(){});_invoke();return}
