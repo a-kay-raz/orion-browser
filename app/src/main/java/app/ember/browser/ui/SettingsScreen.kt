@@ -21,6 +21,7 @@ import android.widget.TextView
 import app.ember.browser.BrowserActivity
 import app.ember.browser.EmberApp
 import app.ember.browser.R
+import app.ember.browser.UserClient
 import app.ember.browser.Updater
 import app.ember.browser.adblock.Adblock
 import app.ember.browser.data.Db
@@ -105,6 +106,12 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         section()
         row(R.drawable.ic_search, BLUE, "Search engine", Prefs.searchEngine.label) { pickEngine() }
         toggle(R.drawable.ic_sparkles, TEAL, "Search suggestions", Prefs.searchSuggestions) { Prefs.searchSuggestions = it }
+        row(R.drawable.ic_phone, ORANGE, "User client", UserClient.Preset.fromId(Prefs.userClientId).label) {
+            UserClient.openPickerSheet(act, null) { _, _ ->
+                build()
+                (act as? BrowserActivity)?.applyGlobalUserClient()
+            }
+        }
 
         section()
         toggle(R.drawable.ic_shield, GREEN, "Block ads & trackers", Prefs.adblockEnabled) { Prefs.adblockEnabled = it }

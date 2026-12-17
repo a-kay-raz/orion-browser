@@ -128,7 +128,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Per-WebView document-start scripts carrying scriptlets for strict-CSP sites. */
     private val scriptletHandles = HashMap<WebView, MutableList<androidx.webkit.ScriptHandler>>()
     private var mobileUA = ""
-    private var desktopUA = ""
+    private var chromeVer = "Chrome/131.0.0.0"
+    private var defaultUaMeta: androidx.webkit.UserAgentMetadata? = null
     private val sessionBlocked = java.util.concurrent.atomic.AtomicLong()
 
     private var mediaTab: Tab? = null
@@ -190,8 +191,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
-        val chrome = Regex("Chrome/[\\d.]+").find(def)?.value ?: "Chrome/130.0.0.0"
-        desktopUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) $chrome Safari/537.36"
+        chromeVer = UserClient.extractChromeVersion(def)
 
         downloads = Downloads(this, this)
         suggestions = Suggestions(this) { island.setSuggestCount(it.size) }
@@ -542,6 +542,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 add(Action("reload", "Reload", R.drawable.ic_reload))
             }
             if (t?.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
+            if (onPage) add(Action("client", clientActionLabel(t), R.drawable.ic_phone))
             add(Action("extensions", extActionLabel(t), R.drawable.ic_extensions))
             add(Action("newtab", "New tab", R.drawable.ic_plus))
             add(Action("incognito", "Incognito", R.drawable.ic_incognito))
@@ -569,7 +570,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val s = Sheet(this, "Your menu", "Hold the pill to open it · most used come first")
         val names = linkedMapOf("bookmark" to "Bookmark", "pin" to "Pin tab", "desktop" to "Desktop site", "reader" to "Reader",
             "share" to "Share", "copy" to "Copy link", "find" to "Find on page", "translate" to "Translate", "pdf" to "Save as PDF",
-            "shield" to "Shield", "extensions" to "Extensions", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
+            "shield" to "Shield", "client" to "User client", "extensions" to "Extensions", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
             "incognito" to "Incognito tab", "bookmarks" to "Bookmarks", "history" to "History", "downloads" to "Downloads",
             "passwords" to "Passwords", "settings" to "Settings")
         names.forEach { (id, label) -> s.check(label, id !in hidden) { on -> if (on) hidden -= id else hidden += id; Prefs.hiddenActions = hidden.toSet() } }
@@ -793,7 +794,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 "pin" -> t?.let { togglePin(it) }
                 "desktop" -> t?.let {
                     val next = !it.desktop
-                    it.host?.let { h -> Prefs.setDesktopFor(h, next) }
+                    it.host?.let { h ->
+                        Prefs.setDesktopFor(h, next)
+                        if (!next) {
+                            val siteClient = UserClient.Preset.fromId(Prefs.userClientFor(h))
+                            if (siteClient.isDesktop) Prefs.setUserClientFor(h, null)
+                        }
+                    }
                     applyDesktop(it, next)
                     val curUrl = it.webView?.url ?: it.url
                     val desktopUrl = if (next) desktopUrlFor(curUrl) else curUrl
@@ -833,6 +840,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
                 .show()
             "bookmarks", "history", "downloads", "settings" -> openInternal(id)
+            "client" -> t?.let { tab ->
+                val curUrl = tab.webView?.url ?: tab.url
+                UserClient.openPickerSheet(this, tab.host) { _, chosen ->
+                    val wantDesktop = Prefs.isDesktopFor(tab.host) || chosen.isDesktop
+                    applyDesktop(tab, wantDesktop, tab.host)
+                    val targetUrl = if (wantDesktop) desktopUrlFor(curUrl) else curUrl
+                    if (targetUrl != curUrl) tab.webView?.loadUrl(targetUrl) else tab.webView?.reload()
+                    updateIsland()
+                }
+            }
             "extensions" -> app.ember.browser.ui.ExtUi.openTabSheet(
                 act = this,
                 tab = t,
@@ -848,6 +865,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun extActionLabel(t: Tab?): String {
         val n = if (t != null) app.ember.browser.ext.Extensions.menuCommands(t.id).size else 0
         return if (n > 0) "Extensions ($n)" else "Extensions"
+    }
+
+    private fun clientActionLabel(t: Tab?): String {
+        val id = t?.host?.let { Prefs.userClientFor(it) } ?: Prefs.userClientId
+        val p = UserClient.Preset.fromId(id)
+        return if (p == UserClient.Preset.DEFAULT) "User client" else p.shortLabel
     }
 
     fun openTabsSnapshot(): List<Tab> = tabs.toList()
@@ -1216,9 +1239,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             allowFileAccess = false
             allowContentAccess = false
-            userAgentString = mobileUA
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA) && defaultUaMeta == null) {
+                defaultUaMeta = runCatching { WebSettingsCompat.getUserAgentMetadata(this) }.getOrNull()
+            }
             if (t.incognito && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) cacheMode = WebSettings.LOAD_NO_CACHE
         }
+        applyDesktop(t, t.desktop)
         // Passkeys / security keys (WebAuthn) through Android's Credential Manager, as a browser.
         // Only when Android granted us the origin permission: without it WebView crashes the app
         // (SecurityException from Credential Manager) the moment a site asks for a passkey.
@@ -1491,8 +1517,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val w = ensureWebView(t, loadUrl = false)
         if (t === current && w.parent == null) { webContainer.addView(w, FrameLayout.LayoutParams(-1, -1)); w.onResume() }
         val u = upgrade(t, url)
-        applyDesktop(t, Prefs.isDesktopFor(Uri.parse(u).host))
-        w.settings.textZoom = Prefs.textZoomFor(Uri.parse(u).host)
+        val h = Uri.parse(u).host
+        applyDesktop(t, Prefs.isDesktopFor(h), h)
+        w.settings.textZoom = Prefs.textZoomFor(h)
         t.url = u; t.pageUrl = u
         t.fresh = true; t.backedHome = false
         w.loadUrl(u)
@@ -1506,18 +1533,42 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             h.startsWith("m.", ignoreCase = true) -> "www." + h.substring(2)
             h.startsWith("mobile.", ignoreCase = true) -> "www." + h.substring(7)
             ".m." in h.lowercase() -> h.replace(Regex("\\.m\\.", RegexOption.IGNORE_CASE), ".")
-            else -> return url
+            else -> h
         }
-        return u.buildUpon().encodedAuthority(nh + if (u.port > 0) ":${u.port}" else "").build().toString()
+        val stripMobilePath = h.equals("web.whatsapp.com", ignoreCase = true) && (u.path == "/mobile" || u.path == "/mobile/")
+        if (nh == h && !stripMobilePath) return url
+        return u.buildUpon()
+            .encodedAuthority(nh + if (u.port > 0) ":${u.port}" else "")
+            .apply { if (stripMobilePath) path("/") }
+            .build()
+            .toString()
     }
 
-    private fun applyDesktop(t: Tab, on: Boolean) {
-        t.desktop = on
-        t.webView?.apply {
-            settings.userAgentString = if (on) desktopUA else mobileUA
-            settings.useWideViewPort = true
-            settings.loadWithOverviewMode = true
-            setInitialScale(0)
+    private fun resolveClient(host: String?, wantDesktop: Boolean): UserClient.Resolved {
+        val siteId = Prefs.userClientFor(host)
+        val id = siteId ?: Prefs.userClientId
+        val custom = if (siteId == UserClient.Preset.CUSTOM.id) Prefs.customUserAgentFor(host) else Prefs.customUserAgent
+        return UserClient.resolve(id, wantDesktop, custom, mobileUA, chromeVer)
+    }
+
+    private fun applyDesktop(t: Tab, on: Boolean, hostOverride: String? = t.host) {
+        val r = resolveClient(hostOverride, on)
+        t.desktop = r.desktopViewport
+        t.webView?.let { UserClient.applyToWebView(it, r, defaultUaMeta) }
+    }
+
+    fun applyGlobalUserClient() {
+        val cur = current
+        tabs.forEach { tab ->
+            if (tab.host == null || Prefs.userClientFor(tab.host) == null) {
+                val wantDesktop = Prefs.isDesktopFor(tab.host)
+                val r = resolveClient(tab.host, wantDesktop)
+                val changed = tab.webView?.settings?.userAgentString != r.userAgent
+                applyDesktop(tab, wantDesktop)
+                if (tab === cur && changed && !tab.isHome && tab.internal == null) {
+                    tab.webView?.reload()
+                }
+            }
         }
     }
 
@@ -1849,7 +1900,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 installExtensionUrl(uri.toString())
                 return true
             }
-            if (isWebScheme(uri.scheme)) return false
+            if (isWebScheme(uri.scheme)) {
+                if (req.isForMainFrame && req.method == "GET" && !req.isRedirect) {
+                    val dstHost = uri.host
+                    val wantDesktop = Prefs.isDesktopFor(dstHost)
+                    val resolved = resolveClient(dstHost, wantDesktop)
+                    if (resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) {
+                        applyDesktop(t, wantDesktop, dstHost)
+                        view.loadUrl(uri.toString())
+                        return true
+                    }
+                }
+                return false
+            }
             leaveForApp(t, view, uri.toString())
             return true
         }
@@ -1868,7 +1931,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t.bottomBar > 0) { t.bottomBar = 0; if (barOffTab === t) main.removeCallbacks(barOff); if (t === current) updateLift() }
             if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
             val wantDesktop = Prefs.isDesktopFor(t.host)
-            if (wantDesktop != t.desktop && url.startsWith("http")) {
+            val resolved = resolveClient(t.host, wantDesktop)
+            if ((resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) && url.startsWith("http")) {
                 applyDesktop(t, wantDesktop); view.stopLoading(); view.loadUrl(url); return
             }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)

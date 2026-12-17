@@ -234,6 +234,49 @@ object Prefs {
         if (!on && host != base) toggleHost("desktop", host, false)
     }
 
+    /** Global User client preset ID (see [app.ember.browser.UserClient.Preset]). */
+    var userClientId: String
+        get() = p.getString("userClient", "default") ?: "default"
+        set(v) = p.edit().putString("userClient", v).apply()
+
+    /** Global custom User-Agent string when [userClientId] == "custom". */
+    var customUserAgent: String
+        get() = p.getString("customUa", "") ?: ""
+        set(v) = p.edit().putString("customUa", v).apply()
+
+    /** Per-site User client override (null = use global [userClientId]). */
+    fun userClientFor(host: String?): String? {
+        if (host == null) return null
+        return p.getString("ua_${desktopBase(host)}", null) ?: p.getString("ua_$host", null)
+    }
+
+    fun setUserClientFor(host: String, id: String?) {
+        val base = desktopBase(host)
+        val e = p.edit()
+        if (id == null) {
+            e.remove("ua_$base").remove("ua_$host")
+        } else {
+            e.putString("ua_$base", id)
+        }
+        e.apply()
+    }
+
+    fun customUserAgentFor(host: String?): String? {
+        if (host == null) return null
+        return p.getString("uac_${desktopBase(host)}", null) ?: p.getString("uac_$host", null)
+    }
+
+    fun setCustomUserAgentFor(host: String, ua: String?) {
+        val base = desktopBase(host)
+        val e = p.edit()
+        if (ua.isNullOrBlank()) {
+            e.remove("uac_$base").remove("uac_$host")
+        } else {
+            e.putString("uac_$base", ua)
+        }
+        e.apply()
+    }
+
     /** Per-site override for making room above the island: true = always, false = never, null = auto. */
     fun liftFor(host: String?): Boolean? = when {
         host == null -> null
