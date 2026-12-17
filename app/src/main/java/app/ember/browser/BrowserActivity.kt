@@ -838,7 +838,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 tab = t,
                 tabs = tabs,
                 onImportClick = { runCatching { @Suppress("DEPRECATION") startActivityForResult(app.ember.browser.ui.ExtUi.buildImportIntent(), REQ_EXT_IMPORT) } },
-                onOpenUrl = { url -> openTab(url, parent = t, incognito = t?.incognito == true) },
+                onOpenStore = { site -> openExtStore(siteHost = site) },
                 onChanged = { extId -> onExtensionsChanged(extId, fromSettings = false) },
             )
 
@@ -852,8 +852,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     fun openTabsSnapshot(): List<Tab> = tabs.toList()
 
+    private var pendingStoreQuery: String? = null
+    private var pendingStoreSite: String? = null
+
+    fun openExtStore(siteHost: String? = null, query: String? = null) {
+        val existing = tabs.firstOrNull { it.internal == "extensions" }
+        if (existing != null) {
+            (existing.screen as? app.ember.browser.ui.ExtStoreScreen)?.applyQuery(query, siteHost)
+            if (wallet.showing) wallet.dismiss { select(existing) } else select(existing)
+            return
+        }
+        pendingStoreQuery = query
+        pendingStoreSite = siteHost
+        openInternal("extensions")
+    }
+
+    fun installExtensionFromStore(url: String) = installExtensionUrl(url)
+
     fun onExtensionsChanged(reloadExtId: String?, fromSettings: Boolean) {
         app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)
+        tabs.forEach { (it.screen as? app.ember.browser.ui.ExtStoreScreen)?.refreshUi() }
         if (reloadExtId == null || !app.ember.browser.ext.Extensions.affectsOpenTabs(tabs, reloadExtId)) return
         val cur = current
         if (!fromSettings && cur != null && app.ember.browser.ext.Extensions.affectsOpenTabs(listOf(cur), reloadExtId)) {
@@ -2446,6 +2464,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         "settings" -> app.ember.browser.ui.SettingsScreen(this, this)
         "downloads" -> app.ember.browser.ui.DownloadsScreen(this, this)
         "bookmarks" -> app.ember.browser.ui.ListScreen(this, this, "bookmarks")
+        "extensions" -> app.ember.browser.ui.ExtStoreScreen(this, this, pendingStoreQuery, pendingStoreSite).also {
+            pendingStoreQuery = null; pendingStoreSite = null
+        }
         else -> app.ember.browser.ui.ListScreen(this, this, "history")
     }.also { it.create() }
 
@@ -2483,7 +2504,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private val internalIcons = HashMap<String, Bitmap>()
     private fun internalIcon(name: String): Bitmap = internalIcons.getOrPut(name) {
         val res = when (name) { "settings" -> R.drawable.ic_settings; "downloads" -> R.drawable.ic_download
-            "bookmarks" -> R.drawable.ic_bookmark; else -> R.drawable.ic_history }
+            "bookmarks" -> R.drawable.ic_bookmark; "extensions" -> R.drawable.ic_extensions; else -> R.drawable.ic_history }
         val d = getDrawable(res)!!.mutate().apply { setTint(Color.WHITE) }
         val px = dp(40); val pad = dp(9)
         Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { b ->
@@ -2538,6 +2559,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             peek != null -> peek?.leave(0)
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()
+            (t?.screen as? app.ember.browser.ui.ExtStoreScreen)?.goBackIfPossible() == true -> Unit
             t == null || !back(t) -> moveTaskToBack(true)
         }
     }

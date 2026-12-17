@@ -112,7 +112,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_lock, BLUE, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
         toggle(R.drawable.ic_eye_off, PURPLE, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
         row(R.drawable.ic_key, BLUE, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
-        row(R.drawable.ic_extensions, TEAL, "Extensions", extSummary()) { openExtensions() }
+        row(R.drawable.ic_extensions, TEAL, "Extensions", extSummary()) { (act as? BrowserActivity)?.openExtStore() ?: openExtensions() }
         row(R.drawable.ic_refresh, GREEN, "Filter lists", listsStatus()) { Adblock.update(); build(); toast("Updating filter lists…") }
         row(R.drawable.ic_trash, RED, "Clear browsing data", null) { clearData() }
 
@@ -143,7 +143,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             act = act,
             tabs = ba?.openTabsSnapshot().orEmpty(),
             onImportClick = { startActivityForResult(ExtUi.buildImportIntent(), 2) },
-            onOpenUrl = { url -> openUrl(url) },
+            onOpenStore = { site -> ba?.openExtStore(siteHost = site) },
             onChanged = { extId ->
                 build()
                 ba?.onExtensionsChanged(extId, fromSettings = true)
