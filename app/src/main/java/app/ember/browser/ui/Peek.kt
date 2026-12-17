@@ -58,7 +58,7 @@ class Peek(
                 MotionEvent.ACTION_DOWN -> {
                     intercepting = false; webClaimed = false; axis = 0
                     sx = ev.rawX; sy = ev.rawY
-                    downInHead = ev.y <= head.bottom
+                    downInHead = ev.y >= head.top
                     vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(ev) }
                     return false
                 }
@@ -111,23 +111,26 @@ class Peek(
 
     init {
         addView(scrim, LayoutParams(-1, -1))
-        // one slim row: grab handle on top, the site on the left, the link's actions as icons on the right
-        head.addView(View(ctx).apply { background = rounded(col.soft, ctx.dp(2f)); alpha = 0.45f },
-            LinearLayout.LayoutParams(ctx.dp(32f).toInt(), ctx.dp(4f).toInt()).apply { gravity = Gravity.CENTER_HORIZONTAL; topMargin = ctx.dp(6f).toInt() })
-        val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(ctx.dp(16f).toInt(), ctx.dp(2f).toInt(), ctx.dp(8f).toInt(), ctx.dp(6f).toInt()) }
+        // flipped bottom bar: the site and link actions sit right above the pill in thumb reach
+        head.addView(View(ctx).apply { setBackgroundColor((col.ink and 0x00FFFFFF) or 0x1A000000) },
+            LinearLayout.LayoutParams(-1, 1))
+        val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(ctx.dp(16f).toInt(), ctx.dp(6f).toInt(), ctx.dp(8f).toInt(), ctx.dp(2f).toInt()) }
         row.addView(icon, LinearLayout.LayoutParams(ctx.dp(18f).toInt(), ctx.dp(18f).toInt()).apply { rightMargin = ctx.dp(9f).toInt() })
         row.addView(site, LinearLayout.LayoutParams(0, -2, 1f))
+        val chipW = ctx.dp(if (chips.size >= 5) 35f else 38f).toInt()
         chips.forEach { (res, label, go) ->
             row.addView(FrameLayout(ctx).apply {
                 contentDescription = label
                 addView(Kit.icon(ctx, res, col.ink, 18f), LayoutParams(ctx.dp(18f).toInt(), ctx.dp(18f).toInt(), Gravity.CENTER))
                 Kit.pressable(this, 0.85f)
                 setOnClickListener { Haptics.tap(it); go() }
-            }, LinearLayout.LayoutParams(ctx.dp(38f).toInt(), ctx.dp(38f).toInt()))
+            }, LinearLayout.LayoutParams(chipW, ctx.dp(38f).toInt()))
         }
         head.addView(row)
-        card.addView(head)
+        head.addView(View(ctx).apply { background = rounded(col.soft, ctx.dp(2f)); alpha = 0.45f },
+            LinearLayout.LayoutParams(ctx.dp(32f).toInt(), ctx.dp(4f).toInt()).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = ctx.dp(6f).toInt() })
         card.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
+        card.addView(head)
         // ends above the pill, which stays visible: it drives the peek too
         addView(card, LayoutParams(-1, -1).apply {
             val side = ctx.dp(8f).toInt()
@@ -185,9 +188,9 @@ class Peek(
     }
 
     /** Where the card sits on screen, for the page to grow out of. */
-    fun cardRect() = Rect(card.left, card.top + head.height, card.right, card.bottom)
+    fun cardRect() = Rect(card.left, card.top, card.right, card.bottom - head.height)
 
-    // ---- dragging the card (anywhere on the top bar or edge of the page)
+    // ---- dragging the card (anywhere on the bottom bar or edge of the page)
 
     private var sx = 0f; private var sy = 0f; private var axis = 0  // 0 undecided, 1 vertical, 2 sideways
     private var vt: VelocityTracker? = null
