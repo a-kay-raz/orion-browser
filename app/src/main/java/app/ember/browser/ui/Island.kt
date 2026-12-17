@@ -212,9 +212,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
 
     // Kyant0 blurred backdrop under the pill / bubble / plus (Glass theme only).
-    private val cardBackdrop = KyantBackdrop(ctx)
-    private val bubbleBackdrop = KyantBackdrop(ctx)
-    private val plusBackdrop = KyantBackdrop(ctx)
+    // Pill family gets the light blur (behind UI visible); sheets stay strong.
+    private val cardBackdrop = KyantBackdrop(ctx).apply { light = true }
+    private val bubbleBackdrop = KyantBackdrop(ctx).apply { light = true }
+    private val plusBackdrop = KyantBackdrop(ctx).apply { light = true }
     private var backdropActive = false
     private var backdropBusy = false
     private val backdropTick = object : Runnable {
@@ -1071,8 +1072,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun pillFill(big: Boolean = false): Int =
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 
-    /** Blurred page strength over the dark tint: slider low = darker, high = clearer. */
-    private fun backdropAlpha() = 1f - KyantGlass.tintAlpha(Palette.clarity)
+    /** Pill backdrop strength: lighter than sheets so the UI behind shows
+     *  through (42% at slider 0, 61% at 50, 80% at 100). */
+    private fun backdropAlpha() = 1f - KyantGlass.pillTintAlpha(Palette.clarity)
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {

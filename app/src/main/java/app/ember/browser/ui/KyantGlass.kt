@@ -45,6 +45,12 @@ object KyantGlass {
     fun tintAlpha(clarity: Int, extra: Float = 0f): Float =
         (0.65f - 0.40f * clarity.coerceIn(0, 100) / 100f + extra).coerceIn(0f, 1f)
 
+    /** Navigation pill only: lighter than sheets, like the first Glass theme
+     *  (63% slate tint at the default, page showing through). Backdrop alpha
+     *  is 1-this: 42% at 0, 61% at 50, 80% at 100 — behind UI stays visible. */
+    fun pillTintAlpha(clarity: Int): Float =
+        (0.58f - 0.38f * clarity.coerceIn(0, 100) / 100f).coerceIn(0f, 1f)
+
     fun withAlpha(color: Int, alpha: Float): Int =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 
@@ -156,14 +162,17 @@ object KyantGlass {
      * The Kyant0 chain as one RenderEffect: vibrancy, then blur, then lens.
      * Slider drives blur strength (10dp at 0, 18dp at 50, 26dp at 100 — always
      * strong enough that page text behind is a blurred shape, never readable)
-     * and lens refraction. [radii] is Kyant0 cornerRadii order: TL, TR, BR, BL.
+     * and lens refraction. [light] is the navigation pill: halka blur only
+     * (7dp at 0, 5dp at 50, 3dp at 100, clearer as the slider rises) so the
+     * UI behind the pill stays visible, as in the first Glass theme.
+     * [radii] is Kyant0 cornerRadii order: TL, TR, BR, BL.
      */
     @SuppressLint("NewApi")
-    fun effect(ctx: Context, clarity: Int, w: Int, h: Int, radii: FloatArray): android.graphics.RenderEffect? {
+    fun effect(ctx: Context, clarity: Int, w: Int, h: Int, radii: FloatArray, light: Boolean = false): android.graphics.RenderEffect? {
         if (!supported || w <= 0 || h <= 0) return null
         return runCatching {
             val c = clarity.coerceIn(0, 100) / 100f
-            val blurPx = ctx.dp(10f + 16f * c)
+            val blurPx = ctx.dp(if (light) 7f - 4f * c else 10f + 16f * c)
             var e = android.graphics.RenderEffect.createColorFilterEffect(vibrancyFilter())
             e = android.graphics.RenderEffect.createChainEffect(
                 android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP), e)
@@ -172,8 +181,8 @@ object KyantGlass {
                 shader.setFloatUniform("size", w.toFloat(), h.toFloat())
                 shader.setFloatUniform("offset", 0f, 0f)
                 shader.setFloatUniform("cornerRadii", radii)
-                shader.setFloatUniform("refractionHeight", ctx.dp(12f + 8f * c))
-                shader.setFloatUniform("refractionAmount", -ctx.dp(18f + 14f * c))
+                shader.setFloatUniform("refractionHeight", ctx.dp(if (light) 10f + 4f * c else 12f + 8f * c))
+                shader.setFloatUniform("refractionAmount", -ctx.dp(if (light) 12f + 8f * c else 18f + 14f * c))
                 shader.setFloatUniform("depthEffect", 0f)
                 e = android.graphics.RenderEffect.createChainEffect(
                     android.graphics.RenderEffect.createRuntimeShaderEffect(shader, "content"), e)
@@ -252,6 +261,8 @@ half4 main(float2 coord) {
  */
 @SuppressLint("ViewConstructor")
 class KyantBackdrop(ctx: Context) : ImageView(ctx) {
+    /** Navigation pill family: light blur, behind UI visible. Sheets stay strong. */
+    var light = false
     /** Corner radii TL, TR, BR, BL in px (Kyant0 cornerRadii order). */
     var radii = FloatArray(4)
         set(v) { field = v; applyEffect(); invalidate() }
@@ -301,7 +312,7 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     @SuppressLint("NewApi")
     private fun applyEffect() {
         if (!KyantGlass.supported || width == 0 || height == 0) return
-        setRenderEffect(KyantGlass.effect(context, Palette.clarity, width, height, radii))
+        setRenderEffect(KyantGlass.effect(context, Palette.clarity, width, height, radii, light))
     }
 
     override fun onDraw(c: Canvas) {

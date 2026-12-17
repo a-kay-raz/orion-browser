@@ -578,8 +578,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /**
      * Kyant0 backdrop: PixelCopy the page strip just above the island row and
      * map it under the pill. The strip above (not the pill's own rect) keeps
-     * the pill out of its own backdrop — no feedback, no flicker — and under
-     * an 18dp blur the shifted content is indistinguishable. PixelCopy is
+     * the pill out of its own backdrop — no feedback, no flicker. The pill
+     * blur is light (5dp at the default) so the UI behind stays visible; the
+     * sample is kept at 0.65 scale so that light blur does not smear it.
+     * PixelCopy is
      * required: a hardware-accelerated WebView drawn into a software canvas
      * comes back blank.
      */
@@ -597,7 +599,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!rect.intersect(0, 0, decor.width, decor.height) ||
             rect.height() < island.height) { cb(null); return }
         app.ember.browser.ui.KyantGlass.captureWindow(
-            window, rect, 0.45f, islLoc[0], islLoc[1], main, cb)
+            window, rect, 0.65f, islLoc[0], islLoc[1], main, cb)
     }
 
     override fun islandOpenActions() {
