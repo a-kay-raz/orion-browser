@@ -34,6 +34,14 @@ object Prefs {
 
     fun init(c: Context) {
         p = c.getSharedPreferences("ember", Context.MODE_PRIVATE)
+        // One-time fix for existing installs: "Start on the home screen" used to default
+        // on, so a saved true (from ever touching that toggle) kept sending every restart
+        // to the home tab even after the default changed. Force it (and tab restore) to
+        // the remember-last-tab behaviour once; both toggles work normally afterwards.
+        if (!p.getBoolean("lastTabFix1", false)) {
+            p.edit().putBoolean("homeOnStart", false).putBoolean("restoreTabs", true)
+                .putBoolean("lastTabFix1", true).commit()
+        }
     }
 
     var searchEngine: SearchEngine

@@ -1127,7 +1127,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val arr = JSONArray()
         val keep = tabs.filter { !it.incognito }
         keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed).put("key", it.key).put("pinned", it.pinned)) }
-        val json = JSONObject().put("tabs", arr).put("current", keep.indexOf(current)).toString()
+        // current may be an incognito tab, which is never saved:
+        // point at the most recently used saved tab instead of -1, so a restart lands
+        // back on the last real page rather than wherever the list happens to end.
+        val curIdx = keep.indexOf(current).takeIf { it >= 0 }
+            ?: keep.indices.maxByOrNull { keep[it].lastUsed } ?: -1
+        val json = JSONObject().put("tabs", arr).put("current", curIdx).toString()
         if (sync) Prefs.commitSavedTabs(json) else Prefs.savedTabs = json
     }
 
