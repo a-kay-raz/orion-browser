@@ -54,17 +54,17 @@ object Palette {
     /** Base colour of the tab cards (their glow sits on it). */
     var CARD = 0xFF151517.toInt(); private set
 
-    /** Glass clarity 0..100 (Settings slider): higher = lighter tint + stronger drawn
-     *  reflection. Tints stay fully opaque at every setting, so no page text can
-     *  bleed through the glass — there is no backdrop sampling at all. */
+    /** Glass clarity 0..100 (Settings slider): higher = lighter tint, stronger
+     *  Kyant0 blur/lens and a clearer backdrop (see KyantGlass). Blur is always
+     *  strong enough that page text behind stays a blurred shape, never readable. */
     var clarity = 50; private set
     val glass get() = theme == Theme.GLASS
     /**
-     * Glass clarity material: clear liquid glass, drawn only — no frost, no shine,
-     * and NO backdrop sampling, so text behind can never bleed through. Every tint
-     * is fully opaque; the slider drives tint lightness + the drawn reflection
-     * strength (Glass drawable) only. The edge is a fixed hairline at every
-     * setting, never a bright band. 0 = darkest smoked glass; 100 = lightest.
+     * Glass clarity material: clear liquid glass — no frost, no shine. The tint
+     * colours below are the dark base under the Kyant0 blurred backdrop (and the
+     * whole surface when no backdrop sample is usable). The slider drives tint
+     * lightness, backdrop strength and blur. The edge is a fixed hairline at
+     * every setting, never a bright band. 0 = darkest; 100 = lightest/clearest.
      */
     // Piecewise linear through the 50 look: the old f*f curve made the whole
     // lower half of the slider nearly invisible (0 vs 50 differed by ~5/255).
@@ -74,13 +74,12 @@ object Palette {
     }
     /**
      * Dark material for surfaces floating over a page (island pill, bubble, plus):
-     * fully opaque dark clear glass — nothing behind it can show through, at any
-     * clarity, on any page. Stacked tab cards keep [glassCard]'s darker band.
+     * the tint under the Kyant0 backdrop. Stacked tab cards keep [glassCard].
      */
     // Netvio glaze hue; lightness rises with clarity so the slider reads clearly
     fun glassClear(c: Int = clarity): Int = argb(1f, tintChan(c, 8, 19, 38), tintChan(c, 9, 21, 43), tintChan(c, 13, 29, 56))
     /** Expanded pill faces + sheets + peek: the darkest band — menus and text
-     *  fields sit on it; fully opaque, page text behind is gone entirely. */
+     *  fields sit on it over the blurred backdrop. */
     fun glassBig(c: Int = clarity): Int = argb(1f, tintChan(c, 9, 18, 34), tintChan(c, 10, 21, 38), tintChan(c, 14, 29, 50))
     fun glassCard(c: Int = clarity): Int = argb(1f, tintChan(c, 11, 20, 30), tintChan(c, 12, 22, 33), tintChan(c, 16, 29, 44))
     fun glassIncog(c: Int = clarity) = argb(1f, tintChan(c, 24, 36, 54), tintChan(c, 16, 26, 44), tintChan(c, 34, 53, 90))
@@ -119,9 +118,9 @@ object Palette {
                 SOLID_BIG = 0xFFF1E6CC.toInt(); CARD = 0xFFF7EEDA.toInt(); ACCENT = 0xFF111111.toInt()
             }
             Theme.GLASS -> {
-                // Dark glass on pure black: SOLID is the fully opaque dark tint for
-                // surfaces floating over a page (pill, bubble, plus — nothing behind
-                // can bleed through), CARD and SOLID_BIG are darker still.
+                // Dark glass on pure black: SOLID is the dark tint under the Kyant0
+                // backdrop on surfaces floating over a page (pill, bubble, plus),
+                // CARD and SOLID_BIG are darker still.
                 // No milky frost wash and no shine: dark tint + hairline edge only.
                 SOLID = glassClear(); BORDER = 0x33FFFFFF
                 RAISED = 0x24C4CEE2
@@ -174,11 +173,11 @@ fun View.clipRound(radiusPx: Float) {
 }
 
 /**
- * Clear liquid glass, drawn only: a fully opaque dark tint, a soft reflection
- * gradient fading down from the top (slider-driven, never a shine band), and ONE
- * thin uniform hairline edge so the shape reads. Nothing is sampled from behind
- * the surface, so page text can never bleed through — at any clarity, on any
- * page. Light styles get a hairline border instead.
+ * Clear liquid glass tint: a dark tint, a soft reflection gradient fading down
+ * from the top (slider-driven, never a shine band), and ONE thin uniform
+ * hairline edge so the shape reads. Over a Kyant0 backdrop the blurred page
+ * shows through the tint; without a sample this drawn material is the surface.
+ * Light styles get a hairline border instead.
  */
 class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER,
             clarity: Int = Palette.clarity) : GradientDrawable() {

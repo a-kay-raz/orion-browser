@@ -324,7 +324,10 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     private val d = Dialog(a)
     private val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
     private val footer = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
-    private lateinit var panel: LinearLayout
+    private lateinit var panel: android.view.View
+    private val backdrop = KyantBackdrop(a)
+    private var sheetBg: GradientDrawable? = null
+    private val backdropRetry = Runnable { sampleBackdrop() }
     private var closeCb: (() -> Unit)? = null
 
     init {
@@ -332,11 +335,12 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         val bottomPad = a.dp(24f).toInt()  // clear space below the last row / footer, above nav or keyboard
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
-            // Glass: fully opaque dark sheet — no backdrop sampling, so page
-            // text can never bleed through a menu sheet.
+            // Glass: Kyant0 blurred backdrop under a dark tint (sampled at show);
+            // until a sample lands, and on any fallback, the tint is opaque.
             background = (if (col.glass) Glass(a.dp(1f), rim = true) else GradientDrawable()).apply {
                 setColor(if (col.glass) Palette.SOLID_BIG else col.card)
                 val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
+                sheetBg = this
             }
             setPadding(sidePad, a.dp(10f).toInt(), sidePad, bottomPad)
         }
@@ -350,17 +354,25 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         val scroll = SheetScroll(a).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(body) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(10f).toInt() })
         root.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12f).toInt() })
-        d.setContentView(root)
-        panel = root
-        d.setOnDismissListener { closeCb?.invoke() }
+        // Backdrop layer behind the sheet body, moving with it as one panel.
+        val frame = android.widget.FrameLayout(a)
+        val sr = a.dp(Kit.R_SHEET)
+        backdrop.radii = floatArrayOf(sr, sr, 0f, 0f)
+        frame.addView(backdrop, android.widget.FrameLayout.LayoutParams(-1, -1))
+        frame.addView(root, android.widget.FrameLayout.LayoutParams(-1, -2))
+        d.setContentView(frame)
+        panel = frame
+        d.setOnDismissListener {
+            backdrop.removeCallbacks(backdropRetry); backdrop.clear(); closeCb?.invoke()
+        }
         d.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
-            setDimAmount(if (col.glass) 0.50f else 0.45f)  // Glass: dim + opaque sheet, page text stays hidden
+            setDimAmount(if (col.glass) 0.35f else 0.45f)  // Glass: Kyant0 blur + tint carry it
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            // No blur-behind in Glass: blurred backdrop is the frosted look and lets
-            // page text bleed. The opaque tint + dim carry it. Other themes keep theirs.
+            // No window blur-behind in Glass: the Kyant0 backdrop layer does the
+            // blur. Other themes keep their upstream blur-behind.
             if (Build.VERSION.SDK_INT >= 31 && !col.glass) {
                 addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 attributes = attributes.apply { blurBehindRadius = a.dp(24f).toInt() }
@@ -453,9 +465,32 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         footer.addView(btn(ok, true) { d.dismiss(); onOk() }, lp())
     }
 
+    /** Kyant0 backdrop for the sheet: one capture of the activity behind it. */
+    private fun sampleBackdrop() {
+        if (!col.glass || !KyantGlass.supported || panel.width == 0 || panel.height == 0) return
+        val decor = a.window?.decorView ?: return
+        val dLoc = IntArray(2); decor.getLocationOnScreen(dLoc)
+        val pLoc = IntArray(2); panel.getLocationOnScreen(pLoc)
+        val rect = android.graphics.Rect(pLoc[0] - dLoc[0], pLoc[1] - dLoc[1],
+            pLoc[0] - dLoc[0] + panel.width, pLoc[1] - dLoc[1] + panel.height)
+        if (!rect.intersect(0, 0, decor.width, decor.height)) return
+        val sample = KyantGlass.capture(decor, rect, 0.4f) ?: return
+        val crop = sample.crop(panel)
+        sample.bmp.recycle()
+        if (backdrop.setSample(crop)) {
+            // Tint over the blurred page; stronger than the pill so menu text
+            // stays readable and page text behind stays a blurred shape.
+            sheetBg?.setColor(KyantGlass.withAlpha(Palette.SOLID_BIG, KyantGlass.tintAlpha(Palette.clarity, 0.10f)))
+        }
+    }
+
     /** Springs up with a little overshoot, then its rows pop in one after another. */
     fun show() = apply {
         d.show()
+        if (col.glass) {
+            panel.post { sampleBackdrop() }
+            backdrop.postDelayed(backdropRetry, 450)  // again at rest, after the spring
+        }
         panel.translationY = a.dp(420f)
         panel.spring(Spring.TY, 0f, 320f, 0.72f)
         for (k in 0 until body.childCount) body.getChildAt(k).apply {

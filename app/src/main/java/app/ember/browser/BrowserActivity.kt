@@ -16,6 +16,7 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.Rect
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -433,6 +434,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setEngine(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo)
         island.engineOnIdle = t.isHome
         island.setHomeKey(if (t.isHome) t.id else -1L)
+        app.ember.browser.ui.KyantGlass.samplingAllowed = !t.incognito
         // page background hook (smoked glass needs no ink flip; kept for the call site)
         island.setPageBg(when {
             t.isHome || t.internal != null -> if (Palette.glass) Color.BLACK else null
@@ -573,6 +575,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label }
+
+    /** Kyant0 backdrop: capture the page region under the island row. */
+    override fun islandBackdrop(island: Island): app.ember.browser.ui.KyantGlass.Sample? {
+        val t = current ?: return null
+        if (t.incognito || webContainer.alpha < 1f) return null
+        val source: android.view.View = t.webView ?: t.screen?.root ?: return null
+        if (source.width == 0 || source.height == 0 || island.width == 0) return null
+        val srcLoc = IntArray(2); source.getLocationOnScreen(srcLoc)
+        val islLoc = IntArray(2); island.getLocationOnScreen(islLoc)
+        val rect = Rect(islLoc[0] - srcLoc[0], islLoc[1] - srcLoc[1],
+            islLoc[0] - srcLoc[0] + island.width, islLoc[1] - srcLoc[1] + island.height)
+        if (!rect.intersect(0, 0, source.width, source.height)) return null
+        return app.ember.browser.ui.KyantGlass.capture(source, rect)
+    }
 
     override fun islandOpenActions() {
         val t = current

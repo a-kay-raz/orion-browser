@@ -76,6 +76,8 @@ interface IslandHost {
     fun islandNav(dir: Int)
     /** Quick actions' text size stepper: -1 smaller, +1 bigger, 0 back to 100%. Returns the new size. */
     fun islandTextSize(step: Int): Int
+    /** Kyant0 backdrop: the page region under the island, or null for drawn glass. */
+    fun islandBackdrop(island: Island): KyantGlass.Sample?
 }
 
 /**
@@ -208,6 +210,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             setColor(Palette.SOLID); setStroke(c.dp(1f).toInt().coerceAtLeast(1), Palette.BORDER)
         }
 
+    // Kyant0 blurred backdrop under the pill / bubble / plus (Glass theme only).
+    private val cardBackdrop = KyantBackdrop(ctx)
+    private val bubbleBackdrop = KyantBackdrop(ctx)
+    private val plusBackdrop = KyantBackdrop(ctx)
+    private var backdropActive = false
+    private val backdropTick = object : Runnable {
+        override fun run() {
+            sampleBackdrop()
+            main.postDelayed(this, 700)
+        }
+    }
     private val brL = BracketView(ctx, true)
     private val brR = BracketView(ctx, false)
     private val bubbleRing = RingView(ctx)
@@ -334,14 +347,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         clipChildren = false; clipToPadding = false
 
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
+        card.addView(cardBackdrop, FrameLayout.LayoutParams(-1, -1))
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
         bubble.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2))
+        bubble.addView(bubbleBackdrop, FrameLayout.LayoutParams(-1, -1))
         bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
         bubble.visibility = GONE
         bubble.setOnClickListener { Haptics.tap(it); host.islandDownloadTap() }
         addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
         // just under the pill (elevation 7 < 8), so the drop is born from inside the pill's end
         plus.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2))
+        plus.addView(plusBackdrop, FrameLayout.LayoutParams(-1, -1))
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
         plus.visibility = INVISIBLE
         plus.addView(plusIcon, FrameLayout.LayoutParams(dpi(18f), dpi(18f), Gravity.CENTER))
@@ -659,6 +675,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         updateBubble()
         updatePlus()
         tintCard()
+        // Face size changed: re-sample once the morph settles, not mid-spring.
+        if (Palette.glass && KyantGlass.supported) main.postDelayed({ sampleBackdrop() }, 420)
     }
 
     private var cardColor = 0
@@ -1051,6 +1069,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun pillFill(big: Boolean = false): Int =
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 
+    /** Blurred page strength over the dark tint: slider low = darker, high = clearer. */
+    private fun backdropAlpha() = 1f - KyantGlass.tintAlpha(Palette.clarity)
+
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {
             val i = from.indexOf(v.currentTextColor)
@@ -1106,7 +1127,49 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
         }
         walk(this)  // card, bubble, plus and the address field all live under the island
+        cardBackdrop.applyClarity(); bubbleBackdrop.applyClarity(); plusBackdrop.applyClarity()
+        cardBackdrop.alpha = backdropAlpha(); bubbleBackdrop.alpha = backdropAlpha(); plusBackdrop.alpha = backdropAlpha()
         card.invalidate(); bubble.invalidate(); plus.invalidate()
+    }
+
+    override fun onAttachedToWindow() {
+        super.onAttachedToWindow()
+        // Sampling exists in Glass theme only; other themes never tick.
+        main.removeCallbacks(backdropTick)
+        if (Palette.glass && KyantGlass.supported) main.post(backdropTick)
+    }
+
+    override fun onDetachedFromWindow() {
+        main.removeCallbacks(backdropTick)
+        cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
+        backdropActive = false
+        super.onDetachedFromWindow()
+    }
+
+    /**
+     * Kyant0 backdrop sample: one throttled capture of the page under the whole
+     * island row, cropped per surface. Glass theme only, never incognito; a
+     * blank/flat capture falls back to the drawn opaque glass.
+     */
+    private fun sampleBackdrop() {
+        if (!Palette.glass || !KyantGlass.supported || incognito || !isShown) {
+            if (backdropActive) {
+                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
+                backdropActive = false
+            }
+            return
+        }
+        val sample = runCatching { host.islandBackdrop(this) }.getOrNull()
+        val r = card.bg.cornerRadius
+        cardBackdrop.radii = floatArrayOf(r, r, r, r)
+        val pr = dp(PILL_H / 2)
+        bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+        plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+        backdropActive = cardBackdrop.setSample(sample?.crop(card))
+        bubbleBackdrop.setSample(if (bubble.isShown) sample?.crop(bubble) else null)
+        plusBackdrop.setSample(if (plus.isShown && plus.alpha > 0.5f) sample?.crop(plus) else null)
+        cardBackdrop.alpha = backdropAlpha(); bubbleBackdrop.alpha = backdropAlpha(); plusBackdrop.alpha = backdropAlpha()
+        sample?.bmp?.recycle()
     }
 
     fun setLoading(on: Boolean) { card.loading = on }
