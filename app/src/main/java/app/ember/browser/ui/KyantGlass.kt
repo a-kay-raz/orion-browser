@@ -155,17 +155,20 @@ object KyantGlass {
 
     /**
      * The Kyant0 chain as one RenderEffect: vibrancy, then blur, then lens.
-     * Navigation pill only (dialogs/menu are drawn blur theme, no sample):
+     * Navigation pill only (dialogs are drawn blur theme, no sample):
      * halka blur (7dp at 0, 5dp at 50, 3dp at 100, clearer as the slider
      * rises) so the UI behind the pill stays visible, as in the first
-     * Glass theme. [radii] is Kyant0 cornerRadii order: TL, TR, BR, BL.
+     * Glass theme. [hard] is the expanded menu face: 36-28dp, so the
+     * frozen frame behind the menu is dissolved colour and page text
+     * shapes never form, at any slider setting. [radii] is Kyant0
+     * cornerRadii order: TL, TR, BR, BL.
      */
     @SuppressLint("NewApi")
-    fun effect(ctx: Context, clarity: Int, w: Int, h: Int, radii: FloatArray): android.graphics.RenderEffect? {
+    fun effect(ctx: Context, clarity: Int, w: Int, h: Int, radii: FloatArray, hard: Boolean = false): android.graphics.RenderEffect? {
         if (!supported || w <= 0 || h <= 0) return null
         return runCatching {
             val c = clarity.coerceIn(0, 100) / 100f
-            val blurPx = ctx.dp(7f - 4f * c)
+            val blurPx = ctx.dp(if (hard) 36f - 8f * c else 7f - 4f * c)
             var e = android.graphics.RenderEffect.createColorFilterEffect(vibrancyFilter())
             e = android.graphics.RenderEffect.createChainEffect(
                 android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP), e)
@@ -272,6 +275,10 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     private var effect: android.graphics.RenderEffect? = null
     private var effectKey = ""
     private var effectClarity = -1
+    private var effectHard = false
+    /** Expanded menu face: hard blur, page text behind never forms. */
+    var hardBlur = false
+        set(v) { if (field != v) { field = v; applyEffect() } }
     private var effectApplied = false
     private var effectForce = false
     private val effectSettle = Runnable { effectForce = true; applyEffect() }
@@ -361,9 +368,9 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     @SuppressLint("NewApi")
     private fun applyEffect() {
         if (!KyantGlass.supported || width == 0 || height == 0) return
-        val key = "$width/$height/${Palette.clarity}/${radii.joinToString()}"
+        val key = "$width/$height/${Palette.clarity}/$hardBlur/${radii.joinToString()}"
         if (key != effectKey) {
-            if (effect != null && Palette.clarity == effectClarity && !effectForce) {
+            if (effect != null && Palette.clarity == effectClarity && hardBlur == effectHard && !effectForce) {
                 // Only the size/radii moved (pill morph): keep the current
                 // effect on screen and rebuild once the size settles, so
                 // the swap never flashes an unblurred frame mid-morph.
@@ -374,7 +381,8 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
                 effectForce = false
                 effectKey = key
                 effectClarity = Palette.clarity
-                effect = KyantGlass.effect(context, Palette.clarity, width, height, radii)
+                effectHard = hardBlur
+                effect = KyantGlass.effect(context, Palette.clarity, width, height, radii, hardBlur)
                 effectApplied = false
             }
         }

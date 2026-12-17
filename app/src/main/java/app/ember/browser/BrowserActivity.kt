@@ -446,9 +446,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         swipe.isEnabled = !t.isHome && t.internal == null && customView == null
         paintSwipe()
         if (refreshingTab != null && refreshingTab !== t) stopRefreshing()
-        if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito, bareLogo = true)
+        if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
-        else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
+        else island.setSite(t.color, t.letter, t.favicon, line, t.incognito)
         suggestions.ink = island.ink; suggestions.soft = island.soft; suggestions.raised = island.raised
         suggestions.accent = island.accent; suggestions.onAccent = island.onAccent
         if (tabs.size > 1) {
@@ -467,7 +467,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (m == null || tabs.indexOf(m) < 0) { mediaTab = null; island.setMedia(null, "", false, 0, "", null); MediaService.stop(this); return }
         val sub = (m.host?.removePrefix("www.") ?: "") + if (m !== current) " · another tab" else ""
         val title = (Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }
-        island.setMedia(title, sub, mediaPlaying, m.color, m.letter, m.favicon, m.art)
+        island.setMedia(title, sub, mediaPlaying, m.color, m.letter, m.favicon)
         // a not-visible WebView's renderer is normally waived (frozen/throttled in the
         // background, which starves YouTube's segment fetches): keep the playing tab's
         // renderer important even while hidden, hand it back when playback stops
@@ -638,7 +638,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             duration = if (on) 260 else 180
             addUpdateListener {
                 blurT = it.animatedValue as Float
-                val r = dp(22) * blurT
+                // Glass: hard blur, page text behind the menu never forms.
+                val r = dp(if (Palette.glass) 40 else 22) * blurT
                 webContainer.setRenderEffect(if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP))
             }
             start()

@@ -230,8 +230,6 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         gravity = Gravity.CENTER; setTextColor(Color.WHITE); textSize = textSp; typeface = Kit.BOLD
     }
     private val img = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
-    /** Full-bleed picture (album-art style): the page's own image, or a soft wash made from the icon. */
-    private val art = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = GONE }
     private val bg = rounded(Palette.ACCENT, ctx.dp(radiusDp))
     /**
      * false = keep the tile colour given to [set] even when the icon has its own solid background
@@ -241,8 +239,8 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     private val radiusPx = ctx.dp(radiusDp)
     /**
      * true = no rounded box behind the icon at all: just the logo itself in the pill
-     * (the search-engine mark). Size and touch area stay the tile's; only the
-     * background fill and the rounded clip go.
+     * (website/search logo in the nav bar). Size and touch area stay the tile's;
+     * only the background fill and the rounded clip go.
      */
     var bare = false
         set(v) {
@@ -255,7 +253,6 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     init {
         background = bg
         clipRound(ctx.dp(radiusDp))
-        addView(art, LayoutParams(-1, -1))
         addView(letter, LayoutParams(-1, -1))
         // icon stays square and centred, so a wide tile (One UI style) doesn't stretch it
         val icon = ctx.dp(sizeDp * 0.62f).toInt()
@@ -296,12 +293,18 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         if (img.clipToOutline) img.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, v.width * 0.24f)
         }
-        // no logo yet and no tile behind it: the initial takes the engine colour so it stays visible
-        letter.text = text; letter.setTextColor(if (bare && icon == null) color else Color.WHITE)
+        // no logo yet and no tile behind it: the initial takes the site colour,
+        // flipped to ink when that colour would vanish on the pill
+        letter.text = text
+        letter.setTextColor(when {
+            !bare || icon != null -> Color.WHITE
+            Palette.light && Kit.luminance(color) > 0.75 -> 0xFF111113.toInt()
+            !Palette.light && Kit.luminance(color) < 0.12 -> Color.WHITE
+            else -> color
+        })
         img.setImageBitmap(icon)
         img.visibility = if (icon != null) VISIBLE else GONE
         letter.visibility = if (icon != null) GONE else VISIBLE
-        art.visibility = GONE
     }
 
     /** A white line icon on [color] (downloads, done, prompts). */
@@ -313,23 +316,7 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         img.setImageResource(res)
         img.imageTintList = android.content.res.ColorStateList.valueOf(tint)
         img.scaleX = 0.8f; img.scaleY = 0.8f
-        img.visibility = VISIBLE; letter.visibility = GONE; art.visibility = GONE
-    }
-
-    /**
-     * Fill the tile like One UI's album art: the picture covers the whole tile. Without one the tile
-     * stays a clean solid colour with the icon in the middle (like One UI's Torch tile).
-     */
-    fun setArt(picture: Bitmap?) {
-        when {
-            picture != null -> {
-                art.scaleType = ImageView.ScaleType.CENTER_CROP
-                art.setImageBitmap(picture); art.visibility = VISIBLE
-                img.visibility = GONE; letter.visibility = GONE
-            }
-            else -> art.visibility = GONE
-        }
-        if (picture != null) art.alpha = 1f
+        img.visibility = VISIBLE; letter.visibility = GONE
     }
 }
 

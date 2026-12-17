@@ -279,7 +279,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     // idle
     // One UI 9.5: a wide rounded tile that almost fills the pill's height
-    private val idleFav = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
+    // bare: website/search logo only in the nav bar, no rounded box around it
+    private val idleFav = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W).apply { bare = true }
     // the Now Bar's title runs off the end and fades instead of "…"
     // funky title: Unbounded (the clock's font), centred on the whole pill; the logo stays left
     private val idleText = FunkyText(ctx).apply {
@@ -313,7 +314,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var canBack = false; private var canFwd = false
     // mini
     // mini (while reading): the same One UI pill, just smaller — small wide tile + bold label
-    private val miniFav = FavView(ctx, 20f, 6f, 10f, widthDp = 40f)
+    private val miniFav = FavView(ctx, 20f, 6f, 10f, widthDp = 40f).apply { bare = true }
     private val miniText = label(11f, Palette.INK, true).apply { fade(); typeface = Kit.FUNKY }
     /** Reading progress: the mini pill fills with the site's colour from left to right. */
     private val miniFill = FillView(ctx)
@@ -324,7 +325,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         layoutParams = LayoutParams(dpi(20f), dpi(20f))
     }
     // media
-    private val mediaThumb = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
+    private val mediaThumb = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W).apply { bare = true }
     private val mediaTitle = label(14f, Palette.INK, true)
     private val mediaSub = label(11f, Palette.SOFT, true)
     private val playIcon = icon(R.drawable.ic_pause, 18f)
@@ -713,7 +714,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         updatePlus()
         tintCard()
         // Menu/dialog face: backdrop strength eases down to the frozen
-        // blur-theme level (and back up on close) instead of popping.
+        // blur-theme level (and back up on close) instead of popping, and
+        // the blur goes hard so page text behind the menu never forms.
+        if (prev.big != f.big) cardBackdrop.hardBlur = f.big
         if (Palette.glass && prev.big != f.big) cardBackdrop.fadeToAlpha(backdropAlpha())
         // Face size changed: re-sample once the morph settles, not mid-spring.
         // One static frame for the expanded face — no live loop while open.
@@ -1124,10 +1127,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /** Pill backdrop strength: lighter than sheets so the UI behind shows
      *  through (42% at slider 0, 61% at 50, 80% at 100). Expanded menu/dialog
-     *  faces run at under half that over the darker glassBig tint: blur
-     *  theme, frozen frame, menu text stays clean and page text unreadable. */
+     *  faces run at about a third of that over the darker glassBig tint
+     *  with hard blur: frozen frame, dissolved colour only, page text
+     *  behind the menu never forms. */
     private fun backdropAlpha() =
-        (1f - KyantGlass.pillTintAlpha(Palette.clarity)) * if (face.big) 0.45f else 1f
+        (1f - KyantGlass.pillTintAlpha(Palette.clarity)) * if (face.big) 0.35f else 1f
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {
@@ -1150,16 +1154,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** Text to show in the address field when the user starts editing (current URL). */
     var currentUrl: String = ""
 
-    fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean, art: Bitmap? = null,
-                bareLogo: Boolean = false) {
+    fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean) {
         siteColor = color
         incognito = incog
         scheduleBackdrop(350)  // new page/tab: refresh the backdrop once it paints
-        // bareLogo: the search-engine mark on the home tab — logo only, no rounded box.
-        // Site favicons keep their tile.
-        idleFav.bare = bareLogo; miniFav.bare = bareLogo
-        idleFav.set(color, letter, icon); idleFav.setArt(art)
-        miniFav.set(color, letter, icon); miniFav.setArt(art)
+        // Website/search logo only in the nav bar, no rounded box (bare).
+        idleFav.set(color, letter, icon)
+        miniFav.set(color, letter, icon)
         idleText.show(line); miniText.text = line
         if (face == Face.IDLE) resize()
         brL.hotColor = loaderColor(); brR.hotColor = loaderColor()
@@ -1361,13 +1362,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     }
 
-    fun setMedia(title: String?, sub: String, playing: Boolean, color: Int, letter: String, icon: Bitmap?, art: Bitmap? = null) {
+    fun setMedia(title: String?, sub: String, playing: Boolean, color: Int, letter: String, icon: Bitmap?) {
         val was = mediaOn
         mediaOn = title != null
         if (title != null) {
             mediaTitle.text = title; mediaSub.text = sub
             playIcon.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
-            mediaThumb.set(color, letter, icon); mediaThumb.setArt(art)
+            mediaThumb.set(color, letter, icon)
         }
         if (was != mediaOn && !face.big && face != Face.FLASH) setFace(restingFace())
     }
