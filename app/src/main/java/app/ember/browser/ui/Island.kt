@@ -870,7 +870,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             p2x + cos(a2 + pi / 2) * h1, p2y + sin(a2 + pi / 2) * h1, p2x, p2y)
         rimPaint.strokeWidth = dp(1f)
         if (Palette.RIM) rimPaint.shader = android.graphics.LinearGradient(0f, cy - r1, 0f, cy + r1,
-            intArrayOf(0xD9FFFFFF.toInt(), 0x59FFFFFF, 0x1AFFFFFF, 0x40FFFFFF), floatArrayOf(0f, 0.3f, 0.75f, 1f),
+            intArrayOf(Palette.rimWhite(0xD9), Palette.rimWhite(0x59), Palette.rimWhite(0x1A), Palette.rimWhite(0x40)), floatArrayOf(0f, 0.3f, 0.75f, 1f),
             android.graphics.Shader.TileMode.CLAMP)
         else { rimPaint.shader = null; rimPaint.color = Palette.BORDER }
         if (stretch < 0.85f) c.drawPath(edge, rimPaint)

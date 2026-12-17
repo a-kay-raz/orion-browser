@@ -141,16 +141,16 @@ object Kit {
         val dark = night(c)
         val paper = Palette.theme == Theme.PAPER
         val glass = Palette.theme == Theme.GLASS
-        // Glass: smoked clear tint on pure black (near-black, ~88-97% opaque by
-        // clarity), so a group/card over other content never lets the text behind
-        // it read through. The material edge is drawn by the Glass drawable.
-        private val tint = Color.argb((Palette.panelAlpha * 255).toInt(), 23, 23, 28)
+        // Glass: smoked clear tint on pure black; clarity drives its lightness and
+        // opacity (Palette.glassCard, 90-98% opaque), so a group/card over other
+        // content never lets the text behind it read through.
+        private val tint = Palette.glassCard()
         val bg = when { glass -> 0xFF000000.toInt(); dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
         val card = when { glass -> tint; dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
-        val raised = when { glass -> 0x1AFFFFFF; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
+        val raised = when { glass -> Palette.RAISED; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
         val ink = when { glass -> 0xFFFFFFFF.toInt(); dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
         val soft = when { glass -> 0xFFD8D8DE.toInt(); dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
-        val line = when { glass -> 0x33FFFFFF; dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
+        val line = when { glass -> Palette.rimWhite(0x33); dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
         /** The screen's background: flat colour (pure black in Glass), or paper grain. */
         fun background(): android.graphics.drawable.Drawable =
             if (paper) Paper(bg) else android.graphics.drawable.ColorDrawable(bg)

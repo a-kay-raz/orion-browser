@@ -59,12 +59,29 @@ object Palette {
     var clarity = 50; private set
     val glass get() = theme == Theme.GLASS
     /**
-     * Smoked-glass tint opacity for the current clarity: 0.97 down to 0.88 (default
-     * ~0.93). The slider's whole range stays in this safe band: even at its clearest a
-     * stacked card is ~88% opaque near-black, so the text of the card behind it never
-     * reads through. "Clear" here means no milky frost wash, not see-through.
+     * Glass clarity material. Alpha alone inside a safe band was invisible (0.97→0.88
+     * of near-black over pure black moves ~1 luminance step), so the slider now drives
+     * three axes together: tint lightness, tint opacity, and rim/specular strength.
+     * Overlap rule still holds at every setting: even at 100 the tint is 90% opaque,
+     * so a stacked card's text behind never reads through. Lightness is quadratic in
+     * clarity so the default 50 lands on the shipped look (SOLID rgb 15,15,18).
+     * 0 = dark solid smoked glass, faint rim; 100 = light clear smoked, bright rim.
      */
-    val panelAlpha get() = 0.97f - clarity.coerceIn(0, 100) / 100f * 0.09f
+    fun alphaFor(c: Int) = 0.98f - c.coerceIn(0, 100) / 100f * 0.08f   // 0.98 → 0.90
+    val panelAlpha get() = alphaFor(clarity)
+    private fun tintChan(c: Int, lo: Int, hi: Int): Int {
+        val f = c.coerceIn(0, 100) / 100f; return (lo + (hi - lo) * f * f).toInt()
+    }
+    fun glassSolid(c: Int = clarity): Int { val v = tintChan(c, 4, 48); return argb(alphaFor(c), v, v, v + 3) }
+    fun glassBig(c: Int = clarity): Int { val v = tintChan(c, 6, 54); return argb(alphaFor(c) + 0.02f, v, v, v + 4) }
+    fun glassCard(c: Int = clarity): Int { val v = tintChan(c, 10, 54); return argb(alphaFor(c), v, v, v + 5) }
+    fun glassIncog(c: Int = clarity) = argb(alphaFor(c), tintChan(c, 32, 72), tintChan(c, 23, 63), tintChan(c, 44, 124))
+    /** Rim/specular strength: 0.45 at 0, 1.0 at the default 50, 1.55 at 100. */
+    fun rimScaleFor(c: Int) = 0.45f + 1.1f * c.coerceIn(0, 100) / 100f
+    val rimScale get() = rimScaleFor(clarity)
+    /** White at [base] alpha (0..255) scaled by the current clarity's rim strength. */
+    fun rimWhite(base: Int, c: Int = clarity): Int =
+        ((base * rimScaleFor(c)).toInt().coerceIn(0, 255) shl 24) or 0xFFFFFF
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), r, g, b)
 
@@ -101,16 +118,16 @@ object Palette {
                 // Liquid glass on pure black: a smoked clear tint, almost opaque, so a
                 // card stacked on another card (tab deck, sheets, pill over a page) never
                 // lets the text behind it show through. No milky frost wash: the glass
-                // read is the crisp specular edge (Glass drawable). Clarity only moves
-                // tint opacity inside the safe band (panelAlpha).
-                val a = panelAlpha
-                SOLID = argb(a, 15, 15, 18); BORDER = 0x40FFFFFF; RAISED = 0x1AFFFFFF
+                // read is the crisp specular edge (Glass drawable). Clarity moves tint
+                // lightness + opacity + rim strength together (see alphaFor/glassSolid).
+                SOLID = glassSolid(); BORDER = rimWhite(0x40)
+                RAISED = ((0x1A * (0.5f + clarity / 100f)).toInt() shl 24) or 0xFFFFFF
                 INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD8D8DE.toInt()
                 WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFFFFFFF.toInt()
-                BRACKET = 0xA6FFFFFF.toInt(); light = false
-                SOLID_BIG = argb(a + 0.02f, 19, 19, 23); CARD = argb(a, 23, 23, 28)
+                BRACKET = rimWhite(0xA6); light = false
+                SOLID_BIG = glassBig(); CARD = glassCard()
                 ACCENT = 0xFFFFFFFF.toInt()
-                SOLID_INCOG = argb(a, 42, 33, 64)
+                SOLID_INCOG = glassIncog()
             }
         }
         RIM = t == Theme.GLASS
@@ -162,14 +179,17 @@ fun View.clipRound(radiusPx: Float) {
  * In-window over a WebView there is no real refraction/blur to sample, so this drawn
  * edge is the approximation; it is also why the tint stays near-opaque (overlap rule).
  */
-class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER) : GradientDrawable() {
+class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER,
+            private val clarity: Int = Palette.clarity) : GradientDrawable() {
     /** Light page behind clear glass: the rim/specular flip dark so the edge still reads. */
     var darkRim = false; set(v) { if (field != v) { field = v; key = -1; invalidateSelf() } }
+    // Rim thickens slightly with clarity (0.75x at 0, 1x at 50, 1.25x at 100).
+    private val rimW = rimPx * (0.75f + 0.5f * clarity.coerceIn(0, 100) / 100f)
     private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
+        style = android.graphics.Paint.Style.STROKE; strokeWidth = rimW
     }
     private val inner = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx * 0.8f
+        style = android.graphics.Paint.Style.STROKE; strokeWidth = rimW * 0.8f
     }
     private val outer = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
@@ -196,22 +216,23 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
             key = k
             // Specular rim: bright at the top edge, fading down the sides, catching
             // the light again faintly along the bottom edge.
-            val rimCols = if (darkRim) intArrayOf(0x8C000000.toInt(), 0x40000000, 0x14000000, 0x14000000, 0x40000000)
-                else intArrayOf(0xF2FFFFFF.toInt(), 0x80FFFFFF.toInt(), 0x26FFFFFF, 0x1AFFFFFF, 0x59FFFFFF)
+            fun wa(base: Int, rgb: Int) = ((base * Palette.rimScaleFor(clarity)).toInt().coerceIn(0, 255) shl 24) or rgb
+            val rimCols = if (darkRim) intArrayOf(wa(0x8C, 0), wa(0x40, 0), wa(0x14, 0), wa(0x14, 0), wa(0x40, 0))
+                else intArrayOf(wa(0xF2, 0xFFFFFF), wa(0x80, 0xFFFFFF), wa(0x26, 0xFFFFFF), wa(0x1A, 0xFFFFFF), wa(0x59, 0xFFFFFF))
             p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
                 rimCols, floatArrayOf(0f, 0.22f, 0.55f, 0.85f, 1f),
                 android.graphics.Shader.TileMode.CLAMP)
             // Fine inner highlight just inside the rim, gone a third of the way down.
-            val innerCols = if (darkRim) intArrayOf(0x33000000, 0x00000000)
-                else intArrayOf(0x59FFFFFF, 0x00FFFFFF)
+            val innerCols = if (darkRim) intArrayOf(wa(0x33, 0), 0x00000000)
+                else intArrayOf(wa(0x59, 0xFFFFFF), 0x00FFFFFF)
             inner.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
                 innerCols, floatArrayOf(0f, 0.35f),
                 android.graphics.Shader.TileMode.CLAMP)
             // Thin dark outer edge: defines the glass against a light page behind it.
             outer.color = if (darkRim) 0x1A000000 else 0x66000000
             // One soft specular catch in the top-left corner, not a fog over the face.
-            val specCols = if (darkRim) intArrayOf(0x1F000000, 0x0A000000, 0x00000000)
-                else intArrayOf(0x30FFFFFF, 0x12FFFFFF, 0x00000000)
+            val specCols = if (darkRim) intArrayOf(wa(0x1F, 0), wa(0x0A, 0), 0x00000000)
+                else intArrayOf(wa(0x30, 0xFFFFFF), wa(0x12, 0xFFFFFF), 0x00000000)
             specular.shader = android.graphics.RadialGradient(
                 b.left + b.width() * 0.16f, b.top.toFloat(),
                 maxOf(b.width(), b.height()) * 0.55f,
