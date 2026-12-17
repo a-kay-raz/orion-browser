@@ -149,9 +149,11 @@ let D = {};
 function load(){ try{ D = JSON.parse(B ? B.data() : '{}') }catch(e){ D = {} }
   // Orion's theme (Black / White / Paper) wins over the phone's dark mode
   if(D.theme) document.documentElement.dataset.theme=D.theme;
-  if(D.theme==='glass'){ const c=(D.clarity??50)/100, st=document.documentElement.style;
+  const st=document.documentElement.style;
+  if(D.theme==='glass'){ const c=(D.clarity??50)/100;
     st.setProperty('--tint',(0.95-0.08*c).toFixed(3)); st.setProperty('--cardrgb','20,22,29');
-    st.setProperty('--raisedA','0.14') } }
+    st.setProperty('--raisedA','0.14') }
+  else { st.removeProperty('--tint'); st.removeProperty('--cardrgb'); st.removeProperty('--raisedA') } }
 function isDark(){ return D.incognito || (D.theme ? (D.theme==='black'||D.theme==='glass') : matchMedia('(prefers-color-scheme: dark)').matches) }
 
 function phaseOfDay(h){ // [top, bottom, starAlpha]

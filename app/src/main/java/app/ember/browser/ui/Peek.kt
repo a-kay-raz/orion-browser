@@ -61,7 +61,7 @@ class Peek(
     private val lensHandler = android.os.Handler(android.os.Looper.getMainLooper())
     private val lensTick = object : Runnable {
         override fun run() {
-            if (leaving || !isAttachedToWindow) return
+            if (leaving || !isAttachedToWindow || !Palette.glass) return  // lens is Glass-theme only
             val bmp = lensSampler.capture(card, behind)
             card.lens.bitmap = if (lensSampler.uniform) null else bmp
             card.invalidate()

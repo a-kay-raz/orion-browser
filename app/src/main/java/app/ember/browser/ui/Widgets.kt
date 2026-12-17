@@ -98,7 +98,7 @@ object Palette {
         if (k == key) return
         key = k
         theme = t
-        this.clarity = clarity.coerceIn(0, 100)
+        this.clarity = if (t == Theme.GLASS) clarity.coerceIn(0, 100) else 50  // slider state lives in Glass only
         SOLID_INCOG = 0xFF2A2140.toInt()
         when (t) {
             Theme.BLACK -> {

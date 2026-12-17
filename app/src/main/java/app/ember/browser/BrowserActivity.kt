@@ -1688,7 +1688,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val o = JSONObject()
             o.put("incognito", t.incognito)
             o.put("theme", Palette.theme.name.lowercase())
-            o.put("clarity", Prefs.glassClarity)
+            o.put("clarity", if (Palette.glass) Prefs.glassClarity else 50)  // home glass tint is Glass-theme only
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
             // read-later is saved browsing, like favourites: never shown in incognito
             o.put("later", JSONArray(if (t.incognito) emptyList<JSONObject>() else Prefs.readLater.take(3).map { JSONObject().put("u", it.first).put("t", it.second) }))

@@ -53,7 +53,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         root.addView(top, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.17f).toInt()))
 
         val field = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; background = glass(); elevation = dp(8f); clipRound(dp(28f)); setPadding(dpi(18f), 0, dpi(12f), 0)
+            gravity = Gravity.CENTER_VERTICAL; background = barBg(); elevation = dp(8f); clipRound(dp(28f)); setPadding(dpi(18f), 0, dpi(12f), 0)
         }
         field.addView(Kit.icon(this, R.drawable.ic_search, c.soft, 20f))
         search = EditText(this).apply {
@@ -68,7 +68,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         }
         field.addView(search, LinearLayout.LayoutParams(0, -1, 1f))
         val more = FrameLayout(this).apply {
-            background = glass(); elevation = dp(8f); clipRound(dp(28f)); contentDescription = "More"
+            background = barBg(); elevation = dp(8f); clipRound(dp(28f)); contentDescription = "More"
             addView(Kit.icon(this@ListScreen, R.drawable.ic_more, c.ink, 22f), FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
             Kit.pressable(this)
             setOnClickListener { Haptics.tap(it); moreMenu() }
@@ -117,10 +117,14 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         reload()
     }
 
-    /** The floating glass of One UI 9.5's bar (plain hairline edge in Glass). */
-    private fun glass() = Glass(dp(1f), rim = c.glass, border = if (c.dark) 0x1FFFFFFF else 0x14000000).apply {
-        setColor(if (c.glass) Palette.SOLID else if (c.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()); cornerRadius = dp(28f)
-    }
+    /** One UI 9.5's floating bar: Glass drawable in Glass theme only, plain
+     *  fill + hairline border in the other themes. */
+    private fun barBg(): android.graphics.drawable.GradientDrawable =
+        if (c.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(28f) }
+        else android.graphics.drawable.GradientDrawable().apply {
+            setColor(if (c.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()); cornerRadius = dp(28f)
+            setStroke(dp(1f).toInt().coerceAtLeast(1), if (c.dark) 0x1FFFFFFF else 0x14000000)
+        }
 
     private fun whenText(t: Long): CharSequence =
         if (System.currentTimeMillis() - t < 60_000) "Just now"

@@ -146,7 +146,7 @@ object Kit {
         // Glass groups/cards: dark card material (Palette.glassCard, 94-98% opaque),
         // so a group/card over other content never lets the text behind it read
         // through. Floating surfaces use the same dark bands (Palette).
-        private val tint = Palette.glassCard()
+        private val tint = if (glass) Palette.glassCard() else 0  // glass tint computed in Glass theme only
         val bg = when { glass -> 0xFF000000.toInt(); dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
         val card = when { glass -> tint; dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
         val raised = when { glass -> Palette.RAISED; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }

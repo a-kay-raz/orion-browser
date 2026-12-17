@@ -103,7 +103,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // ------------------------------------------------------------------ the capsule
     inner class Card(c: Context) : LensFrameLayout(c) {
         var curW = 0f; var curH = 0f
-        val bg = Glass(c.dp(1f)).apply { setColor(Palette.SOLID) }
+        val bg = pillBg(c)
         var loading = false
             set(v) {
                 if (field == v) return
@@ -201,6 +201,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     val card = Card(ctx)
 
+    /** Pill surface: the Glass drawable in Glass theme only; other themes keep
+     *  their plain fill + hairline border (no glass effect leaks across). */
+    private fun pillBg(c: Context): android.graphics.drawable.GradientDrawable =
+        if (Palette.glass) Glass(c.dp(1f)).apply { setColor(Palette.SOLID) }
+        else android.graphics.drawable.GradientDrawable().apply {
+            setColor(Palette.SOLID); setStroke(c.dp(1f).toInt().coerceAtLeast(1), Palette.BORDER)
+        }
+
     /** The page container behind the pill, for the Glass backdrop lens sample. */
     private var backdropView: View? = null
     private val cardSampler = LensSampler()
@@ -210,14 +218,22 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private val backdropTick = object : Runnable {
         override fun run() {
+            if (!Palette.glass) return  // lens sampling is Glass-theme only
             captureBackdrop()
             // Throttled, never per-frame: the sample only has to keep up with a
             // resting pill; while scrolling it trails by under a second.
-            if (isAttachedToWindow) main.postDelayed(this, if (Palette.glass) 650 else 2000)
+            if (isAttachedToWindow) main.postDelayed(this, 650)
         }
     }
     private fun scheduleBackdrop(delayMs: Long) {
-        main.removeCallbacks(backdropTick); main.postDelayed(backdropTick, delayMs)
+        main.removeCallbacks(backdropTick)
+        if (!Palette.glass) {
+            // Theme switched away from Glass: drop any stale sample, run no tick.
+            card.lens.bitmap = null; bubble.lens.bitmap = null; plus.lens.bitmap = null
+            cardSampler.release(); bubbleSampler.release(); plusSampler.release()
+            return
+        }
+        main.postDelayed(backdropTick, delayMs)
     }
 
     override fun onAttachedToWindow() { super.onAttachedToWindow(); scheduleBackdrop(120) }
@@ -353,7 +369,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     val suggestList = ListView(ctx)
     // the search field is a twin of the idle pill: same height, same logo tile in the same place
     private val engineBtn = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
-    private val addrBg = Glass(ctx.dp(1f)).apply { setColor(Palette.SOLID) }
+    private val addrBg = pillBg(ctx)
     private var suggestCount = 0
     /** On the home tab the idle face shows the search engine; tapping it switches engines. */
     var engineOnIdle = false
@@ -378,13 +394,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
-        bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2)); bubble.lens.radiusPx = dp(PILL_H / 2); bubble.lens.strengthDp = 8f; bubble.lens.dark = 0.35f
+        bubble.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2)); bubble.lens.radiusPx = dp(PILL_H / 2); bubble.lens.strengthDp = 8f; bubble.lens.dark = 0.35f
         bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
         bubble.visibility = GONE
         bubble.setOnClickListener { Haptics.tap(it); host.islandDownloadTap() }
         addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
         // just under the pill (elevation 7 < 8), so the drop is born from inside the pill's end
-        plus.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2)); plus.lens.radiusPx = dp(PILL_H / 2); plus.lens.strengthDp = 8f; plus.lens.dark = 0.35f
+        plus.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2)); plus.lens.radiusPx = dp(PILL_H / 2); plus.lens.strengthDp = 8f; plus.lens.dark = 0.35f
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
         plus.visibility = INVISIBLE
         plus.addView(plusIcon, FrameLayout.LayoutParams(dpi(18f), dpi(18f), Gravity.CENTER))
