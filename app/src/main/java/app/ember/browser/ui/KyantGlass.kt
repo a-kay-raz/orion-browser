@@ -6,7 +6,9 @@ import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorMatrixColorFilter
+import android.graphics.Paint
 import android.graphics.Path
+import android.graphics.PorterDuff
 import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
@@ -51,7 +53,7 @@ object KyantGlass {
     /** A captured region of the page, in screen coordinates. */
     class Sample(val bmp: Bitmap, val scale: Float, val originX: Int, val originY: Int) {
         /** The part of the sample under [v], or null when it falls outside. */
-        fun crop(v: View): Bitmap? {
+        fun region(v: View): Rect? {
             if (v.width == 0 || v.height == 0) return null
             val loc = IntArray(2); v.getLocationOnScreen(loc)
             val x = ((loc[0] - originX) * scale).toInt()
@@ -59,8 +61,27 @@ object KyantGlass {
             val w = (v.width * scale).toInt().coerceAtLeast(1)
             val h = (v.height * scale).toInt().coerceAtLeast(1)
             if (x < 0 || y < 0 || x + w > bmp.width || y + h > bmp.height) return null
-            return runCatching { Bitmap.createBitmap(bmp, x, y, w, h) }.getOrNull()
+            return Rect(x, y, x + w, y + h)
         }
+    }
+
+    // Capture bitmaps are reused frame to frame: at scroll cadence a fresh
+    // full-size + scaled bitmap per capture is pure GC churn. One capture is
+    // in flight at a time (the island drops/queues behind backdropBusy), so a
+    // single spare of each is enough; a re-entrant call just allocates its own.
+    private var spareFull: Bitmap? = null
+    private var spareSmall: Bitmap? = null
+
+    private fun obtain(spare: Bitmap?, w: Int, h: Int): Bitmap? {
+        if (spare != null && !spare.isRecycled && spare.width == w && spare.height == h) return spare
+        spare?.recycle()
+        return runCatching { Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888) }.getOrNull()
+    }
+
+    /** Hand a finished sample's bitmap back for the next capture. */
+    fun release(sample: Sample?) {
+        val b = sample?.bmp ?: return
+        if (spareSmall == null || spareSmall!!.isRecycled) spareSmall = b else b.recycle()
     }
 
     /**
@@ -76,24 +97,29 @@ object KyantGlass {
     fun captureWindow(window: Window, rect: Rect, scale: Float,
                       originX: Int, originY: Int, handler: Handler, cb: (Sample?) -> Unit) {
         if (!supported || !samplingAllowed || rect.width() <= 0 || rect.height() <= 0) { cb(null); return }
-        val full = runCatching {
-            Bitmap.createBitmap(rect.width(), rect.height(), Bitmap.Config.ARGB_8888)
-        }.getOrNull() ?: run { cb(null); return }
+        val pooledFull = spareFull != null
+        val full = obtain(spareFull, rect.width(), rect.height()) ?: run { cb(null); return }
+        if (pooledFull) spareFull = null
+        fun giveBackFull() { if (spareFull == null) spareFull = full else full.recycle() }
         val ok = runCatching {
             PixelCopy.request(window, rect, full, { result ->
-                if (result != PixelCopy.SUCCESS) { full.recycle(); cb(null); return@request }
-                val small = runCatching {
-                    Bitmap.createScaledBitmap(full,
-                        (rect.width() * scale).toInt().coerceAtLeast(1),
-                        (rect.height() * scale).toInt().coerceAtLeast(1), true)
-                }.getOrNull()
-                if (small == null) { full.recycle(); cb(null); return@request }
-                if (small !== full) full.recycle()
-                if (isBlank(small)) { small.recycle(); cb(null) }
+                if (result != PixelCopy.SUCCESS) { giveBackFull(); cb(null); return@request }
+                val sw = (rect.width() * scale).toInt().coerceAtLeast(1)
+                val sh = (rect.height() * scale).toInt().coerceAtLeast(1)
+                val pooledSmall = spareSmall != null
+                val small = obtain(spareSmall, sw, sh)
+                if (small == null) { giveBackFull(); cb(null); return@request }
+                if (pooledSmall) spareSmall = null
+                val c = Canvas(small)
+                c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+                c.scale(scale, scale)
+                c.drawBitmap(full, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+                giveBackFull()
+                if (isBlank(small)) { if (spareSmall == null) spareSmall = small else small.recycle(); cb(null) }
                 else cb(Sample(small, scale, originX, originY))
             }, handler)
         }.isSuccess
-        if (!ok) { full.recycle(); cb(null) }
+        if (!ok) { giveBackFull(); cb(null) }
     }
 
     /** True only when the capture is mostly transparent (nothing was copied).
@@ -230,10 +256,16 @@ half4 main(float2 coord) {
 class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     /** Corner radii TL, TR, BR, BL in px (Kyant0 cornerRadii order). */
     var radii = FloatArray(4)
-        set(v) { field = v; applyEffect(); invalidate() }
+        set(v) { if (!v.contentEquals(field)) { field = v; applyEffect(); invalidate() } }
     private var sample: Bitmap? = null
     private val clip = Path()
     private val rf = RectF()
+    // The effect chain (incl. the lens RuntimeShader) is built once per
+    // size/clarity/radii, not per captured frame: at scroll cadence a fresh
+    // shader per frame is the jank, not the capture.
+    private var effect: android.graphics.RenderEffect? = null
+    private var effectKey = ""
+    private var effectApplied = false
 
     init {
         scaleType = ScaleType.FIT_XY
@@ -243,15 +275,24 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
 
     val active get() = visibility == VISIBLE && sample != null
 
-    /** Show [bmp] (owned by this view now) blurred; false = keep drawn glass. */
-    fun setSample(bmp: Bitmap?): Boolean {
-        if (bmp == null || !KyantGlass.supported) { clear(); return false }
-        val old = sample
-        sample = bmp
-        setImageBitmap(bmp)
+    /** Show the part of [s] under [v], blurred, reusing this view's bitmap
+     *  when the crop size is unchanged; false = keep drawn glass. */
+    fun setSample(s: KyantGlass.Sample?, v: View): Boolean {
+        val region = s?.region(v)
+        if (s == null || region == null || !KyantGlass.supported) { clear(); return false }
+        var bmp = sample
+        if (bmp == null || bmp.isRecycled || bmp.width != region.width() || bmp.height != region.height()) {
+            bmp?.recycle()
+            bmp = runCatching {
+                Bitmap.createBitmap(region.width(), region.height(), Bitmap.Config.ARGB_8888)
+            }.getOrNull() ?: run { sample = null; clear(); return false }
+            sample = bmp
+            setImageBitmap(bmp)
+        }
+        Canvas(bmp).drawBitmap(s.bmp, region, Rect(0, 0, bmp.width, bmp.height), null)
         visibility = VISIBLE
         applyEffect()
-        if (old != null && old !== bmp && !old.isRecycled) old.recycle()
+        invalidate()
         return true
     }
 
@@ -259,6 +300,7 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
         val old = sample; sample = null
         setImageBitmap(null)
         if (Build.VERSION.SDK_INT >= 31) setRenderEffect(null)
+        effectApplied = false
         visibility = GONE
         if (old != null && !old.isRecycled) old.recycle()
     }
@@ -274,7 +316,13 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     @SuppressLint("NewApi")
     private fun applyEffect() {
         if (!KyantGlass.supported || width == 0 || height == 0) return
-        setRenderEffect(KyantGlass.effect(context, Palette.clarity, width, height, radii))
+        val key = "$width/$height/${Palette.clarity}/${radii.joinToString()}"
+        if (key != effectKey) {
+            effectKey = key
+            effect = KyantGlass.effect(context, Palette.clarity, width, height, radii)
+            effectApplied = false
+        }
+        if (!effectApplied) { setRenderEffect(effect); effectApplied = true }
     }
 
     override fun onDraw(c: Canvas) {

@@ -200,6 +200,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             when (e.actionMasked) {
                 MotionEvent.ACTION_DOWN -> { pullDownY = e.y; pullCrossed = false }
                 MotionEvent.ACTION_MOVE -> {
+                    island.pageScrolled()  // inner-scroller sites never fire WebView scroll
                     val over = e.y - pullDownY > dp(72) * 1.6f && !swipe.isRefreshing
                     if (over && !pullCrossed) { pullCrossed = true; Haptics.threshold(swipe) }
                     else if (!over) pullCrossed = false
@@ -580,7 +581,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      * map it under the pill. The strip above (not the pill's own rect) keeps
      * the pill out of its own backdrop — no feedback, no flicker. The pill
      * blur is light (5dp at the default) so the UI behind stays visible; the
-     * sample is kept at 0.65 scale so that light blur does not smear it.
+     * sample is kept at 0.5 scale: cheap enough to recapture live on scroll,
+     * and the light blur hides the rest.
      * PixelCopy is
      * required: a hardware-accelerated WebView drawn into a software canvas
      * comes back blank.
@@ -599,7 +601,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!rect.intersect(0, 0, decor.width, decor.height) ||
             rect.height() < island.height) { cb(null); return }
         app.ember.browser.ui.KyantGlass.captureWindow(
-            window, rect, 0.65f, islLoc[0], islLoc[1], main, cb)
+            window, rect, 0.5f, islLoc[0], islLoc[1], main, cb)
     }
 
     override fun islandOpenActions() {
@@ -1488,6 +1490,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Shrink the island while reading (scrolling down), bring it back on scroll up. */
     private fun onPageScroll(t: Tab, w: WebView, y: Int, oldY: Int) {
         if (t !== current || t.isHome) return
+        island.pageScrolled()  // pill backdrop stays live while the page moves
         val contentH = w.contentHeight * resources.displayMetrics.density
         val max = (contentH - w.height).coerceAtLeast(1f)
         val p = (y / max).coerceIn(0f, 1f)

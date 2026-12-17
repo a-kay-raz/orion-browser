@@ -13,6 +13,7 @@ import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.Editable
 import android.text.InputType
 import android.text.TextUtils
@@ -218,11 +219,33 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val plusBackdrop = KyantBackdrop(ctx)
     private var backdropActive = false
     private var backdropBusy = false
+    private var backdropDirty = false
+    private var backdropLooping = false
+    private var lastScrollAt = 0L
+    // Live while the page moves: a capture every 50ms during scroll (the old
+    // fixed 700ms tick is why the blurred UI lagged behind the scroll), one
+    // last capture when it settles, then nothing until the next scroll, face
+    // change or tab switch — a still page costs no captures.
     private val backdropTick = object : Runnable {
         override fun run() {
             sampleBackdrop()
-            main.postDelayed(this, 700)
+            if (SystemClock.uptimeMillis() - lastScrollAt < 300) main.postDelayed(this, 50)
+            else backdropLooping = false
         }
+    }
+    private val backdropSettle = Runnable { sampleBackdrop() }
+
+    /** Page is scrolling: keep the pill backdrop live until it settles. */
+    fun pageScrolled() {
+        if (!Palette.glass || !KyantGlass.supported || incognito) return
+        lastScrollAt = SystemClock.uptimeMillis()
+        if (!backdropLooping) { backdropLooping = true; main.post(backdropTick) }
+    }
+
+    private fun scheduleBackdrop(delayMs: Long) {
+        if (!Palette.glass || !KyantGlass.supported) return
+        main.removeCallbacks(backdropSettle)
+        main.postDelayed(backdropSettle, delayMs)
     }
     private val brL = BracketView(ctx, true)
     private val brR = BracketView(ctx, false)
@@ -679,7 +702,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         updatePlus()
         tintCard()
         // Face size changed: re-sample once the morph settles, not mid-spring.
-        if (Palette.glass && KyantGlass.supported) main.postDelayed({ sampleBackdrop() }, 420)
+        scheduleBackdrop(420)  // face morph settled
     }
 
     private var cardColor = 0
@@ -1100,6 +1123,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean, art: Bitmap? = null) {
         siteColor = color
         incognito = incog
+        scheduleBackdrop(350)  // new page/tab: refresh the backdrop once it paints
         idleFav.set(color, letter, icon); idleFav.setArt(art)
         miniFav.set(color, letter, icon); miniFav.setArt(art)
         idleText.show(line); miniText.text = line
@@ -1138,22 +1162,25 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     override fun onAttachedToWindow() {
         super.onAttachedToWindow()
-        // Sampling exists in Glass theme only; other themes never tick.
-        main.removeCallbacks(backdropTick)
-        if (Palette.glass && KyantGlass.supported) main.post(backdropTick)
+        // Sampling exists in Glass theme only; other themes never capture.
+        main.removeCallbacks(backdropTick); backdropLooping = false
+        scheduleBackdrop(0)
     }
 
     override fun onDetachedFromWindow() {
-        main.removeCallbacks(backdropTick)
+        main.removeCallbacks(backdropTick); backdropLooping = false
+        main.removeCallbacks(backdropSettle)
         cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
         backdropActive = false
         super.onDetachedFromWindow()
     }
 
     /**
-     * Kyant0 backdrop sample: one throttled PixelCopy capture of the page by
-     * the island row, cropped per surface. Glass theme only, never incognito;
-     * a blank capture falls back to the drawn opaque glass.
+     * Kyant0 backdrop sample: one PixelCopy capture of the page by the island
+     * row, cropped per surface. Glass theme only, never incognito; a blank
+     * capture falls back to the drawn opaque glass. One capture in flight:
+     * a scroll during it marks the frame dirty and the freshest page is
+     * recaptured the moment it lands — frames are never queued stale.
      */
     private fun sampleBackdrop() {
         if (!Palette.glass || !KyantGlass.supported || incognito || !isShown) {
@@ -1163,14 +1190,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             }
             return
         }
-        if (backdropBusy) return
+        if (backdropBusy) { backdropDirty = true; return }
         backdropBusy = true
         host.islandBackdrop(this) { sample ->
             backdropBusy = false
             if (!Palette.glass || incognito || !isShown) {
                 cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
                 backdropActive = false
-                sample?.bmp?.recycle()
+                KyantGlass.release(sample)
                 return@islandBackdrop
             }
             val r = card.bg.cornerRadius
@@ -1178,11 +1205,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val pr = dp(PILL_H / 2)
             bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
             plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
-            backdropActive = cardBackdrop.setSample(sample?.crop(card))
-            bubbleBackdrop.setSample(if (bubble.isShown) sample?.crop(bubble) else null)
-            plusBackdrop.setSample(if (plus.isShown && plus.alpha > 0.5f) sample?.crop(plus) else null)
+            backdropActive = cardBackdrop.setSample(sample, card)
+            bubbleBackdrop.setSample(if (bubble.isShown) sample else null, bubble)
+            plusBackdrop.setSample(if (plus.isShown && plus.alpha > 0.5f) sample else null, plus)
             cardBackdrop.alpha = backdropAlpha(); bubbleBackdrop.alpha = backdropAlpha(); plusBackdrop.alpha = backdropAlpha()
-            sample?.bmp?.recycle()
+            KyantGlass.release(sample)
+            if (backdropDirty) {
+                backdropDirty = false
+                if (SystemClock.uptimeMillis() - lastScrollAt < 300) sampleBackdrop()
+            }
         }
     }
 
