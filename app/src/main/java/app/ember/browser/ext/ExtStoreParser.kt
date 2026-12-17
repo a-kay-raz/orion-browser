@@ -1,0 +1,301 @@
+package app.ember.browser.ext
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Pure parsing, formatting, merge, and DOM-extractor helpers for the 4-store Osiris Extension Store. */
+object ExtStoreParser {
+
+    enum class StoreKey(val key: String, val label: String, val accentRgb: Int) {
+        GREASYFORK("greasyfork", "Greasy Fork", 0xFF2FBF71.toInt()),
+        USERSTYLES("userstyles", "UserStyles", 0xFF9B6BFF.toInt()),
+        OPENUSERJS("openuserjs", "OpenUserJS", 0xFFF59E0B.toInt()),
+        GITHUB("github", "GitHub", 0xFF38BDF8.toInt()),
+    }
+
+    data class StoreItem(
+        val store: StoreKey,
+        val title: String,
+        val description: String,
+        val author: String,
+        val meta: String,
+        val badge: String,
+        val pageUrl: String,
+        val installUrl: String?,
+        val fullName: String = "",
+    )
+
+    data class ExtractResult(
+        val status: String, // "ok", "challenge", "loading"
+        val items: List<StoreItem>,
+    )
+
+    fun parseGitHubJson(json: String): List<StoreItem> {
+        val root = runCatching { JSONObject(json) }.getOrNull() ?: return emptyList()
+        val arr = root.optJSONArray("items") ?: return emptyList()
+        val out = ArrayList<StoreItem>(arr.length())
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            val fullName = o.optString("full_name").trim()
+            val name = o.optString("name").trim().ifEmpty { fullName }
+            val htmlUrl = o.optString("html_url").trim()
+            if (name.isEmpty() || htmlUrl.isEmpty()) continue
+            val desc = o.optString("description").let { if (it == "null") "" else it.trim() }
+            val owner = o.optJSONObject("owner")?.optString("login")?.trim().orEmpty()
+            val stars = o.optLong("stargazers_count", 0L)
+            val lang = o.optString("language").let { if (it == "null") "" else it.trim() }
+            out += StoreItem(
+                store = StoreKey.GITHUB,
+                title = name,
+                description = desc,
+                author = owner.ifEmpty { fullName.substringBefore('/') },
+                meta = if (stars > 0) "★ ${formatCount(stars)}" else "",
+                badge = lang.ifEmpty { "Repo" },
+                pageUrl = htmlUrl,
+                installUrl = null,
+                fullName = fullName,
+            )
+        }
+        return out
+    }
+
+    /** Parse `userstyles.world` SSR listing HTML (`/explore` or `/search?q=...`) directly into StoreItems. */
+    fun parseUserStylesHtml(html: String, limit: Int = 25): List<StoreItem> {
+        val parts = html.split("<div class=\"card col gap\"")
+        if (parts.size <= 1) return emptyList()
+        val out = ArrayList<StoreItem>(limit.coerceAtMost(parts.size))
+        val seen = HashSet<String>()
+        val nameRx = Regex("""<a\s+class="name[^"]*"\s+href="(/style/(\d+)[^"]*)">\s*([^<]+?)\s*</a>""")
+        val authRx = Regex("""class="author[^"]*"[\s\S]*?(?:<a[^>]*>([^<]+)</a>|by\s+([^<\n]+))""")
+        val timeRx = Regex("""<time[^>]*>\s*([^<]+?)\s*</time>""")
+        val viewsRx = Regex("""data-tooltip="(\d+)\s+total views"|>\s*([\d.,]+[kKmM]?\s+views)\s*<""")
+
+        for (i in 1 until parts.size) {
+            if (out.size >= limit) break
+            val block = parts[i].take(3500)
+            val nm = nameRx.find(block) ?: continue
+            val href = nm.groupValues[1]
+            val id = nm.groupValues[2]
+            val title = decodeHtml(nm.groupValues[3].trim())
+            if (title.isEmpty() || !seen.add(id)) continue
+
+            val author = authRx.find(block)?.let {
+                decodeHtml((it.groupValues[1].ifEmpty { it.groupValues[2] }).trim())
+            }.orEmpty()
+            val updated = timeRx.find(block)?.groupValues?.get(1)?.replace(Regex("\\s+"), " ")?.trim().orEmpty()
+            val vm = viewsRx.find(block)
+            val viewsMeta = when {
+                vm == null -> ""
+                vm.groupValues[1].isNotEmpty() -> vm.groupValues[1].toLongOrNull()?.let { "${formatCount(it)} views" } ?: ""
+                else -> vm.groupValues[2].trim()
+            }
+
+            out += StoreItem(
+                store = StoreKey.USERSTYLES,
+                title = title,
+                description = if (updated.isNotEmpty()) "UserCSS theme · Updated $updated" else "UserCSS theme",
+                author = author,
+                meta = viewsMeta.ifEmpty { "CSS" },
+                badge = "CSS",
+                pageUrl = "https://userstyles.world$href",
+                installUrl = "https://userstyles.world/api/style/$id.user.css",
+            )
+        }
+        return out
+    }
+
+    /** Pick the best `.user.js` or `.user.css` `download_url` from GitHub `/repos/<owner>/<repo>/contents` JSON. */
+    fun pickGitHubScriptDownloadUrl(contentsJson: String): String? {
+        val arr = runCatching { JSONArray(contentsJson) }.getOrNull() ?: return null
+        var fallbackCss: String? = null
+        for (i in 0 until arr.length()) {
+            val o = arr.optJSONObject(i) ?: continue
+            if (o.optString("type") != "file") continue
+            val name = o.optString("name")
+            val dl = o.optString("download_url").takeIf { it.startsWith("https://") } ?: continue
+            if (name.endsWith(".user.js", ignoreCase = true)) return dl
+            if (fallbackCss == null && name.endsWith(".user.css", ignoreCase = true)) fallbackCss = dl
+        }
+        return fallbackCss
+    }
+
+    fun parseExtractedJson(store: StoreKey, rawEvalResult: String?): ExtractResult {
+        val unwrapped = unwrapJsString(rawEvalResult) ?: return ExtractResult("ok", emptyList())
+        val obj = runCatching { JSONObject(unwrapped) }.getOrNull() ?: return ExtractResult("ok", emptyList())
+        val status = obj.optString("status", "ok")
+        val arr = obj.optJSONArray("items") ?: JSONArray()
+        val seen = HashSet<String>(arr.length())
+        val out = ArrayList<StoreItem>(arr.length())
+        val defaultBadge = if (store == StoreKey.USERSTYLES) "CSS" else "JS"
+        for (i in 0 until arr.length()) {
+            val o = objItem(arr, i) ?: continue
+            val title = o.optString("title").trim()
+            val pageUrl = o.optString("pageUrl").trim()
+            if (title.isEmpty() || pageUrl.isEmpty() || !seen.add(pageUrl)) continue
+            out += StoreItem(
+                store = store,
+                title = title,
+                description = o.optString("description").trim(),
+                author = o.optString("author").trim(),
+                meta = formatInstallMeta(o.optString("meta").trim()),
+                badge = o.optString("badge").trim().ifEmpty { defaultBadge },
+                pageUrl = pageUrl,
+                installUrl = o.optString("installUrl").trim().ifEmpty { null },
+            )
+        }
+        return ExtractResult(status, out)
+    }
+
+    private fun objItem(arr: JSONArray, i: Int): JSONObject? = arr.optJSONObject(i)
+
+    /** Turn raw numbers like "14,397 installs" or "1331992 installs" into "14.4k installs" / "1.3M installs". */
+    fun formatInstallMeta(raw: String): String {
+        val s = raw.trim()
+        if (s.isEmpty()) return ""
+        val numMatch = Regex("^([\\d,]+)(?:\\s+(.*))?$").find(s) ?: return s
+        val num = numMatch.groupValues[1].replace(",", "").toLongOrNull() ?: return s
+        val suffix = numMatch.groupValues[2].trim()
+        val formatted = formatCount(num)
+        return if (suffix.isNotEmpty()) "$formatted $suffix" else formatted
+    }
+
+    /** Interleave items across stores cleanly so the "All" feed shows variety up top. */
+    fun roundRobinMerge(buckets: List<List<StoreItem>>): List<StoreItem> {
+        val max = buckets.maxOfOrNull { it.size } ?: 0
+        if (max == 0) return emptyList()
+        val out = ArrayList<StoreItem>(buckets.sumOf { it.size })
+        for (i in 0 until max) {
+            for (b in buckets) {
+                if (i < b.size) out += b[i]
+            }
+        }
+        return out
+    }
+
+    fun formatCount(n: Long): String = when {
+        n >= 1_000_000L -> String.format(java.util.Locale.US, "%.1fM", n / 1_000_000.0).replace(".0M", "M")
+        n >= 1_000L -> String.format(java.util.Locale.US, "%.1fk", n / 1_000.0).replace(".0k", "k")
+        else -> n.toString()
+    }
+
+    fun extractorJs(store: StoreKey): String = when (store) {
+        StoreKey.GREASYFORK -> GREASYFORK_JS
+        StoreKey.USERSTYLES -> USERSTYLES_JS
+        StoreKey.OPENUSERJS -> OPENUSERJS_JS
+        StoreKey.GITHUB -> ""
+    }
+
+    private fun decodeHtml(s: String): String = s
+        .replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+
+    private fun unwrapJsString(raw: String?): String? {
+        val s = raw?.trim() ?: return null
+        if (s == "null" || s.isEmpty()) return null
+        return if (s.startsWith("\"")) {
+            runCatching { JSONArray("[$s]").getString(0) }.getOrNull()
+        } else s
+    }
+
+    private const val CHALLENGE_CHECK_JS =
+        "var t=(document.title||'').toLowerCase();" +
+            "if(t.indexOf('just a moment')>=0||t.indexOf('attention required')>=0||document.querySelector('#challenge-running,#cf-challenge-running,.cf-turnstile'))" +
+            "{return JSON.stringify({status:'challenge',items:[]});}"
+
+    // Note: use strictly dd.script-list-* so <dt> label headers ("Author", "Total installs") are never matched first.
+    private const val GREASYFORK_JS = """(function(){try{
+$CHALLENGE_CHECK_JS
+var rows=document.querySelectorAll('ol#browse-script-list > li[data-script-id], li[data-script-id]');
+var items=[];
+for(var i=0;i<rows.length&&items.length<25;i++){
+  var r=rows[i];
+  var a=r.querySelector('a.script-link');
+  if(!a)continue;
+  var id=r.getAttribute('data-script-id')||'';
+  var d=r.querySelector('span.script-description, .script-description, .description');
+  var au=r.querySelector('dd.script-list-author');
+  var ti=r.querySelector('dd.script-list-total-installs');
+  var di=r.querySelector('dd.script-list-daily-installs');
+  var tiTxt=ti?(ti.textContent||'').trim():'';
+  var diTxt=di?(di.textContent||'').trim():'';
+  var m=/^\d[\d,]*$/.test(tiTxt)?(tiTxt+' installs'):(/^\d[\d,]*$/.test(diTxt)?(diTxt+' /day'):'');
+  items.push({
+    title:(a.textContent||'').trim(),
+    description:d?(d.textContent||'').trim():'',
+    author:au?(au.textContent||'').trim():'',
+    meta:m,
+    badge:'JS',
+    pageUrl:a.href||'',
+    installUrl:id?('https://greasyfork.org/scripts/'+id+'/code/script.user.js'):''
+  });
+}
+return JSON.stringify({status:'ok',items:items});
+}catch(e){return JSON.stringify({status:'ok',items:[]});}})();"""
+
+    private const val USERSTYLES_JS = """(function(){try{
+$CHALLENGE_CHECK_JS
+var cards=document.querySelectorAll('.card');
+var items=[];
+for(var i=0;i<cards.length&&items.length<25;i++){
+  var c=cards[i];
+  var a=c.querySelector('a.name, a[href*="/style/"]');
+  if(!a)continue;
+  var href=a.getAttribute('href')||'';
+  var m=href.match(/\/style\/(\d+)/);
+  if(!m)continue;
+  var au=c.querySelector('.author a, .author');
+  var tm=c.querySelector('time');
+  var ft=c.querySelectorAll('.card-footer small');
+  var views=ft.length>0?(ft[0].textContent||'').replace(/\s+/g,' ').trim():'';
+  var upd=tm?(tm.textContent||'').replace(/\s+/g,' ').trim():'';
+  var rawEl=c.querySelector('.description, p');
+  var rawDesc=rawEl?(rawEl.textContent||'').trim():'';
+  items.push({
+    title:(a.textContent||'').trim(),
+    description:rawDesc||(upd?'UserCSS theme · Updated '+upd:'UserCSS theme'),
+    author:au?(au.textContent||'').replace(/^\s*by\s+/i,'').trim():'',
+    meta:views||'CSS',
+    badge:'CSS',
+    pageUrl:a.href||('https://userstyles.world'+href),
+    installUrl:'https://userstyles.world/api/style/'+m[1]+'.user.css'
+  });
+}
+return JSON.stringify({status:'ok',items:items});
+}catch(e){return JSON.stringify({status:'ok',items:[]});}})();"""
+
+    private const val OPENUSERJS_JS = """(function(){try{
+$CHALLENGE_CHECK_JS
+var rows=document.querySelectorAll('tr.tr-link');
+var items=[];
+for(var i=0;i<rows.length&&items.length<25;i++){
+  var tr=rows[i];
+  var a=tr.querySelector('a.tr-link-a');
+  if(!a)continue;
+  var href=a.getAttribute('href')||'';
+  var m=href.match(/\/scripts\/([^\/?#]+)\/([^\/?#]+)/);
+  if(!m)continue;
+  var au=tr.querySelector('a[href^="/users/"]');
+  var descEl=tr.querySelector('p, .script-description, .text-muted');
+  var tds=tr.querySelectorAll('td');
+  var installs='';
+  for(var j=1;j<tds.length;j++){
+    var txt=(tds[j].textContent||'').trim();
+    if(/^\d[\d,]*$/.test(txt)){installs=txt+' installs';break;}
+  }
+  items.push({
+    title:(a.textContent||'').trim(),
+    description:descEl?(descEl.textContent||'').trim():'',
+    author:au?(au.textContent||'').trim():decodeURIComponent(m[1]),
+    meta:installs,
+    badge:'JS',
+    pageUrl:a.href||('https://openuserjs.org'+href),
+    installUrl:'https://openuserjs.org/install/'+m[1]+'/'+m[2]+'.user.js'
+  });
+}
+return JSON.stringify({status:'ok',items:items});
+}catch(e){return JSON.stringify({status:'ok',items:[]});}})();"""
+}
