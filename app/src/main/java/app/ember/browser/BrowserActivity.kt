@@ -502,9 +502,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun navigate(input: String) {
-        val t = current ?: openTab(HOME_URL)
+        val url = UrlUtil.fromInput(input)
         island.rest()
-        load(t, UrlUtil.fromInput(input))
+        if (app.ember.browser.ext.ExtMeta.isUserScriptUrl(url)) {
+            installExtensionUrl(url)
+            return
+        }
+        val t = current ?: openTab(HOME_URL)
+        load(t, url)
     }
 
     /** Quick actions for the current page, most used first. */
@@ -855,6 +860,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
+    private fun installExtensionUrl(url: String) {
+        island.flash("🧩 Checking script…")
+        app.ember.browser.ui.ExtUi.installFromUrl(
+            act = this, io = io, main = main, url = url,
+            onError = { island.flash(it) },
+            onInstalled = { ext ->
+                island.flash("Installed ${ext.row.name}")
+                onExtensionsChanged(ext.row.id, fromSettings = false)
+            },
+        )
+    }
+
     private fun openShield() {
         val t = current ?: return
         val host = t.host?.removePrefix("www.") ?: "this page"
@@ -1199,6 +1216,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.webViewClient = Client(t)
         w.webChromeClient = Chrome(t)
         w.setDownloadListener { url, ua, cd, mime, _ ->
+            val guessed = FileNames.guess(url, cd, mime)
+            if (url.startsWith("https://", ignoreCase = true) &&
+                (app.ember.browser.ext.ExtMeta.isUserScriptUrl(url) || guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
+            ) {
+                installExtensionUrl(url)
+                if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+                return@setDownloadListener
+            }
             // a download doesn't replace the page: the tab keeps the page's address, or it would
             // download the file again every time the tab is restored
             // (the link may have redirected, so compare with the page on screen, not the file's address)
@@ -1776,6 +1801,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val up = upgrade(t, uri.toString())
                 if (up != uri.toString()) { view.loadUrl(up); return true }
             }
+            if (req.isForMainFrame && app.ember.browser.ext.ExtMeta.isUserScriptUrl(uri.toString())) {
+                installExtensionUrl(uri.toString())
+                return true
+            }
             if (isWebScheme(uri.scheme)) return false
             leaveForApp(t, view, uri.toString())
             return true
@@ -2112,6 +2141,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (coldStart && target == Prefs.lastLink) return false
         Prefs.lastLink = target
         if (wallet.showing) wallet.dismiss()
+        if (app.ember.browser.ext.ExtMeta.isUserScriptUrl(target)) {
+            installExtensionUrl(target)
+            return true
+        }
         val cur = current
         openTab(target, parent = null).fromApp = true
         // an empty home tab would only be in the way

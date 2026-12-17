@@ -102,10 +102,41 @@ class ExtMetaTest {
         val js = ExtMeta.buildScriptBundle("_bridge99", deleteFromWindow = true, specs = listOf(spec))
         val userIdx = js.indexOf("window.__ran = GM_getValue")
         val secIdx = js.indexOf("TOP_SECRET_999")
-        val readyIdx = js.indexOf("isReady()")
-        val dclIdx = js.indexOf("'DOMContentLoaded'")
+        val readyIdx = js.indexOf("if(!isReady()){")
+        val dclIdx = js.lastIndexOf("'DOMContentLoaded'")
         assertTrue(userIdx > 0 && secIdx > userIdx) // user function sits before & outside runtime closure containing secret
         assertTrue(js.contains("delete w[\"_bridge99\"]"))
         assertTrue(readyIdx in 1 until dclIdx)
+        assertTrue(js.contains("if(d.readyState==='loading')_dael('DOMContentLoaded',attach"))
+        assertTrue(js.contains("var p=d.head||d.documentElement;"))
+        assertTrue(js.contains("if(p){p.appendChild(s)"))
+    }
+
+    @Test fun pathScopedMatchPermitsNonHelloRpcsUsingStoredUrl() {
+        val m = listOf("https://www.youtube.com/watch*")
+        assertTrue(ExtMeta.isRpcOriginPermitted("hello", "https://www.youtube.com", "https://www.youtube.com/watch?v=abc", null, null, m, emptyList(), emptyList(), emptyList()))
+        assertFalse(ExtMeta.isRpcOriginPermitted("hello", "https://www.youtube.com", "https://www.youtube.com/", null, null, m, emptyList(), emptyList(), emptyList()))
+        // Non-hello RPCs don't pass args.url; storedPageUrl must authorize them while rejecting other origins
+        assertTrue(ExtMeta.isRpcOriginPermitted("storage.set", "https://www.youtube.com", null, "https://www.youtube.com/watch?v=abc", "https://www.youtube.com", m, emptyList(), emptyList(), emptyList()))
+        assertFalse(ExtMeta.isRpcOriginPermitted("storage.set", "https://evil.example", null, "https://www.youtube.com/watch?v=abc", "https://www.youtube.com", m, emptyList(), emptyList(), emptyList()))
+    }
+
+    @Test fun connectPolicyEnforcesSelfDomainSubdomainAndWildcard() {
+        val page = "https://www.youtube.com/watch?v=1"
+        assertTrue(ExtMeta.isConnectAllowed("https://www.youtube.com/api", page, emptyList()))
+        assertFalse(ExtMeta.isConnectAllowed("https://sponsor.ajay.app/api", page, emptyList()))
+        assertTrue(ExtMeta.isConnectAllowed("https://api.sponsor.ajay.app/v1", page, listOf("ajay.app")))
+        assertFalse(ExtMeta.isConnectAllowed("https://badajay.app/v1", page, listOf("ajay.app")))
+        assertTrue(ExtMeta.isConnectAllowed("http://cdn.any.org/x", page, listOf("*")))
+        assertFalse(ExtMeta.isConnectAllowed("file:///etc/passwd", page, listOf("*")))
+    }
+
+    @Test fun userScriptUrlDetectsRawAndExcludesGithubBlob() {
+        assertTrue(ExtMeta.isUserScriptUrl("https://greasyfork.org/scripts/123-foo/code/Foo.user.js"))
+        assertTrue(ExtMeta.isUserScriptUrl("https://raw.githubusercontent.com/user/repo/main/foo.user.css"))
+        assertTrue(ExtMeta.isUserScriptUrl("https://github.com/user/repo/raw/main/foo.user.js"))
+        assertFalse(ExtMeta.isUserScriptUrl("https://github.com/user/repo/blob/main/foo.user.js"))
+        assertFalse(ExtMeta.isUserScriptUrl("http://greasyfork.org/scripts/123/foo.user.js"))
+        assertFalse(ExtMeta.isUserScriptUrl("https://example.com/app.js"))
     }
 }

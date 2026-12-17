@@ -187,7 +187,7 @@ object ExtUi {
                 arrayOf("text/javascript", "application/javascript", "text/css", "text/plain", "application/octet-stream"),
             )
 
-    /** Shared read -> prepareInstall -> install preview -> commit flow for Settings and BrowserActivity. */
+    /** Shared read -> prepareInstall -> install preview -> commit flow for local URIs and remote HTTPS script URLs. */
     fun importFromUri(
         act: Activity,
         io: java.util.concurrent.Executor,
@@ -195,20 +195,41 @@ object ExtUi {
         uri: Uri,
         onError: (String) -> Unit,
         onInstalled: (Extensions.LoadedExt) -> Unit,
+    ) = runPrepareAndInstall(act, io, main, onError, onInstalled) {
+        val (name, text, isStyle) = readPickedScript(act, uri)
+        Extensions.prepareInstall(text, sourceUrl = null, isStyleHint = isStyle).let { prev ->
+            if (prev.meta.name == "Script" && name.isNotBlank()) {
+                val cleaned = name.removeSuffix(".user.js").removeSuffix(".user.css")
+                prev.copy(meta = prev.meta.copy(name = cleaned))
+            } else prev
+        }
+    }
+
+    fun installFromUrl(
+        act: Activity,
+        io: java.util.concurrent.Executor,
+        main: android.os.Handler,
+        url: String,
+        onError: (String) -> Unit,
+        onInstalled: (Extensions.LoadedExt) -> Unit,
+    ) = runPrepareAndInstall(act, io, main, onError, onInstalled) {
+        val (text, isStyle) = Extensions.fetchInstallText(url)
+        Extensions.prepareInstall(text, sourceUrl = url, isStyleHint = isStyle)
+    }
+
+    private fun runPrepareAndInstall(
+        act: Activity,
+        io: java.util.concurrent.Executor,
+        main: android.os.Handler,
+        onError: (String) -> Unit,
+        onInstalled: (Extensions.LoadedExt) -> Unit,
+        loader: () -> Extensions.InstallPreview,
     ) {
         io.execute {
-            val res = runCatching {
-                val (name, text, isStyle) = readPickedScript(act, uri)
-                Extensions.prepareInstall(text, sourceUrl = null, isStyleHint = isStyle).let { prev ->
-                    if (prev.meta.name == "Script" && name.isNotBlank()) {
-                        val cleaned = name.removeSuffix(".user.js").removeSuffix(".user.css")
-                        prev.copy(meta = prev.meta.copy(name = cleaned))
-                    } else prev
-                }
-            }
+            val res = runCatching(loader)
             main.post {
                 if (act.isFinishing || act.isDestroyed) return@post
-                res.onFailure { onError("Import failed: ${it.message ?: "invalid script"}") }
+                res.onFailure { onError("Install failed: ${it.message ?: "invalid script"}") }
                     .onSuccess { preview ->
                         openInstallPreview(act, preview) { allowIncog ->
                             io.execute {

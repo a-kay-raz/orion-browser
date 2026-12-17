@@ -232,6 +232,86 @@ object ExtMeta {
         return true
     }
 
+    fun sameOrigin(a: String?, b: String?): Boolean {
+        if (a.isNullOrBlank() || b.isNullOrBlank()) return false
+        val ua = runCatching { URI(a) }.getOrNull() ?: return false
+        val ub = runCatching { URI(b) }.getOrNull() ?: return false
+        val pa = if (ua.port > 0) ua.port else defaultPort(ua.scheme)
+        val pb = if (ub.port > 0) ub.port else defaultPort(ub.scheme)
+        return ua.scheme.equals(ub.scheme, ignoreCase = true) &&
+            ua.host.equals(ub.host, ignoreCase = true) &&
+            pa == pb
+    }
+
+    private fun defaultPort(scheme: String?): Int = when (scheme?.lowercase(Locale.US)) {
+        "http" -> 80
+        "https" -> 443
+        else -> -1
+    }
+
+    /**
+     * Authorize an incoming RPC call's origin & path.
+     * `hello` validates the supplied full `args.url` against `sourceOrigin` + `@match`;
+     * subsequent RPCs validate against the frame's verified `storedPageUrl` (so path-scoped
+     * `@match` rules like `youtube.com/watch*` don't fail when `args.url` is omitted).
+     */
+    fun isRpcOriginPermitted(
+        op: String,
+        originStr: String,
+        argsUrl: String?,
+        storedPageUrl: String?,
+        storedOrigin: String?,
+        matches: List<String>,
+        includes: List<String>,
+        excludes: List<String>,
+        excludeMatches: List<String>,
+    ): Boolean {
+        if (originStr == "null" || !originStr.startsWith("http")) return true
+        val checkUrl = when {
+            op == "hello" -> argsUrl?.takeIf { sameOrigin(originStr, it) } ?: "$originStr/"
+            storedPageUrl != null && (storedOrigin == null || sameOrigin(originStr, storedOrigin)) -> storedPageUrl
+            argsUrl != null && sameOrigin(originStr, argsUrl) -> argsUrl
+            else -> "$originStr/"
+        }
+        return matchesUrl(checkUrl, matches, includes, excludes, excludeMatches)
+    }
+
+    /**
+     * Enforce Tampermonkey `@connect` policy on [targetUrl] (scheme http/https only).
+     * When `connects` is empty, restricts requests to same-host as [pageUrl] ("self").
+     */
+    fun isConnectAllowed(targetUrl: String, pageUrl: String?, connects: List<String>): Boolean {
+        val tu = runCatching { URI(targetUrl) }.getOrNull() ?: return false
+        val scheme = tu.scheme?.lowercase(Locale.US) ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val tHost = tu.host?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: return false
+        val pHost = pageUrl?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
+        if (connects.isEmpty()) return pHost != null && tHost == pHost
+        for (rawRule in connects) {
+            val rule = rawRule.trim().lowercase(Locale.US)
+            if (rule.isEmpty()) continue
+            if (rule == "*") return true
+            if (rule == "self") {
+                if (pHost != null && tHost == pHost) return true
+                continue
+            }
+            if (tHost == rule || tHost.endsWith(".$rule")) return true
+        }
+        return false
+    }
+
+    /** Detect HTTPS `.user.js` / `.user.css` script download/raw URLs (excluding GitHub/GitLab HTML `/blob/` views). */
+    fun isUserScriptUrl(url: String): Boolean {
+        val u = runCatching { URI(url) }.getOrNull() ?: return false
+        if (!"https".equals(u.scheme, ignoreCase = true)) return false
+        val host = u.host?.lowercase(Locale.US) ?: ""
+        val path = (u.rawPath ?: "").lowercase(Locale.US)
+        if (!(path.endsWith(".user.js") || path.endsWith(".user.css"))) return false
+        if ((host == "github.com" || host == "www.github.com") && "/blob/" in path) return false
+        if ("/-/blob/" in path) return false
+        return true
+    }
+
     fun matchPattern(pattern: String, url: String): Boolean {
         val p = pattern.trim()
         if (p == "<all_urls>") return url.startsWith("http://") || url.startsWith("https://")
@@ -440,15 +520,42 @@ object ExtMeta {
         sb.append("var _pm=_b.postMessage.bind(_b),_JP=JSON.parse,_JS=JSON.stringify,_P=Promise,_OK=Object.keys,_ce=d.createElement.bind(d),_ael=w.addEventListener.bind(w),_dael=d.addEventListener.bind(d);\n")
         sb.append("""
 var _seq=1,_pending={},_bySec={};
+function _b64ToBuf(b64){
+  var s=atob(b64),u=new Uint8Array(s.length);
+  for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);
+  return u.buffer;
+}
+function _finishXhrRes(r,rt){
+  if(r&&r._b64!=null){
+    var buf=_b64ToBuf(r._b64);delete r._b64;
+    r.response=(rt==='blob')?new Blob([buf]):buf;
+  }else if(r&&rt==='json'&&typeof r.responseText==='string'){
+    try{r.response=_JP(r.responseText)}catch(e){r.response=null}
+  }else if(r&&r.response===undefined&&r.responseText!==undefined){
+    r.response=r.responseText;
+  }
+  return r;
+}
 _b.onmessage=function(ev){
-  var m=ev.data;if(typeof m==='string'){try{m=_JP(m)}catch(e){return}}
+  var m=ev.data;
+  if(typeof ArrayBuffer!=='undefined'&&m instanceof ArrayBuffer){
+    if(m.byteLength<4)return;
+    var dv=new DataView(m),jl=dv.getInt32(0,false);
+    if(jl<=0||4+jl>m.byteLength)return;
+    var meta=_JP(new TextDecoder().decode(new Uint8Array(m,4,jl)));
+    var buf=m.slice(4+jl);
+    var px=_pending[meta.replyId];
+    if(px){delete _pending[meta.replyId];var r=meta.res||{};r.response=(px.rt==='blob')?new Blob([buf]):buf;px.rs(r)}
+    return;
+  }
+  if(typeof m==='string'){try{m=_JP(m)}catch(e){return}}
   if(!m||typeof m!=='object')return;
-  if(m.replyId){var p=_pending[m.replyId];if(p){delete _pending[m.replyId];if(m.err)p.rj(new Error(m.err));else p.rs(m.res)}return}
+  if(m.replyId){var p=_pending[m.replyId];if(p){delete _pending[m.replyId];if(m.err)p.rj(new Error(m.err));else p.rs(_finishXhrRes(m.res,p.rt))}return}
   var rt=_bySec[m.sec];if(rt)rt.push(m);
 };
-function _call(sec,op,args){
+function _call(sec,op,args,rt){
   return new _P(function(rs,rj){
-    var id=_seq++;_pending[id]={rs:rs,rj:rj};
+    var id=_seq++;_pending[id]={rs:rs,rj:rj,rt:rt||''};
     try{_pm(_JS({id:id,sec:sec,op:op,args:args||null}))}catch(e){delete _pending[id];rj(e)}
   });
 }
@@ -519,9 +626,16 @@ function _boot(cfg,fn){
   var remVcl=hasG('GM_removeValueChangeListener')?function(id){delete vlis[id]}:undefined;
   var addStyle=(allowMinimal||hasG('GM_addStyle'))?function(css){
     var t=String(css==null?'':css);
-    try{var s=_ce('style');s.textContent=t;(d.head||d.documentElement).appendChild(s);if(s.sheet)return s;s.remove()}catch(e){}
+    try{
+      var s=_ce('style');s.textContent=t;
+      var p=d.head||d.documentElement;
+      if(p){p.appendChild(s);if(s.sheet)return s;try{s.remove()}catch(_){}}
+    }catch(e){}
     try{if(typeof CSSStyleSheet!=='undefined'&&d.adoptedStyleSheets){var sh=new CSSStyleSheet();sh.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh]);return {sheet:sh,remove:function(){d.adoptedStyleSheets=d.adoptedStyleSheets.filter(function(x){return x!==sh})}}}}catch(e2){}
-    return null;
+    var s2=_ce('style');s2.textContent=t;
+    var attach=function(){try{var p2=d.head||d.documentElement;if(p2)p2.appendChild(s2)}catch(_){}};
+    if(d.readyState==='loading')_dael('DOMContentLoaded',attach,{once:true});else attach();
+    return s2;
   }:undefined;
   var regMenu=hasG('GM_registerMenuCommand','GM.registerMenuCommand')?function(cap,cb){
     var id=mSeq++;mCmds[id]=cb;_call(sec,'menu.register',{cmdId:id,label:String(cap)}).catch(function(){});return id;
@@ -532,8 +646,20 @@ function _boot(cfg,fn){
   var resTxt=hasG('GM_getResourceText')?function(n){var r=cfg.res[n];return r?r.t:undefined}:undefined;
   var resUrl=hasG('GM_getResourceURL','GM.getResourceUrl')?function(n){var r=cfg.res[n];return r?r.u:undefined}:undefined;
   var xhrFn=hasG('GM_xmlhttpRequest','GM.xmlHttpRequest')?function(d0){
-    return _call(sec,'http.fetch',{url:d0&&d0.url,method:d0&&d0.method||'GET',headers:d0&&d0.headers||{},data:d0&&d0.data,responseType:d0&&d0.responseType||''})
-      .then(function(r){if(d0&&d0.onload)d0.onload(r);return r},function(e){if(d0&&d0.onerror)d0.onerror({error:String(e)});throw e});
+    var rt=(d0&&d0.responseType?String(d0.responseType):'').toLowerCase();
+    var p=_call(sec,'http.fetch',{
+      url:d0&&d0.url,
+      method:d0&&d0.method||'GET',
+      headers:d0&&d0.headers||{},
+      data:d0&&d0.data!=null?String(d0.data):null,
+      responseType:rt,
+      anonymous:!!(d0&&d0.anonymous),
+      timeout:d0&&typeof d0.timeout==='number'?d0.timeout:0
+    },rt).then(
+      function(r){if(d0&&d0.onload)d0.onload(r);return r},
+      function(e){if(d0&&d0.onerror)d0.onerror({error:String(e)});throw e}
+    );
+    return p;
   }:undefined;
   var openTab=hasG('GM_openInTab','GM.openInTab')?function(u,opt){_call(sec,'tabs.open',{url:String(u),active:!(opt===true||(opt&&opt.active===false))}).catch(function(){})}:undefined;
   var setClip=hasG('GM_setClipboard','GM.setClipboard')?function(t){_call(sec,'clip.set',{text:String(t)}).catch(function(){})}:undefined;
