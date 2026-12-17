@@ -170,7 +170,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     /** The pill's effective background is light (white/paper theme): ink must be black.
-     *  Incognito on a light theme stays dark, and Glass is smoked clear tint on any page. */
+     *  Incognito on a light theme stays dark, and Glass is dark near-opaque tint on any page. */
     private val pillLight get() = Palette.light && !incognito
 
     private fun loaderColor(): Int {
@@ -233,7 +233,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
      * Sample the page behind each floating Glass surface (pill incl. expanded
      * faces and incognito, download bubble, plus) for the shared AGSL lens.
      * Throttled by [backdropTick], downscaled, validated — a blank/failed
-     * capture (video surface) just leaves the clear tint over the live page.
+     * capture (video surface) just leaves the dark tint alone. The sample is
+     * blurred + darkened hard in the shader: page text never reads through.
      */
     private fun captureBackdrop() {
         val src = backdropView ?: return
@@ -242,7 +243,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 if (v.lens.bitmap != null) { v.lens.bitmap = null; v.invalidate() }
             return
         }
-        card.lens.dark = if (face.big) 0.78f else 0.88f
+        card.lens.dark = if (face.big) 0.30f else 0.35f
         card.lens.bitmap = cardSampler.capture(card, src)
         card.invalidate()
         if (bubble.isShown) { bubble.lens.bitmap = bubbleSampler.capture(bubble, src); bubble.invalidate() }
@@ -378,13 +379,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
-        bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2)); bubble.lens.radiusPx = dp(PILL_H / 2); bubble.lens.strengthDp = 10f
+        bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2)); bubble.lens.radiusPx = dp(PILL_H / 2); bubble.lens.strengthDp = 8f; bubble.lens.dark = 0.35f
         bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
         bubble.visibility = GONE
         bubble.setOnClickListener { Haptics.tap(it); host.islandDownloadTap() }
         addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
         // just under the pill (elevation 7 < 8), so the drop is born from inside the pill's end
-        plus.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2)); plus.lens.radiusPx = dp(PILL_H / 2); plus.lens.strengthDp = 10f
+        plus.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2)); plus.lens.radiusPx = dp(PILL_H / 2); plus.lens.strengthDp = 8f; plus.lens.dark = 0.35f
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
         plus.visibility = INVISIBLE
         plus.addView(plusIcon, FrameLayout.LayoutParams(dpi(18f), dpi(18f), Gravity.CENTER))
@@ -1051,7 +1052,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     // Island text/field colours: ink, soft, raised, accent, on-accent. Two things flip them:
     // incognito (dark even in the white theme). Glass needs no page-dependent flip: its
-    // the smoked tint is near-opaque, so white ink reads on any page behind it. Every view
+    // the dark tint is near-opaque, so white ink reads on any page behind it. Every view
     // built with the old colours is switched over by matching exact colour values.
     private var cols = intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED, Palette.ACCENT, Palette.ON_ACCENT)
     val ink get() = cols[0]
@@ -1070,7 +1071,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /**
      * The page behind the pill (computed background, read on page finish). Kept as the
-     * call site's hook: Glass is a clear dark tint over the page, white ink reads on
+     * call site's hook: Glass is a dark near-opaque tint over the page, white ink reads on
      * both light and dark pages through it, so no flip is needed.
      */
     fun setPageBg(@Suppress("UNUSED_PARAMETER") c: Int?) {}
@@ -1086,7 +1087,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         for (r in arrayOf(slotRing, bubbleRing)) { r.ink = ink; r.trackColor = raised }
-        // clear glass keeps its plain hairline edge, whatever page is behind it
+        // dark glass keeps its plain hairline edge, whatever page is behind it
         card.bg.darkRim = false; addrBg.darkRim = false
         (bubble.background as? Glass)?.darkRim = false
         (plus.background as? Glass)?.darkRim = false
@@ -1095,7 +1096,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         refreshProgressColor()  // wash follows the ink flip, no stale colour on light pages
     }
 
-    /** Pill fill: clear tint at rest, darker glassBig while expanded (face.big). */
+    /** Pill fill: dark tint at rest, darkest glassBig while expanded (face.big). */
     private fun pillFill(big: Boolean = false): Int =
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 

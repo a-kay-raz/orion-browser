@@ -52,9 +52,10 @@ class Peek(
         }
         clipToOutline = true
         elevation = ctx.dp(12f)
-        // Shared AGSL lens: the page behind the card refracted under the clear
-        // tint (visible in the head strip; the live page covers the rest).
-        lens.radiusPx = radius; lens.dark = 0.72f; lens.strengthDp = 9f; lens.edgeDp = 30f
+        // Shared AGSL lens: the page behind the card, blurred + darkened hard
+        // under the dark tint (head strip only; the live page covers the rest)
+        // — page text behind never reads through the head.
+        lens.radiusPx = radius; lens.dark = 0.30f; lens.strengthDp = 7f; lens.edgeDp = 30f
     }
     private val lensSampler = LensSampler()
     private val lensHandler = android.os.Handler(android.os.Looper.getMainLooper())

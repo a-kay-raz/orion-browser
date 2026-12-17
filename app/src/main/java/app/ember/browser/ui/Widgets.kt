@@ -55,38 +55,42 @@ object Palette {
     /** Base colour of the tab cards (their glow sits on it). */
     var CARD = 0xFF151517.toInt(); private set
 
-    /** Glass clarity 0..100 (Settings slider): higher = clearer, more see-through panels. */
+    /** Glass clarity 0..100 (Settings slider): higher = lighter tint + stronger lens
+     *  warp, inside a safe band — page text behind never reads through at any setting. */
     var clarity = 50; private set
     val glass get() = theme == Theme.GLASS
     /**
      * Glass clarity material: clear glass, no frost, no shine. The slider drives
      * tint opacity/lightness (and the AGSL lens refraction) only — the edge is a
      * fixed hairline at every setting, never a bright band. Overlap rule still
-     * holds for cards at every setting: even at 100 the card tint is 90% opaque,
-     * so a stacked card's text behind never reads through.
-     * 0 = darker smoked glass; 100 = very clear, page plainly visible through it.
+     * holds everywhere at every setting: even at 100 every tint stays dark and
+     * near-opaque enough (with the lens sample heavily blurred + darkened) that
+     * page text behind never reads through — only a faint glow of colour does.
+     * 0 = darkest smoked glass; 100 = lightest tint the safe band allows.
      */
-    fun alphaFor(c: Int) = 0.98f - c.coerceIn(0, 100) / 100f * 0.08f   // cards: 0.98 → 0.90
+    fun alphaFor(c: Int) = 0.98f - c.coerceIn(0, 100) / 100f * 0.04f   // cards: 0.98 → 0.94
     val panelAlpha get() = alphaFor(clarity)
     private fun tintChan(c: Int, lo: Int, hi: Int): Int {
         val f = c.coerceIn(0, 100) / 100f; return (lo + (hi - lo) * f * f).toInt()
     }
     /**
-     * Clear material for surfaces floating over a page (island pill, bubble, plus):
-     * Apple-Music-style see-through glass, so the page behind genuinely shows through
-     * the tint (and refracted by the shared AGSL lens — see GlassLens). Clarity is
-     * how clear: 0.52 opaque at 0, ~0.30 at the default 50 (Netvio glaze 0.24 + overlay), 0.16 at 100. Stacked tab
-     * cards do NOT use this — they keep [glassCard]'s near-opaque band (overlap rule).
+     * Dark material for surfaces floating over a page (island pill, bubble, plus):
+     * dark clear glass — the page behind must NOT read through it. The tint is
+     * near-opaque (0.94 at 0, 0.90 at the default 50, 0.86 at 100) and the AGSL
+     * lens sample under it is heavily blurred + darkened (GlassLens), so all that
+     * survives is a faint glow of the page's colour, never letter shapes. Stacked
+     * tab cards keep [glassCard]'s even darker band (overlap rule).
      */
-    fun clearAlphaFor(c: Int): Float { val f = c.coerceIn(0, 100) / 100f; return 0.52f - 0.52f * f + 0.16f * f * f }
+    fun clearAlphaFor(c: Int): Float = 0.94f - c.coerceIn(0, 100) / 100f * 0.08f
     // Netvio glaze colour (14161D blue-grey crystal), not neutral grey
     fun glassClear(c: Int = clarity): Int = argb(clearAlphaFor(c), 20, 22, 29)
     fun glassSolid(c: Int = clarity): Int = argb(alphaFor(c), 16, 18, 25)
-    /** Expanded pill faces + sheets: clearer than cards, darker than the resting pill
-     *  (text fields and suggestion rows sit on it): 0.62 → 0.47 at 50 → 0.32 (Netvio sheet fill 0.42-0.50). */
-    fun glassBig(c: Int = clarity): Int = argb(0.62f - c.coerceIn(0, 100) / 100f * 0.30f, 18, 20, 27)
+    /** Expanded pill faces + sheets + peek: the darkest band — menus and text fields
+     *  sit on it, so page text behind must be gone entirely: 0.98 → 0.96 at 50 → 0.94.
+     *  Sheets draw no lens sample at all under this (Kit.Sheet). */
+    fun glassBig(c: Int = clarity): Int = argb(0.98f - c.coerceIn(0, 100) / 100f * 0.04f, 18, 20, 27)
     fun glassCard(c: Int = clarity): Int = argb(alphaFor(c), 18, 20, 27)
-    fun glassIncog(c: Int = clarity) = argb(clearAlphaFor(c) + 0.10f, tintChan(c, 32, 72), tintChan(c, 23, 63), tintChan(c, 44, 124))
+    fun glassIncog(c: Int = clarity) = argb(0.97f - c.coerceIn(0, 100) / 100f * 0.04f, tintChan(c, 32, 48), tintChan(c, 23, 38), tintChan(c, 44, 80))
     /** The one glass edge: a thin uniform hairline, same at every clarity. */
     const val EDGE = 0x33FFFFFF
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
@@ -122,11 +126,11 @@ object Palette {
                 SOLID_BIG = 0xFFF1E6CC.toInt(); CARD = 0xFFF7EEDA.toInt(); ACCENT = 0xFF111111.toInt()
             }
             Theme.GLASS -> {
-                // Liquid glass on pure black, two materials: SOLID is the CLEAR tint for
-                // surfaces floating over a page (pill, bubble, plus — the page shows
-                // through, refracted by the AGSL lens), CARD stays near-opaque so a stacked
-                // tab card never lets the text behind it read through (overlap rule).
-                // No milky frost wash and no shine: clear tint + hairline edge only.
+                // Dark glass on pure black: SOLID is the dark tint for surfaces floating
+                // over a page (pill, bubble, plus — near-opaque, lens sample blurred +
+                // darkened under it, so page text never reads through), CARD and
+                // SOLID_BIG are darker still (overlap rule / menu sheets).
+                // No milky frost wash and no shine: dark tint + hairline edge only.
                 SOLID = glassClear(); BORDER = 0x33FFFFFF
                 RAISED = 0x24C4CEE2
                 INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD8D8DE.toInt()
@@ -178,11 +182,12 @@ fun View.clipRound(radiusPx: Float) {
 }
 
 /**
- * Clear glass (reference screenshot): a plain clear tint and ONE thin uniform
+ * Dark glass: a plain dark near-opaque tint and ONE thin uniform
  * hairline edge so the shape reads — no frost wash, no bright band, no corner
  * shine, at any clarity. Surfaces floating over a page (pill, bubble, plus,
- * sheets, peek) additionally sample what is behind them and refract that
- * sample at their edges (shared AGSL lens, GlassLens.kt); surfaces over solid
+ * peek) additionally sample what is behind them, heavily blurred + darkened
+ * and refracted at their edges (shared AGSL lens, GlassLens.kt) — page text
+ * behind never reads through; sheets sample nothing. Surfaces over solid
  * black (tab cards, settings, downloads) get this hairline plus their dark
  * tint — sampling black would refract nothing. Light styles get a hairline border instead.
  */

@@ -59,7 +59,7 @@ object Prefs {
             .getOrDefault(Theme.BLACK)
         set(v) = p.edit().putString("theme", v.name).apply()
 
-    /** Glass theme clarity 0..100: higher = clearer (more see-through) panels. */
+    /** Glass theme clarity 0..100: higher = lighter tint + stronger lens warp, safe band only. */
     var glassClarity: Int
         get() = p.getInt("glassClarity", 50).coerceIn(0, 100)
         set(v) = p.edit().putInt("glassClarity", v.coerceIn(0, 100)).apply()

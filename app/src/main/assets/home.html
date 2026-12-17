@@ -7,13 +7,14 @@
 :root{--bg:#F2F2F4;--card:#fff;--ink:#1C1C1E;--soft:#8E8E93;--line:#0000000F;--raised:#0000000A;--accent:#2C2C2E}
 html[data-theme=black]{--bg:#000;--card:#1C1C1E;--ink:#F5F5F7;--soft:#98989F;--line:#FFFFFF14;--raised:#FFFFFF12}
 html[data-theme=white]{--bg:#F4F4F6;--card:#fff;--ink:#111113;--soft:#8E8E93;--line:#0000000F;--raised:#0000000A}
-/* Glass: clear glass on pure black — plain clear tint, one hairline edge,
-   no frost/blur and no shine. Clarity drives how clear only (mirrors
-   Palette.glassClear in Widgets.kt; widgets float over the black home page). */
-html[data-theme=glass]{--bg:#000;--card:rgba(var(--cardrgb,20,22,29),var(--tint,.30));--ink:#fff;--soft:#D8D8DE;--line:rgba(255,255,255,.20);--raised:rgba(196,206,226,var(--raisedA,.14));--accent:#fff}
+/* Glass: dark glass on pure black — dark near-opaque tint, one hairline edge,
+   no frost/blur and no shine. Clarity drives tint darkness in the safe band
+   only (mirrors Palette.glassClear in Widgets.kt; nothing behind widgets can
+   read through at any setting). */
+html[data-theme=glass]{--bg:#000;--card:rgba(var(--cardrgb,20,22,29),var(--tint,.90));--ink:#fff;--soft:#D8D8DE;--line:rgba(255,255,255,.20);--raised:rgba(196,206,226,var(--raisedA,.14));--accent:#fff}
 html[data-theme=glass] body{background:#000}
 html[data-theme=glass] .w,html[data-theme=glass] .slide,html[data-theme=glass] #pull{
-  background:rgba(var(--cardrgb,20,22,29),var(--tint,.30));
+  background:rgba(var(--cardrgb,20,22,29),var(--tint,.90));
   border:1px solid rgba(255,255,255,.25);
   /* short, faint shadow: a long soft ramp over pure black bands visibly */
   box-shadow:0 8px 20px rgba(0,0,0,.45)}
@@ -230,7 +231,7 @@ function load(){ try{ D = JSON.parse(B ? B.data() : '{}') }catch(e){ D = {} }
   // Orion's theme (Black / White / Paper) wins over the phone's dark mode
   if(D.theme) document.documentElement.dataset.theme=D.theme;
   if(D.theme==='glass'){ const c=(D.clarity??50)/100, st=document.documentElement.style;
-    st.setProperty('--tint',(0.52-0.52*c+0.16*c*c).toFixed(3)); st.setProperty('--cardrgb','20,22,29');
+    st.setProperty('--tint',(0.94-0.08*c).toFixed(3)); st.setProperty('--cardrgb','20,22,29');
     st.setProperty('--raisedA','0.14') } }
 function isDark(){ return D.incognito || (D.theme ? (D.theme==='black'||D.theme==='glass') : matchMedia('(prefers-color-scheme: dark)').matches) }
 

@@ -17,12 +17,13 @@ import android.widget.FrameLayout
 import android.widget.LinearLayout
 
 /**
- * The one AGSL backdrop lens every floating Glass surface shares (island pill,
- * bubble, plus, bottom sheets, peek card): a throttled half-resolution sample
- * of what is behind the surface, drawn under its clear tint with a shader that
- * warps the sample near the edges — the refraction of the reference
- * screenshot. Refraction only: no specular shine, no frost wash, at any
- * clarity. The intensity slider drives the warp strength.
+ * The one AGSL backdrop lens floating Glass surfaces share (island pill,
+ * bubble, plus, peek card — sheets sample nothing): a throttled
+ * half-resolution sample of what is behind the surface, drawn under its dark
+ * near-opaque tint with a shader that blurs it hard, darkens it, and warps it
+ * near the edges. Page text behind must never read through: blur + dark +
+ * tint leave only a faint glow of colour. Refraction only: no specular
+ * shine, no frost wash, at any clarity. The slider drives the warp strength.
  *
  * Text banding is designed out: the sample is half resolution (not a third or
  * quarter, where page text rasterised into stripes), the blur is a smooth
@@ -31,18 +32,20 @@ import android.widget.LinearLayout
  * 8-bit steps of the dark tint.
  *
  * Safety is the point: a failed/blank capture, a video surface that will not
- * rasterise, or Android below 13 all degrade to clear tint over the live page
- * (or the undistorted sample) — never a crash, never a blank surface.
+ * rasterise, or Android below 13 all degrade to the dark tint alone (or the
+ * heavily darkened sample) — never a crash, never a blank surface, and never
+ * readable page text behind the glass.
  */
 class LensState {
     var bitmap: Bitmap? = null
     /** Corner radii (8 values, Android order) or null for [radiusPx] all round. */
     var radii: FloatArray? = null
     var radiusPx = 0f
-    /** How much the sample is darkened under the tint (white page, white ink). */
-    var dark = 0.88f
+    /** How much the sample is darkened under the tint: hard, so even a white
+     *  page's black text cannot form letter shapes through the tint. */
+    var dark = 0.35f
     /** Base warp in dp at clarity 50; the slider scales it. */
-    var strengthDp = 16f
+    var strengthDp = 12f
     /** Edge zone the warp fades over, dp; 0 = half the surface height (pill). */
     var edgeDp = 0f
 
@@ -81,9 +84,10 @@ class LensState {
                 paint.shader = sh; paint.colorFilter = null
                 c.drawRect(rect, paint)
             } else {
-                // Pre-13 (no AGSL): the same sample, undistorted, slightly dark.
+                // Pre-13 (no AGSL): the same sample, undistorted, darkened hard
+                // (0x59 = x0.35, matching the shader's dark) under the tint.
                 paint.shader = null
-                paint.colorFilter = LightingColorFilter(0xE0E0E0, 0)
+                paint.colorFilter = LightingColorFilter(0x595959, 0)
                 c.drawBitmap(bmp, null, rect, paint)
             }
         }.onFailure { bitmap = null }
@@ -109,15 +113,27 @@ class LensState {
                 float2 n = q / max(length(q), 0.001);
                 float2 off = n * t * strength;
                 float2 p = xy + off;
-                // Smooth 3x3 binomial blur (weights 4/2/1 of 16): every tap is
-                // close and weighted, so text softens instead of ghosting into
-                // discrete offset copies the way a sparse cross kernel did.
-                float bl = 1.2 + t * 3.0;
-                half4 c = image.eval(p) * 0.25
-                    + (image.eval(p + float2(bl, 0.0)) + image.eval(p - float2(bl, 0.0))
-                    + image.eval(p + float2(0.0, bl)) + image.eval(p - float2(0.0, bl))) * 0.125
-                    + (image.eval(p + float2(bl, bl)) + image.eval(p + float2(bl, -bl))
-                    + image.eval(p + float2(-bl, bl)) + image.eval(p + float2(-bl, -bl))) * 0.0625;
+                // Hard smooth 5x5 binomial blur (weights 1/4/6/4/1 of 16 per
+                // axis): wide enough that letter shapes dissolve completely —
+                // page text behind the glass must not read through — while the
+                // binomial weights keep it ghost-free (no discrete offset
+                // copies, no banding stripes).
+                float bl = 2.6 + t * 1.8;
+                half4 c = half4(0.0);
+                // unrolled rows: dy -2..2, weights 1/4/6/4/1
+                c += (image.eval(p + float2(-2.0 * bl, -2.0 * bl)) + image.eval(p + float2(2.0 * bl, -2.0 * bl))
+                    + image.eval(p + float2(-2.0 * bl, 2.0 * bl)) + image.eval(p + float2(2.0 * bl, 2.0 * bl))) * 0.00390625;
+                c += (image.eval(p + float2(-bl, -2.0 * bl)) + image.eval(p + float2(bl, -2.0 * bl))
+                    + image.eval(p + float2(-bl, 2.0 * bl)) + image.eval(p + float2(bl, 2.0 * bl))
+                    + image.eval(p + float2(-2.0 * bl, -bl)) + image.eval(p + float2(2.0 * bl, -bl))
+                    + image.eval(p + float2(-2.0 * bl, bl)) + image.eval(p + float2(2.0 * bl, bl))) * 0.015625;
+                c += (image.eval(p + float2(0.0, -2.0 * bl)) + image.eval(p + float2(0.0, 2.0 * bl))
+                    + image.eval(p + float2(-2.0 * bl, 0.0)) + image.eval(p + float2(2.0 * bl, 0.0))) * 0.0234375;
+                c += (image.eval(p + float2(-bl, -bl)) + image.eval(p + float2(bl, -bl))
+                    + image.eval(p + float2(-bl, bl)) + image.eval(p + float2(bl, bl))) * 0.0625;
+                c += (image.eval(p + float2(0.0, -bl)) + image.eval(p + float2(0.0, bl))
+                    + image.eval(p + float2(-bl, 0.0)) + image.eval(p + float2(bl, 0.0))) * 0.09375;
+                c += image.eval(p) * 0.140625;
                 // Faint dispersion only, blended in: a full R/B channel swap at
                 // 0.22 of the warp fringed every letter edge into colour bands.
                 half r = mix(c.r, image.eval(p + off * 0.06).r, 0.5);
@@ -152,9 +168,8 @@ class LensState {
  *
  * Drawing a WebView into a software canvas can come back blank on some builds
  * (video surfaces especially), so the sample is validated: an all-transparent
- * capture is discarded and the surface keeps its clear tint over the live
- * page. Any failure disables sampling for the session. Callers throttle —
- * never per frame.
+ * capture is discarded and the surface keeps its dark tint alone. Any failure
+ * disables sampling for the session. Callers throttle — never per frame.
  */
 class LensSampler {
     private var bmp: Bitmap? = null
