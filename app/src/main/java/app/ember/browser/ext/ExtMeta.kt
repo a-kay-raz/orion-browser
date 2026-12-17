@@ -64,6 +64,7 @@ object ExtMeta {
         val webAccessible: List<String>,
         val warnings: List<String>,
         val body: String,
+        val preprocessor: String = "default",
     ) {
         val runsInPageWorld: Boolean
             get() = injectInto == "page" || (injectInto != "content" && "unsafeWindow" in grants)
@@ -76,6 +77,7 @@ object ExtMeta {
         val css = if (us == null) Regex("==UserStyle==([\\s\\S]*?)==/UserStyle==").find(text) else null
         val kind = if (css != null || (us == null && isStyleHint)) "userstyle" else "userscript"
         val block = (us ?: css)?.groupValues?.get(1).orEmpty()
+        val preprocessor = if (kind == "userstyle") UserCss.extractPreprocessor(block) else "default"
 
         var name = ""; var ns = ""; var ver = ""; var desc = ""; var author = ""; var home = ""
         var runAt = if (kind == "userstyle") "document-start" else "document-idle"
@@ -136,15 +138,12 @@ object ExtMeta {
         }
 
         if (kind == "userstyle" && matches.isEmpty() && includes.isEmpty()) {
-            // Simple @-moz-document extraction for Stylus-style sheets without @match
-            Regex("@-moz-document\\s+([^\\{]+)\\{").findAll(text).forEach { dm ->
-                Regex("domain\\(\\s*[\"']?([^\"')\\s]+)[\"']?\\s*\\)").findAll(dm.groupValues[1]).forEach {
-                    matches += "*://*.${it.groupValues[1]}/*"
-                }
-                Regex("url-prefix\\(\\s*[\"']?(https?://[^\"')\\s]+)[\"']?\\s*\\)").findAll(dm.groupValues[1]).forEach {
-                    matches += "${it.groupValues[1]}*"
-                }
-            }
+            val (mm, inc) = UserCss.extractMozDocRules(text)
+            matches += mm
+            includes += inc
+        }
+        if (kind == "userstyle" && preprocessor !in setOf("default", "uso", "stylus")) {
+            warnings += "Unsupported UserStyle preprocessor: $preprocessor"
         }
         if (matches.isEmpty() && includes.isEmpty()) {
             matches += "*://*/*"
@@ -167,7 +166,7 @@ object ExtMeta {
             excludes = excludes, excludeMatches = excludeMatches, runAt = runAt,
             injectInto = injectInto, noFrames = noFrames, grants = grants.toList(),
             connects = connects.toList(), requires = requires, resources = resources,
-            webAccessible = webAccessible, warnings = warnings.distinct(), body = text,
+            webAccessible = webAccessible, warnings = warnings.distinct(), body = text, preprocessor = preprocessor,
         )
     }
 
@@ -512,7 +511,7 @@ object ExtMeta {
         items.joinToString(",", "[", "]") { jsonQuote(it) }
 
     fun sanitizeCssToJs(cssText: String): String =
-        "GM_addStyle(${jsonQuote(cssText)});"
+        UserCss.buildStyleJs(cssText)
 
     /**
      * Build JS runner for one extension in its isolated world, or combine multiple scripts for PAGE_WORLD fallback.
@@ -679,6 +678,12 @@ function _boot(cfg,fn){
   var remVcl=hasG('GM_removeValueChangeListener')?function(id){delete vlis[id]}:undefined;
   var addStyle=(allowMinimal||hasG('GM_addStyle'))?function(css){
     var t=String(css==null?'':css);
+    try{
+      if(!d.head&&typeof CSSStyleSheet!=='undefined'&&d.adoptedStyleSheets){
+        var sh0=new CSSStyleSheet();sh0.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh0]);
+        return {sheet:sh0,remove:function(){d.adoptedStyleSheets=d.adoptedStyleSheets.filter(function(x){return x!==sh0})}};
+      }
+    }catch(e0){}
     try{
       var s=_ce('style');s.textContent=t;
       var p=d.head||d.documentElement;

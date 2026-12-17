@@ -189,6 +189,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onOpenTabRequest = { url, active ->
             openTab(url, parent = current, incognito = current?.incognito == true, select = active)
         }
+        app.ember.browser.ext.Extensions.onStylusCompiled = { extId ->
+            runOnUiThread {
+                app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)
+                current?.let { cur ->
+                    if (!cur.isHome && cur.internal == null && app.ember.browser.ext.Extensions.affectsOpenTabs(listOf(cur), extId)) {
+                        cur.webView?.reload()
+                    }
+                }
+            }
+        }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
         chromeVer = UserClient.extractChromeVersion(def)
