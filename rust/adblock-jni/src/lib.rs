@@ -69,7 +69,12 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_createFromLi
     let lists = jstr_array(&mut env, &lists);
     let mut flags = vec![0u8; lists.len()];
     if !trusted.is_null() {
-        let _ = env.get_boolean_array_region(&trusted, 0, &mut flags);
+        let t_len = env.get_array_length(&trusted).unwrap_or(0).max(0) as usize;
+        let n = flags.len().min(t_len);
+        if n > 0 && env.get_boolean_array_region(&trusted, 0, &mut flags[..n]).is_err() {
+            let _ = env.exception_clear();
+            flags[..n].fill(0);
+        }
     }
     let mut fs = FilterSet::new(false);
     for (i, l) in lists.into_iter().enumerate() {
@@ -128,7 +133,10 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_serialize<'a
     _c: JClass,
     h: jlong,
 ) -> JByteArray<'a> {
-    let data = engine(h).map(|e| e.serialize()).unwrap_or_default();
+    let Some(e) = engine(h) else {
+        return JByteArray::default();
+    };
+    let data = e.serialize();
     env.byte_array_from_slice(&data)
         .unwrap_or_else(|_| JByteArray::default())
 }
@@ -154,12 +162,15 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_check(
     url: JString,
     source: JString,
     rtype: JString,
+    method: JString,
 ) -> jstring {
     let Some(e) = engine(h) else { return std::ptr::null_mut() };
     let url = jstr(&mut env, &url);
     let source = jstr(&mut env, &source);
     let rtype = jstr(&mut env, &rtype);
-    let Ok(req) = Request::new(&url, &source, &rtype, "GET") else {
+    let method = jstr(&mut env, &method);
+    let m = if method.is_empty() { "GET" } else { method.as_str() };
+    let Ok(req) = Request::new(&url, &source, &rtype, m) else {
         return std::ptr::null_mut();
     };
     let r = e.check_network_request(&req);
@@ -250,6 +261,15 @@ mod tests {
         let req = Request::new("https://ads.example/x.js", "https://example.com/", "script", "GET").unwrap();
         let r = e.check_network_request(&req);
         assert!(r.redirect.unwrap().starts_with("data:application/javascript;base64,"));
+    }
+
+    #[test]
+    fn method_matching() {
+        let m_engine = engine_with(&[("||track.example/hit$xmlhttprequest,method=post", false)]);
+        let post = Request::new("https://track.example/hit", "https://example.com/", "xmlhttprequest", "POST").unwrap();
+        let get = Request::new("https://track.example/hit", "https://example.com/", "xmlhttprequest", "GET").unwrap();
+        assert!(m_engine.check_network_request(&post).filter.is_some());
+        assert!(m_engine.check_network_request(&get).filter.is_none());
     }
 
     #[test]

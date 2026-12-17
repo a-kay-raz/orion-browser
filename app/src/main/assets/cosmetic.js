@@ -52,19 +52,25 @@
   hide(res.hide);
 
   // ---------------------------------------------------------------- 2. scriptlets
-  if (res.script) {
+  var scriptRan = false;
+  function injectScriptlets() {
+    if (scriptRan || !res.script) return;
+    var root = document.head || document.documentElement;
+    if (!root) return;
+    scriptRan = true;
     var key = '_' + Math.random().toString(36).slice(2);
     var ran = false;
     try {
       var sc = document.createElement('script');
       sc.textContent = 'window["' + key + '"]=1;' + res.script;
-      (document.head || document.documentElement).appendChild(sc);
+      root.appendChild(sc);
       sc.remove();
       ran = window[key] === 1;
       delete window[key];
     } catch (e) {}
     if (!ran) { try { ab.cspBlocked(location.href); } catch (e) {} }
   }
+  injectScriptlets();
 
   // ---------------------------------------------------------------- 3. procedural rules
   var procedural = [];
@@ -81,14 +87,30 @@
     return [pattern(m[1] || ''), m[2] === undefined ? null : pattern(m[2])];
   }
 
+  function splitSelectors(sel) {
+    var out = [], cur = '', depth = 0, br = 0, q = '';
+    for (var i = 0; i < sel.length; i++) {
+      var c = sel[i];
+      if (q) { cur += c; if (c === '\\' && i + 1 < sel.length) cur += sel[++i]; else if (c === q) q = ''; continue; }
+      if (c === '"' || c === "'") { q = c; cur += c; continue; }
+      if (c === '(') depth++; else if (c === ')' && depth > 0) depth--;
+      else if (c === '[') br++; else if (c === ']' && br > 0) br--;
+      if (c === ',' && !depth && !br) { if (cur.trim()) out.push(cur); cur = ''; }
+      else cur += c;
+    }
+    if (cur.trim()) out.push(cur);
+    return out;
+  }
+
   function relative(nodes, sel) {
     var out = [];
     var mark = 'data-o' + Math.random().toString(36).slice(2, 8);
-    var s = /^\s*[>+~]/.test(sel) ? sel : ' ' + sel;
+    var parts = splitSelectors(sel);
     nodes.forEach(function (n) {
       var root = n.parentElement || document;
       n.setAttribute(mark, '');
-      try { out.push.apply(out, root.querySelectorAll('[' + mark + ']' + s)); } catch (e) {}
+      var q = parts.map(function (p) { return '[' + mark + ']' + (/^\s*[>+~]/.test(p) ? p : ' ' + p); }).join(',');
+      try { out.push.apply(out, root.querySelectorAll(q)); } catch (e) {}
       n.removeAttribute(mark);
     });
     return out;
@@ -162,7 +184,10 @@
     var t = action && action.type;
     if (!t) n.style.setProperty('display', 'none', 'important');
     else if (t === 'remove') n.remove();
-    else if (t === 'style') n.style.cssText += ';' + action.arg;
+    else if (t === 'style') {
+      var applied = n.__oStyle || (n.__oStyle = []);
+      if (applied.indexOf(action.arg) === -1) { applied.push(action.arg); n.style.cssText += ';' + action.arg; }
+    }
     else if (t === 'remove-attr') action.arg.split('|').forEach(function (a) { n.removeAttribute(a.trim()); });
     else if (t === 'remove-class') action.arg.split('|').forEach(function (c) { n.classList.remove(c.trim()); });
   }
@@ -233,6 +258,7 @@
   });
 
   function start() {
+    injectScriptlets();
     attach(); flush();
     if (generic && document.documentElement) queue.push(document.documentElement);
     schedule();

@@ -32,7 +32,6 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
     /** Row text colours (the island turns dark in incognito). */
     var ink = Palette.INK
     var soft = Palette.SOFT
-    var raised = Palette.RAISED
 
     /** A logo for a site we already know (an open tab's favicon, the search engine's logo), or null. */
     var iconFor: (host: String) -> android.graphics.Bitmap? = { null }
@@ -82,7 +81,11 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
         List(arr.length()) { arr.getString(it) }
     }.getOrDefault(emptyList())
 
-    fun cancel() { generation++; items.clear(); notifyDataSetChanged() }
+    fun destroy() {
+        generation++
+        main.removeCallbacksAndMessages(null)
+        io.shutdownNow()
+    }
 
     override fun getCount() = items.size
     override fun getItem(p: Int) = items[p]

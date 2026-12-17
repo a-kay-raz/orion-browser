@@ -41,18 +41,15 @@ object Kit {
     private val paper get() = Palette.theme == Theme.PAPER
     private val SANS_BOLD = Typeface.create("sans-serif", Typeface.BOLD)
     private val SANS_MEDIUM = Typeface.create("sans-serif-medium", Typeface.NORMAL)
-    private val SANS_LIGHT = Typeface.create("sans-serif-light", Typeface.NORMAL)
     private val SERIF_BOLD = Typeface.create(Typeface.SERIF, Typeface.BOLD)
     // Orion's text face is Inter (assets/fonts, also used by its web pages), so it looks the same on
     // every phone: "sans-serif" by name is plain Roboto on Samsung while the default is the phone's
     // font, and the two ended up side by side. Set up in [loadFonts]; Roboto until then.
     private var interBold = SANS_BOLD
     private var interMedium = SANS_MEDIUM
-    private var interLight = SANS_LIGHT
     private var interRegular: Typeface = Typeface.DEFAULT
     val BOLD: Typeface get() = if (paper) SERIF_BOLD else interBold
     val MEDIUM: Typeface get() = if (paper) Typeface.SERIF else interMedium
-    val LIGHT: Typeface get() = if (paper) Typeface.SERIF else interLight
     val REGULAR: Typeface get() = if (paper) Typeface.SERIF else interRegular
     /**
      * The home clock's sky colours for this hour (same table as home.html's skyInk): the one bit of
@@ -115,7 +112,7 @@ object Kit {
             Typeface.Builder(c.assets, "fonts/Inter.ttf").setFontVariationSettings("'wght' $w").setWeight(w).build()
         }.getOrDefault(fallback)
         interRegular = inter(400, Typeface.DEFAULT); interMedium = inter(500, SANS_MEDIUM)
-        interBold = inter(700, SANS_BOLD); interLight = inter(300, SANS_LIGHT)
+        interBold = inter(700, SANS_BOLD)
     }
 
     /** Orion's screens are dark only in the Black theme (White and Paper are light). */
@@ -187,13 +184,12 @@ object Kit {
     }
 
     private val GLYPHS = listOf(
-        "✓" to R.drawable.ic_check, "★" to R.drawable.ic_star, "☆" to R.drawable.ic_star,
-        "🛡" to R.drawable.ic_shield, "🖥" to R.drawable.ic_desktop, "📱" to R.drawable.ic_phone,
+        "✓" to R.drawable.ic_check, "🛡" to R.drawable.ic_shield,
         "⤒" to R.drawable.ic_lift_up, "⤓" to R.drawable.ic_lift_down, "📖" to R.drawable.ic_reader,
-        "Aa" to R.drawable.ic_text_size, "⚠" to R.drawable.ic_alert, "⬇" to R.drawable.ic_download,
-        "📍" to R.drawable.ic_location, "↗" to R.drawable.ic_external, "📹" to R.drawable.ic_camera,
-        "📷" to R.drawable.ic_camera, "🎙" to R.drawable.ic_mic, "🔐" to R.drawable.ic_key,
-        "✦" to R.drawable.ic_sparkles, "🔔" to R.drawable.ic_bell, "🌐" to R.drawable.ic_translate,
+        "⚠" to R.drawable.ic_alert, "⬇" to R.drawable.ic_download,
+        "📍" to R.drawable.ic_location, "↗" to R.drawable.ic_external,
+        "📷" to R.drawable.ic_camera, "🎙" to R.drawable.ic_mic,
+        "✦" to R.drawable.ic_sparkles, "🔔" to R.drawable.ic_bell,
     )
 
     /** Status / nav bar icons dark on light screens, light on dark ones. */
@@ -210,24 +206,6 @@ object Kit {
             else f and (View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR).inv()
             @Suppress("DEPRECATION")
             w.decorView.systemUiVisibility = f
-        }
-    }
-
-    /** Edge-to-edge screen: content draws under the bars, [apply] gets the insets. */
-    fun edgeToEdge(a: Activity, root: View, apply: (top: Int, bottom: Int) -> Unit) {
-        val col = Colors(a)
-        a.window.statusBarColor = Color.TRANSPARENT
-        a.window.navigationBarColor = Color.TRANSPARENT
-        lightBars(a, !col.dark)
-        if (Build.VERSION.SDK_INT >= 30) {
-            a.window.setDecorFitsSystemWindows(false)
-            root.setOnApplyWindowInsetsListener { _, ins ->
-                val b = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.ime())
-                apply(b.top, b.bottom); ins
-            }
-        } else {
-            a.window.statusBarColor = col.bg; a.window.navigationBarColor = col.bg
-            apply(0, 0)
         }
     }
 
@@ -305,7 +283,15 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         root.addView(Kit.text(a, title, 20f, col.ink, Kit.FUNKY), LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(16f).toInt() })
         if (sub != null) root.addView(Kit.text(a, sub, 13.5f, col.soft, lines = 3),
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(16f).toInt(); marginEnd = a.dp(16f).toInt(); topMargin = a.dp(6f).toInt() })
-        val scroll = ScrollView(a).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(body) }
+        val scroll = object : ScrollView(a) {
+            override fun onMeasure(wSpec: Int, hSpec: Int) {
+                val foot = if (footer.visibility == View.VISIBLE) a.dp(84f).toInt() else a.dp(24f).toInt()
+                val cap = (MeasureSpec.getSize(hSpec) - foot).coerceAtLeast(a.dp(120f).toInt())
+                val mh = if (MeasureSpec.getMode(hSpec) == MeasureSpec.UNSPECIFIED) hSpec
+                    else MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST)
+                super.onMeasure(wSpec, mh)
+            }
+        }.apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(body) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(10f).toInt() })
         root.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12f).toInt() })
         d.setContentView(root)
@@ -381,6 +367,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
 
     /** Springs up with a little overshoot, then its rows pop in one after another. */
     fun show() = apply {
+        if (a.isFinishing || a.isDestroyed) return@apply
         d.show()
         panel.translationY = a.dp(420f)
         panel.spring(Spring.TY, 0f, 320f, 0.72f)
@@ -391,7 +378,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         }
     }
     fun onClose(f: () -> Unit) = apply { d.setOnDismissListener { f() } }
-    fun dismiss() = d.dismiss()
+    fun dismiss() { if (d.isShowing && !a.isDestroyed) d.dismiss() }
 }
 
 fun rippleRounded(c: Context, col: Kit.Colors) = android.graphics.drawable.RippleDrawable(
@@ -402,30 +389,41 @@ fun rippleRounded(c: Context, col: Kit.Colors) = android.graphics.drawable.Rippl
  * Paper theme feels like a page rather than a beige rectangle.
  */
 class Paper(private val base: Int) : android.graphics.drawable.Drawable() {
-    private val grain: android.graphics.Bitmap by lazy {
-        val n = 160
-        val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
-        val r = java.util.Random(42)
-        for (y in 0 until n) for (x in 0 until n) {
-            val v = r.nextInt(255)
-            val a = if (v > 247) 26 else if (v < 8) 20 else r.nextInt(9)
-            b.setPixel(x, y, Color.argb(a, if (v > 128) 255 else 70, if (v > 128) 250 else 50, if (v > 128) 235 else 25))
+    companion object {
+        private val GRAIN: android.graphics.Bitmap by lazy {
+            val n = 160
+            val b = android.graphics.Bitmap.createBitmap(n, n, android.graphics.Bitmap.Config.ARGB_8888)
+            val r = java.util.Random(42)
+            val px = IntArray(n * n)
+            for (i in px.indices) {
+                val v = r.nextInt(255)
+                val a = if (v > 247) 26 else if (v < 8) 20 else r.nextInt(9)
+                px[i] = Color.argb(a, if (v > 128) 255 else 70, if (v > 128) 250 else 50, if (v > 128) 235 else 25)
+            }
+            b.setPixels(px, 0, n, 0, 0, n, n)
+            val cv = android.graphics.Canvas(b)
+            val fp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.6f; color = Color.argb(14, 90, 60, 20) }
+            repeat(10) { val x = r.nextFloat() * n; val y = r.nextFloat() * n; cv.drawLine(x, y, x + r.nextFloat() * 14 - 7, y + r.nextFloat() * 5, fp) }
+            b
         }
-        val cv = android.graphics.Canvas(b)
-        val fp = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 0.6f; color = Color.argb(14, 90, 60, 20) }
-        repeat(10) { val x = r.nextFloat() * n; val y = r.nextFloat() * n; cv.drawLine(x, y, x + r.nextFloat() * 14 - 7, y + r.nextFloat() * 5, fp) }
-        b
     }
-    private val tile = android.graphics.Paint().apply { isFilterBitmap = false }
+    private val tile = android.graphics.Paint().apply {
+        isFilterBitmap = false
+        shader = android.graphics.BitmapShader(GRAIN, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
+    }
     private val vig = android.graphics.Paint()
+    override fun onBoundsChange(bounds: android.graphics.Rect) {
+        val radius = maxOf(bounds.width(), bounds.height()) * 0.75f
+        vig.shader = if (radius > 0f) android.graphics.RadialGradient(
+            bounds.exactCenterX(), bounds.exactCenterY(), radius,
+            intArrayOf(0x00000000, 0x147A5520), floatArrayOf(0.55f, 1f), android.graphics.Shader.TileMode.CLAMP,
+        ) else null
+    }
     override fun draw(c: android.graphics.Canvas) {
         val b = bounds
         c.drawColor(base)
-        if (tile.shader == null) tile.shader = android.graphics.BitmapShader(grain, android.graphics.Shader.TileMode.REPEAT, android.graphics.Shader.TileMode.REPEAT)
         c.drawRect(b, tile)
-        vig.shader = android.graphics.RadialGradient(b.exactCenterX(), b.exactCenterY(), maxOf(b.width(), b.height()) * 0.75f,
-            intArrayOf(0x00000000, 0x147A5520), floatArrayOf(0.55f, 1f), android.graphics.Shader.TileMode.CLAMP)
-        c.drawRect(b, vig)
+        if (vig.shader != null) c.drawRect(b, vig)
     }
     override fun setAlpha(alpha: Int) {}
     override fun setColorFilter(cf: android.graphics.ColorFilter?) {}

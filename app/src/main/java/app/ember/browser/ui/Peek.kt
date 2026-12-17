@@ -10,6 +10,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.VelocityTracker
 import android.view.View
+import android.view.ViewConfiguration
 import android.view.ViewOutlineProvider
 import android.view.animation.PathInterpolator
 import android.webkit.WebView
@@ -43,7 +44,62 @@ class Peek(
     private val icon = ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val site = Kit.text(ctx, "", 13.5f, col.ink, Kit.FUNKY)
     private val radius = ctx.dp(26f)
-    val card = LinearLayout(ctx).apply {
+    private val head = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
+    private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    private var intercepting = false
+    private var downInHead = false
+    private var webClaimed = false
+    val card: LinearLayout = object : LinearLayout(ctx) {
+        override fun requestDisallowInterceptTouchEvent(disallowIntercept: Boolean) {}
+
+        override fun onInterceptTouchEvent(ev: MotionEvent): Boolean {
+            if (leaving) return false
+            when (ev.actionMasked) {
+                MotionEvent.ACTION_DOWN -> {
+                    intercepting = false; webClaimed = false; axis = 0
+                    sx = ev.rawX; sy = ev.rawY
+                    downInHead = ev.y <= head.bottom
+                    vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(ev) }
+                    return false
+                }
+                MotionEvent.ACTION_MOVE -> {
+                    if (intercepting) return true
+                    if (webClaimed) return false
+                    vt?.addMovement(ev)
+                    val dx = ev.rawX - sx; val dy = ev.rawY - sy
+                    if (max(abs(dx), abs(dy)) <= slop) return false
+                    val horiz = abs(dx) > abs(dy)
+                    val grab = when {
+                        downInHead -> true
+                        horiz -> !web.canScrollHorizontally(if (dx > 0) -1 else 1)
+                        dy > 0 -> web.scrollY == 0 && !web.canScrollVertically(-1)
+                        else -> !web.canScrollVertically(1)
+                    }
+                    if (grab) {
+                        intercepting = true
+                        axis = if (horiz) 2 else 1
+                        sx = ev.rawX; sy = ev.rawY
+                        stopSprings()
+                        return true
+                    }
+                    webClaimed = true
+                    return false
+                }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                    if (!intercepting) { vt?.recycle(); vt = null }
+                    intercepting = false; webClaimed = false
+                    return false
+                }
+            }
+            return false
+        }
+
+        override fun onTouchEvent(ev: MotionEvent): Boolean {
+            if (leaving) return false
+            drag(ev)
+            return true
+        }
+    }.apply {
         orientation = LinearLayout.VERTICAL
         background = rounded(if (Kit.night(ctx)) 0xFF1C1C1E.toInt() else col.bg, radius)   // lifts off the black around it
         outlineProvider = object : ViewOutlineProvider() {
@@ -52,7 +108,6 @@ class Peek(
         clipToOutline = true
         elevation = ctx.dp(12f)
     }
-    private val head = LinearLayout(ctx).apply { orientation = LinearLayout.VERTICAL }
 
     init {
         addView(scrim, LayoutParams(-1, -1))
@@ -79,7 +134,6 @@ class Peek(
             setMargins(side, top + ctx.dp(14f).toInt(), side, bottom + ctx.dp(84f).toInt())
         })
         scrim.setOnClickListener { leave(0) }
-        head.setOnTouchListener { _, e -> drag(e); true }
     }
 
     fun setSite(icon: Bitmap?, site: String) {
@@ -88,14 +142,17 @@ class Peek(
         this.site.text = site
     }
 
+    private val showCard = Runnable {
+        if (!isAttachedToWindow || leaving) return@Runnable
+        card.translationY = card.height * 0.55f; card.scaleX = 0.9f; card.scaleY = 0.9f
+        card.spring(Spring.TY, 0f, Spring.SOFT, 0.8f)
+        card.spring(Spring.SCALE_X, 1f, Spring.SOFT, 0.8f); card.spring(Spring.SCALE_Y, 1f, Spring.SOFT, 0.8f)
+    }
+
     fun show() {
         Haptics.open(this)
         scrim.animate().alpha(1f).setDuration(220).start()
-        card.post {
-            card.translationY = card.height * 0.55f; card.scaleX = 0.9f; card.scaleY = 0.9f
-            card.spring(Spring.TY, 0f, Spring.SOFT, 0.8f)
-            card.spring(Spring.SCALE_X, 1f, Spring.SOFT, 0.8f); card.spring(Spring.SCALE_Y, 1f, Spring.SOFT, 0.8f)
-        }
+        card.post(showCard)
         behind.spring(Spring.SCALE_X, 0.92f, Spring.SOFT, 0.9f); behind.spring(Spring.SCALE_Y, 0.92f, Spring.SOFT, 0.9f)
     }
 
@@ -103,7 +160,7 @@ class Peek(
     fun leave(how: Int, vel: Float = 0f) {
         if (leaving) return
         leaving = true
-        head.setOnTouchListener(null)
+        intercepting = false
         scrim.animate().alpha(0f).setDuration(220).start()
         when (how) {
             0 -> {
@@ -130,13 +187,15 @@ class Peek(
     /** Where the card sits on screen, for the page to grow out of. */
     fun cardRect() = Rect(card.left, card.top + head.height, card.right, card.bottom)
 
-    // ---- dragging the card by its top edge
+    // ---- dragging the card (anywhere on the top bar or edge of the page)
 
     private var sx = 0f; private var sy = 0f; private var axis = 0  // 0 undecided, 1 vertical, 2 sideways
     private var vt: VelocityTracker? = null
 
     private fun drag(e: MotionEvent) {
         val dx = e.rawX - sx; val dy = e.rawY - sy
+        val h = height.toFloat().coerceAtLeast(1f)
+        val w = width.toFloat().coerceAtLeast(1f)
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 sx = e.rawX; sy = e.rawY; axis = 0; card.stopSprings()
@@ -144,28 +203,29 @@ class Peek(
             }
             MotionEvent.ACTION_MOVE -> {
                 vt?.addMovement(e)
-                if (axis == 0 && max(abs(dx), abs(dy)) > dp(8f)) axis = if (abs(dx) > abs(dy)) 2 else 1
+                if (axis == 0 && max(abs(dx), abs(dy)) > slop) axis = if (abs(dx) > abs(dy)) 2 else 1
                 when (axis) {
                     1 -> {
                         // down follows the finger; up is held back, a hint that it opens
                         card.translationY = if (dy > 0) dy else dy * 0.35f
-                        val k = if (dy < 0) 1f + (-dy / height) * 0.25f else 1f - dy / height * 0.15f
+                        val k = if (dy < 0) 1f + (-dy / h) * 0.25f else 1f - dy / h * 0.15f
                         card.scaleX = k; card.scaleY = k
-                        scrim.alpha = 1f - (dy / height).coerceIn(0f, 1f)
+                        scrim.alpha = 1f - (dy / h).coerceIn(0f, 1f)
                     }
-                    2 -> { card.translationX = dx; card.rotation = dx / 40f; card.alpha = 1f - (abs(dx) / width).coerceIn(0f, 0.6f) }
+                    2 -> { card.translationX = dx; card.rotation = dx / 40f; card.alpha = 1f - (abs(dx) / w).coerceIn(0f, 0.6f) }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                intercepting = false; webClaimed = false
                 vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
                 val vx = vt?.xVelocity ?: 0f; val vy = vt?.yVelocity ?: 0f
                 vt?.recycle(); vt = null
-                val fling = dp(1000f)
+                val fling = dp(750f)
                 when {
                     axis == 0 && e.actionMasked == MotionEvent.ACTION_UP -> {}
-                    axis == 1 && (dy > dp(110f) || vy > fling) -> return leave(0, vy)
-                    axis == 1 && (dy < -dp(60f) || vy < -fling) -> return leave(1)
-                    axis == 2 && (abs(dx) > dp(110f) || abs(vx) > fling) -> return leave(2)
+                    axis == 1 && (dy > dp(80f) || vy > fling) -> return leave(0, vy)
+                    axis == 1 && (dy < -dp(56f) || vy < -fling) -> return leave(1)
+                    axis == 2 && (abs(dx) > dp(80f) || abs(vx) > fling) -> return leave(2)
                 }
                 card.spring(Spring.TY, 0f); card.spring(Spring.TX, 0f); card.spring(Spring.ROT, 0f)
                 card.spring(Spring.SCALE_X, 1f); card.spring(Spring.SCALE_Y, 1f); card.spring(Spring.ALPHA, 1f)
@@ -174,16 +234,26 @@ class Peek(
         }
     }
 
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        card.removeCallbacks(showCard)
+        scrim.animate().cancel(); card.stopSprings(); card.animate().cancel()
+        vt?.recycle(); vt = null
+    }
+
     private fun dp(v: Float) = context.dp(v)
 }
 
 /** The page under the card grows from the card's place to the whole screen ([pad] = the page's top padding). */
 fun growFrom(page: View, r: Rect, pad: Int, done: () -> Unit) {
     val w = page.width.toFloat()
+    if (w <= 0f || page.height <= 0 || r.width() <= 0 || r.height() <= 0) {
+        page.clipBounds = null; page.translationY = 0f; page.scaleX = 1f; page.scaleY = 1f; done(); return
+    }
     val s0 = r.width() / w
     page.pivotX = w / 2; page.pivotY = 0f
     val hh = pad + r.height() / s0
-    ValueAnimator.ofFloat(0f, 1f).apply {
+    val anim = ValueAnimator.ofFloat(0f, 1f).apply {
         duration = 320
         interpolator = PathInterpolator(0.3f, 0f, 0.1f, 1f)
         addUpdateListener {
@@ -194,9 +264,17 @@ fun growFrom(page: View, r: Rect, pad: Int, done: () -> Unit) {
             // only the card's window of the page at first, then all of it
             page.clipBounds = Rect(0, (pad * (1f - f)).toInt(), page.width, (hh + (page.height - hh) * f).toInt())
         }
-        addListener(object : android.animation.AnimatorListenerAdapter() {
-            override fun onAnimationEnd(a: android.animation.Animator) { page.clipBounds = null; page.translationY = 0f; page.scaleX = 1f; page.scaleY = 1f; done() }
-        })
-        start()
     }
+    val detach = object : View.OnAttachStateChangeListener {
+        override fun onViewAttachedToWindow(v: View) {}
+        override fun onViewDetachedFromWindow(v: View) { anim.cancel() }
+    }
+    page.addOnAttachStateChangeListener(detach)
+    anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+        override fun onAnimationEnd(a: android.animation.Animator) {
+            page.removeOnAttachStateChangeListener(detach)
+            page.clipBounds = null; page.translationY = 0f; page.scaleX = 1f; page.scaleY = 1f; done()
+        }
+    })
+    anim.start()
 }

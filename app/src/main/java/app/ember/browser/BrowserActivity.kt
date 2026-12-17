@@ -92,7 +92,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     companion object {
         private const val REQ_FILE = 1
-        private const val REQ_LIST = 2
         private const val PERM_NOTIF = 77
         private const val PERM_WEB = 10
         private const val PERM_GEO = 11
@@ -129,7 +128,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private val scriptletHandles = HashMap<WebView, MutableList<androidx.webkit.ScriptHandler>>()
     private var mobileUA = ""
     private var desktopUA = ""
-    private var sessionBlocked = 0L
+    private val sessionBlocked = java.util.concurrent.atomic.AtomicLong()
 
     private var mediaTab: Tab? = null
     private var mediaTitle = ""
@@ -138,8 +137,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingPermission: PermissionRequest? = null
-    private var pendingGeo: Pair<String, GeolocationPermissions.Callback>? = null
+    private var pendingPermission: Triple<PermissionRequest, String, Boolean>? = null
+    private var pendingGeo: PendingGeo? = null
+
+    private data class PendingGeo(val origin: String, val host: String, val incognito: Boolean, val cb: GeolocationPermissions.Callback)
 
     private var insetTop = 0
     private var insetBottom = 0
@@ -190,8 +191,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         suggestions.iconFor = { h ->
             val e = Prefs.searchEngine
             if (Uri.parse(e.search).host?.removePrefix("www.") == h) EngineIcons.get(this, e) {}
-            else tabs.firstOrNull { it.favicon != null && it.host?.removePrefix("www.")?.removePrefix("m.") == h }?.favicon ?: savedIcon(h)
+            else tabs.firstOrNull { it.favicon != null && it.host?.removePrefix("www.")?.removePrefix("m.") == h }?.favicon
+                ?: savedIcon(h) { suggestions.notifyDataSetChanged() }
         }
+        Thumbs.warm(this)
+        Prefs.readLater.forEach { (u, _) -> Uri.parse(u).host?.let { savedIcon(it) } }
         island.suggestList.adapter = suggestions
         island.suggestList.setOnItemClickListener { _, v, pos, _ ->
             Haptics.tap(v)
@@ -318,7 +322,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         super.onPause()
         current?.let { captureThumb(it) }
         saveTabs()
-        if (sessionBlocked > 0) { Prefs.totalBlocked += sessionBlocked; sessionBlocked = 0 }
+        val n = sessionBlocked.getAndSet(0)
+        if (n > 0) Prefs.totalBlocked += n
         CookieManager.getInstance().flush()
     }
 
@@ -335,7 +340,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onDestroy() {
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
-        tabs.forEach { it.webView?.destroy() }
+        main.removeCallbacksAndMessages(null)
+        io.shutdownNow()
+        suggestions.destroy()
+        downloads.destroy()
+        tabs.forEach {
+            it.screen?.let { sc -> sc.onHide(); sc.onDestroy() }
+            it.webView?.destroy()
+        }
         scriptletHandles.clear()
         super.onDestroy()
     }
@@ -421,7 +433,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
         else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
-        suggestions.ink = island.ink; suggestions.soft = island.soft; suggestions.raised = island.raised
+        suggestions.ink = island.ink; suggestions.soft = island.soft
         if (tabs.size > 1) {
             val i = tabs.indexOf(t)
             fun col(x: Tab) = if (x.isHome) Prefs.searchEngine.color else if (x.color != 0) x.color else Palette.forHost(x.host)
@@ -435,10 +447,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun updateMediaIsland() {
         val m = mediaTab
-        if (m == null || tabs.indexOf(m) < 0) { mediaTab = null; island.setMedia(null, "", false, 0, "", null); MediaService.stop(this); return }
-        val sub = (m.host?.removePrefix("www.") ?: "") + if (m !== current) " · another tab" else ""
+        if (m == null || tabs.indexOf(m) < 0) { mediaTab = null; island.setMedia(null, false, 0, "", null); MediaService.stop(this); return }
         val title = (Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }
-        island.setMedia(title, sub, mediaPlaying, m.color, m.letter, m.favicon, m.art)
+        island.setMedia(title, mediaPlaying, m.color, m.letter, m.favicon, m.art)
         // incognito stays off the lock screen
         if (Prefs.mediaPopup && !m.incognito) MediaService.update(this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon)
         else MediaService.stop(this)
@@ -447,16 +458,38 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // ---- site logos kept after a visit, so suggestions and history show them later
     private val iconDir by lazy { java.io.File(filesDir, "icons").apply { mkdirs() } }
     private val iconCache = HashMap<String, Bitmap?>()
-    private fun iconFile(host: String) = java.io.File(iconDir, host.removePrefix("www.").removePrefix("m.").replace('/', '_') + ".png")
+    private val iconLoading = HashSet<String>()
+    private val iconWaiters = HashMap<String, MutableList<() -> Unit>>()
+    private fun iconKey(host: String) = host.removePrefix("www.").removePrefix("m.")
+    private fun iconFile(host: String) = java.io.File(iconDir, iconKey(host).replace('/', '_') + ".png")
     private fun saveIcon(host: String, icon: Bitmap) {
-        val key = host.removePrefix("www.").removePrefix("m.")
-        val have = iconCache[key]
-        if (have != null && have.width >= icon.width) return
-        iconCache[key] = icon
-        io.execute { runCatching { iconFile(host).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+        val key = iconKey(host)
+        synchronized(iconCache) {
+            val have = iconCache[key]
+            if (have != null && have.width >= icon.width) return
+            iconCache[key] = icon
+        }
+        io.execute { runCatching { iconFile(key).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
     }
-    private fun savedIcon(host: String): Bitmap? = iconCache.getOrPut(host) {
-        iconFile(host).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+    private fun savedIcon(host: String, onReady: (() -> Unit)? = null): Bitmap? {
+        val key = iconKey(host)
+        if (key.isBlank()) return null
+        val startLoad: Boolean
+        synchronized(iconCache) {
+            if (iconCache.containsKey(key)) return iconCache[key]
+            if (onReady != null) iconWaiters.getOrPut(key) { ArrayList() }.add(onReady)
+            startLoad = iconLoading.add(key)
+        }
+        if (startLoad) io.execute {
+            val bmp = runCatching { iconFile(key).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) } }.getOrNull()
+            val cbs = synchronized(iconCache) {
+                iconCache.putIfAbsent(key, bmp)
+                iconLoading.remove(key)
+                iconWaiters.remove(key)
+            }
+            if (bmp != null && !cbs.isNullOrEmpty()) main.post { cbs.forEach { it() } }
+        }
+        return null
     }
 
     private fun navigate(input: String) {
@@ -794,7 +827,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             siteOff -> "off"
             else -> t.blocked.get().toString()
         }
-        val total = compact(Prefs.totalBlocked + sessionBlocked)
+        val total = compact(Prefs.totalBlocked + sessionBlocked.get())
         val lists = if (Adblock.ready) "✓ ready" else "…"
         val toggle = if (!Prefs.adblockEnabled || t.isHome) null else if (siteOff) "Turn on here" else "Turn off here"
         island.openShield(host, blocked, total, lists, toggle)
@@ -845,6 +878,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun cardInfo(t: Tab) = if (t.internal != null) CardInfo(
         t.id, INTERNAL_PAGES[t.internal] ?: "OSIRIS", "OSIRIS", Kit.sky()[1], "O", internalIcon(t.internal!!), t.thumb, false,
+        pinned = t.pinned,
     ) else CardInfo(
         t.id, if (t.isHome) "New tab" else pillTitle(t.title) ?: (t.host?.removePrefix("www.") ?: t.displayTitle), if (t.isHome) (if (t.incognito) "Nothing is saved" else "Home") else (t.host?.removePrefix("www.") ?: t.url),
         if (t.isHome) Palette.ACCENT else (if (t.color != 0) t.color else Palette.forHost(t.host)),
@@ -856,13 +890,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun walletPick(id: Long) { tabs.firstOrNull { it.id == id }?.let { select(it) } }
     override fun walletClose(id: Long) { tabs.firstOrNull { it.id == id }?.let { closeTab(it) } }
+    override fun walletPin(id: Long) { tabs.firstOrNull { it.id == id }?.let { togglePin(it) } }
     override fun walletCloseAll() {
         val gone = tabs.filter { !it.pinned }   // pinned tabs stay
         if (gone.isEmpty()) { wallet.dismiss(); return }
         val was = current
         val kept = tabs.size - gone.size
         wallet.dismiss {
-            gone.forEach { closeTab(it, keepThumb = true) } // with nothing pinned, the last one leaves a fresh new tab
+            gone.forEach { closeTab(it, keepThumb = true, selectNext = false) } // with nothing pinned, the last one leaves a fresh new tab
+            if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null) }
+            else if (current !in tabs) { current = null; select(tabs.last()) }
+            else updateIsland()
             val fresh = current
             island.ask("🗑", "Closed ${gone.size} tabs", if (kept > 0) "Pinned tabs stay" else "Every tab is gone", "OK", "Undo", timeoutMs = 7000) { undo ->
                 if (!undo) { gone.forEach { Thumbs.delete(this, it.key) }; return@ask }
@@ -1017,7 +1055,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.destroy()
     }
 
-    private fun closeTab(t: Tab, keepThumb: Boolean = false) {
+    private fun closeTab(t: Tab, keepThumb: Boolean = false, selectNext: Boolean = true) {
         val idx = tabs.indexOf(t)
         if (idx < 0) return
         tabs.removeAt(idx)
@@ -1025,8 +1063,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         t.webView?.let { destroyWebView(it) }
         t.webView = null; t.saved = null
         if (!keepThumb) Thumbs.delete(this, t.key)
-        t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root) }; t.screen = null
+        t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); sc.onDestroy() }; t.screen = null
         if (t.incognito && tabs.none { it.incognito }) main.postDelayed({ deleteIncognitoProfile() }, 500)
+        if (!selectNext) return
         if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null); return }
         if (current === t) {
             current = null
@@ -1063,7 +1102,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     }
                 }, 1200)
             }
-            if (select) tabs.getOrNull(o.optInt("current", tabs.size - 1))?.let { select(it) }
+            if (select) (cur?.takeIf { it in tabs } ?: tabs.lastOrNull())?.let { select(it) }
         }
     }
 
@@ -1094,7 +1133,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             javaScriptCanOpenWindowsAutomatically = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             allowFileAccess = false
-            allowContentAccess = true
+            allowContentAccess = false
             userAgentString = mobileUA
             if (t.incognito && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) cacheMode = WebSettings.LOAD_NO_CACHE
         }
@@ -1124,8 +1163,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             // download the file again every time the tab is restored
             // (the link may have redirected, so compare with the page on screen, not the file's address)
             w.url?.takeIf { it != t.url && !it.startsWith("about:") }?.let { t.url = it; t.pageUrl = it }
-            downloads.start(w, url, ua, cd, mime, t.incognito)
-            if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+            downloads.start(w, url, ua, cd, mime, t.incognito) {
+                if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+            }
         }
         w.setOnLongClickListener { onLongPress(t, w) }
         w.setFindListener { active, count, done -> if (done) island.setFindCount(if (count == 0) "0/0" else "${active + 1}/$count") }
@@ -1300,7 +1340,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Pinned tabs stay at the front of the deck and "close all" leaves them. */
     private fun togglePin(t: Tab) {
         t.pinned = !t.pinned
-        if (t.pinned) { tabs.remove(t); tabs.add(tabs.count { it.pinned }, t) }
+        tabs.remove(t); tabs.add(tabs.count { it.pinned }, t)
         saveTabs(); updateIsland()
     }
 
@@ -1346,7 +1386,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val contentH = w.contentHeight * resources.displayMetrics.density
         val max = (contentH - w.height).coerceAtLeast(1f)
         val p = (y / max).coerceIn(0f, 1f)
-        island.setReadProgress(p, if (t.readMinutes > 0) kotlin.math.ceil(t.readMinutes * (1 - p)).toInt() else 0)
+        island.setReadProgress(p)
         val dy = y - oldY
         if (island.face.big || !Prefs.shrinkWhileReading) return
         if (dy > dp(6) && y > dp(120) && !island.isReading) island.setReading(true)
@@ -1448,8 +1488,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val h = Uri.parse(u).host?.removePrefix("www.") ?: u
         return h.split('.').let { p -> if (p.size > 2 && (p[0].length <= 2 || p[0] == "mobile")) p[1] else p[0] }.replaceFirstChar { it.uppercase() }
     }
-    /** The site's front page (favourites open the site, not the article you happened to be on). */
-    private fun siteRoot(u: String) = Uri.parse(u).let { "${it.scheme}://${it.host}/" }
 
     private fun favJson(u: String, title: String): JSONObject {
         val h = Uri.parse(u).host?.removePrefix("www.") ?: u
@@ -1559,25 +1597,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
             o.put("later", JSONArray(Prefs.readLater.take(3).map { JSONObject().put("u", it.first).put("t", it.second) }))
             o.put("laterN", Prefs.readLater.size)
-            o.put("accent", hex(Palette.ACCENT))
-            o.put("blocked", Prefs.totalBlocked + sessionBlocked)
-            val e = Prefs.searchEngine
-            o.put("engine", JSONObject().put("label", e.label).put("letter", e.letter).put("color", hex(e.color)).put("icon", e.icon))
+            o.put("blocked", Prefs.totalBlocked + sessionBlocked.get())
             val favs = JSONArray()
             if (!t.incognito) Prefs.favs.forEach { (u, title) -> favs.put(favJson(u, title)) }
             o.put("favs", favs)
             // other open tabs, newest first (collected on the main thread)
             val latch = java.util.concurrent.CountDownLatch(1)
-            val arr = JSONArray()
+            val tabsRef = java.util.concurrent.atomic.AtomicReference(JSONArray())
             runOnUiThread {
+                val arr = JSONArray()
                 tabs.filter { it !== t && !it.isHome && it.incognito == t.incognito }.reversed().take(8).forEach {
                     arr.put(JSONObject().put("id", it.id).put("t", it.displayTitle).put("l", it.letter)
                         .put("c", hex(if (it.color != 0) it.color else Palette.forHost(it.host))))
                 }
+                tabsRef.set(arr)
                 latch.countDown()
             }
             latch.await(800, java.util.concurrent.TimeUnit.MILLISECONDS)
-            o.put("tabs", arr)
+            o.put("tabs", tabsRef.get())
             return o.toString()
         }
 
@@ -1773,7 +1810,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
             val r = Adblock.intercept(req, t.pageUrl) ?: return null
             t.blocked.incrementAndGet()
-            sessionBlocked++
+            sessionBlocked.incrementAndGet()
             return r
         }
 
@@ -1890,10 +1927,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val decide = { ok: Boolean ->
                 if (!ok) { blockedPerms += "geo:$host"; callback.invoke(origin, false, false) }
                 else {
-                    if (!t.incognito) Prefs.allowPerm(host, "geo")
                     val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-                    if (perms.any { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) callback.invoke(origin, true, false)
-                    else { pendingGeo = origin to callback; requestPermissions(perms, PERM_GEO) }
+                    if (perms.any { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
+                        if (!t.incognito) Prefs.allowPerm(host, "geo")
+                        callback.invoke(origin, true, false)
+                    } else {
+                        pendingGeo?.let { it.cb.invoke(it.origin, false, false) }
+                        pendingGeo = PendingGeo(origin, host, t.incognito, callback)
+                        requestPermissions(perms, PERM_GEO)
+                    }
                 }
             }
             when {
@@ -1953,29 +1995,34 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      */
     private fun leaveForApp(t: Tab, view: WebView, uri: String) {
         val emptyTab = view.copyBackForwardList().size == 0 && t.parentId != null
-        if (uri.startsWith("intent:", ignoreCase = true)) openIntentUri(view, uri) else openExternal(Uri.parse(uri), null)
-        if (emptyTab) main.post { if (t === peekTab) peek?.leave(0) else if (t in tabs) closeTab(t) }
+        fun finishEmpty() { if (emptyTab) main.post { if (t === peekTab) peek?.leave(0) else if (t in tabs) closeTab(t) } }
+        if (uri.startsWith("intent:", ignoreCase = true)) openIntentUri(t, view, uri, ::finishEmpty)
+        else openExternal(Uri.parse(uri), null) { finishEmpty() }
     }
 
-    private fun openIntentUri(view: WebView, uri: String) {
-        val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return
+    private fun openIntentUri(t: Tab, view: WebView, uri: String, onDone: () -> Unit) {
+        val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: run { onDone(); return }
         intent.addCategory(Intent.CATEGORY_BROWSABLE)
+        intent.removeFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        )
         intent.component = null; intent.selector = null
         val fallback = intent.getStringExtra("browser_fallback_url")?.let { Uri.parse(it) }
         val pkg = intent.`package`
-        openExternal(null, intent) {
+        openExternal(null, intent, onFail = {
             when {
                 // as Chrome: a web fallback opens here, anything else (market://, another app) outside
-                fallback?.scheme == "http" || fallback?.scheme == "https" -> view.loadUrl(fallback.toString())
-                fallback != null -> openExternal(fallback, null)
+                fallback?.scheme == "http" || fallback?.scheme == "https" -> if (t.webView === view) view.loadUrl(fallback.toString())
+                fallback != null -> openExternal(fallback, null) { onDone() }
                 // no fallback: the app's store page
-                pkg != null -> openExternal(Uri.parse("market://details?id=$pkg"), null)
-                else -> island.flash("No app can open this link")
+                pkg != null -> openExternal(Uri.parse("market://details?id=$pkg"), null) { onDone() }
+                else -> { island.flash("No app can open this link"); onDone() }
             }
-        }
+        }, onDone = onDone)
     }
 
-    private fun openExternal(uri: Uri?, intent: Intent?, onFail: (() -> Unit)? = null) {
+    private fun openExternal(uri: Uri?, intent: Intent?, onFail: (() -> Unit)? = null, onDone: (() -> Unit)? = null) {
         val i = intent ?: Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
         // the app's name, not the screen's (Play Store's link screen is called "Open"); several apps: Android asks which
         val apps = runCatching { packageManager.queryIntentActivities(i, 0) }.getOrDefault(emptyList())
@@ -1985,11 +2032,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             else -> "app"
         }
         if (app == null) {
-            if (onFail != null) onFail() else island.flash("No app can open this link")
+            if (onFail != null) onFail() else { island.flash("No app can open this link"); onDone?.invoke() }
             return
         }
         island.ask("↗", if (app == "app") "Open in an app?" else "Open in $app?", "This link wants to leave OSIRIS", "Stay", "Open") { ok ->
-            if (ok) { try { startActivity(i) } catch (e: Exception) { onFail?.invoke() } } else onFail?.invoke()
+            if (ok) {
+                try { startActivity(i); onDone?.invoke() } catch (e: Exception) { if (onFail != null) onFail() else onDone?.invoke() }
+            } else {
+                onDone?.invoke()
+            }
         }
     }
 
@@ -2006,10 +2057,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return false
         }
         val target: String = when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString
-            Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { UrlUtil.fromInput(it) }
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf { runCatching { Uri.parse(it).scheme?.lowercase() in setOf("http", "https") }.getOrDefault(false) }
+            Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { UrlUtil.fromInput(it, allowLocalSchemes = false) }
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { UrlUtil.firstUrl(it) ?: Prefs.searchUrl(it) }
-            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.let { UrlUtil.fromInput(it) }
+            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.let { UrlUtil.fromInput(it, allowLocalSchemes = false) }
             else -> null
         } ?: return false
         intent.action = null
@@ -2220,13 +2271,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val decide = { ok: Boolean ->
             if (!ok) { kinds.forEach { blockedPerms += "$it:$host" }; req.deny() }
             else {
-                if (!incognito) kinds.forEach { Prefs.allowPerm(host, it) }
-            val need = ArrayList<String>()
-            if (cam) need += Manifest.permission.CAMERA
-            if (mic) need += Manifest.permission.RECORD_AUDIO
-            val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-                if (missing.isEmpty()) req.grant(wanted.toTypedArray())
-                else { pendingPermission = req; requestPermissions(missing.toTypedArray(), PERM_WEB) }
+                val need = ArrayList<String>()
+                if (cam) need += Manifest.permission.CAMERA
+                if (mic) need += Manifest.permission.RECORD_AUDIO
+                val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                if (missing.isEmpty()) {
+                    if (!incognito) kinds.forEach { Prefs.allowPerm(host, it) }
+                    req.grant(wanted.toTypedArray())
+                } else {
+                    pendingPermission?.first?.deny()
+                    pendingPermission = Triple(req, host, incognito)
+                    requestPermissions(missing.toTypedArray(), PERM_WEB)
+                }
             }
         }
         when {
@@ -2239,17 +2295,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
         when (code) {
-            PERM_WEB -> pendingPermission?.let { req ->
+            PERM_WEB -> pendingPermission?.let { (req, host, incognito) ->
                 val ok = HashSet<String>()
                 if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ok += PermissionRequest.RESOURCE_VIDEO_CAPTURE
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ok += PermissionRequest.RESOURCE_AUDIO_CAPTURE
                 ok += PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                 val grant = req.resources.filter { it in ok }
-                if (grant.isEmpty()) req.deny() else req.grant(grant.toTypedArray())
+                if (grant.isEmpty()) req.deny()
+                else {
+                    if (!incognito) grant.forEach {
+                        val k = when (it) { PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "cam"; PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "mic"; else -> "drm" }
+                        Prefs.allowPerm(host, k)
+                    }
+                    req.grant(grant.toTypedArray())
+                }
                 pendingPermission = null
             }
-            PERM_GEO -> pendingGeo?.let { (origin, cb) ->
-                cb.invoke(origin, results.any { it == PackageManager.PERMISSION_GRANTED }, false)
+            PERM_GEO -> pendingGeo?.let { g ->
+                val granted = results.any { it == PackageManager.PERMISSION_GRANTED }
+                if (granted && !g.incognito) Prefs.allowPerm(g.host, "geo")
+                g.cb.invoke(g.origin, granted, false)
                 pendingGeo = null
             }
         }
@@ -2260,8 +2325,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Settings / History / Bookmarks / Downloads: the tab that already shows it, or a new one next to this. */
     fun openInternal(name: String) {
         tabs.firstOrNull { it.internal == name }?.let { if (wallet.showing) wallet.dismiss { select(it) } else select(it); return }
-        val t = openTab(ORION_SCHEME + name, parent = current, incognito = false, select = false, load = false)
-        t.title = INTERNAL_PAGES[name] ?: name
+        val t = Tab(nextId++, ORION_SCHEME + name, INTERNAL_PAGES[name] ?: name, parentId = current?.id)
+        val idx = current?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
+        if (idx != null) tabs.add(idx + 1, t) else tabs.add(t)
         select(t)
     }
 
@@ -2286,7 +2352,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun tabOf(s: app.ember.browser.ui.Screen) = tabs.firstOrNull { it.screen === s }
 
-    override fun screenClose(s: app.ember.browser.ui.Screen) { tabOf(s)?.let { closeTab(it) } }
     override fun screenOpen(s: app.ember.browser.ui.Screen, url: String) {
         val t = tabOf(s) ?: return
         // the page you picked opens right here, in the Orion page's tab (back closes it)
@@ -2326,22 +2391,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (cur != null && cur.isHome) load(cur, url) else openTab(url, parent = null)
             return
         }
-        when (requestCode) {
-            REQ_FILE -> {
-                val cb = fileCallback ?: return
-                fileCallback = null
-                val clip = data?.clipData
-                val uris: Array<Uri>? = when {
-                    resultCode != RESULT_OK -> null
-                    clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
-                    else -> WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-                }
-                cb.onReceiveValue(uris)
+        if (requestCode == REQ_FILE) {
+            val cb = fileCallback ?: return
+            fileCallback = null
+            val clip = data?.clipData
+            val uris: Array<Uri>? = when {
+                resultCode != RESULT_OK -> null
+                clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
+                else -> WebChromeClient.FileChooserParams.parseResult(resultCode, data)
             }
-            REQ_LIST -> if (resultCode == RESULT_OK) data?.getStringExtra("url")?.let { url ->
-                val t = current
-                if (t != null) load(t, url) else openTab(url)
-            }
+            cb.onReceiveValue(uris)
         }
     }
 

@@ -112,6 +112,7 @@
   var popped = null, oldCss = '', oldRoot = '', home = null;
   function pop(on) {
     if (on) {
+      if (popped) return;
       var v = last instanceof HTMLVideoElement ? last : all().filter(function (x) { return x instanceof HTMLVideoElement && !x.paused; })[0];
       if (!v) return;
       popped = v; oldCss = v.style.cssText; hold(true);

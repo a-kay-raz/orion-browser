@@ -3,9 +3,7 @@ package app.ember.browser.ui
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.ColorFilter
-import android.graphics.LinearGradient
 import android.graphics.Paint
-import android.graphics.Path
 import android.graphics.PixelFormat
 import android.graphics.RadialGradient
 import android.graphics.RectF
@@ -13,18 +11,17 @@ import android.graphics.Shader
 import android.graphics.drawable.Drawable
 
 /**
- * Samsung Wallet-style card artwork, made from one colour: a rich diagonal gradient (the colour,
- * a hue-shifted partner, and a deep shade), a soft light bloom, and one big translucent shape —
- * a swoosh, chevrons or rings, picked by [seed] so every site keeps its own card.
+ * Samsung Wallet-style card artwork, made from one colour: a rich glow-from-the-corner card art
+ * seeded per site.
  */
 class CardArt(base: Int, private val seed: Int, private val radius: Float, private val kind: Kind = Kind.SITE) : Drawable() {
     enum class Kind { SITE, HOME, INCOGNITO }
 
-    private val c1: Int; private val c2: Int; private val c3: Int
+    private val c1: Int; private val c2: Int
     init {
         when (kind) {
-            Kind.HOME -> { c1 = 0xFF3B4BD8.toInt(); c2 = 0xFF8E5CF0.toInt(); c3 = 0xFF120F2E.toInt() }
-            Kind.INCOGNITO -> { c1 = 0xFF4A3A7A.toInt(); c2 = 0xFF2A1F4A.toInt(); c3 = 0xFF0B0814.toInt() }
+            Kind.HOME -> { c1 = 0xFF3B4BD8.toInt(); c2 = 0xFF8E5CF0.toInt() }
+            Kind.INCOGNITO -> { c1 = 0xFF4A3A7A.toInt(); c2 = 0xFF2A1F4A.toInt() }
             Kind.SITE -> {
                 val hsv = FloatArray(3); Color.colorToHSV(base, hsv)
                 // greys (no real hue) get a cool slate instead of a dead grey
@@ -32,17 +29,14 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
                 hsv[1] = hsv[1].coerceIn(0.45f, 0.9f)
                 c1 = Color.HSVToColor(floatArrayOf((hsv[0] - 14f + 360f) % 360f, hsv[1], 0.95f))
                 c2 = Color.HSVToColor(floatArrayOf((hsv[0] + 38f) % 360f, (hsv[1] * 0.95f), 0.78f))
-                c3 = Color.HSVToColor(floatArrayOf((hsv[0] + 70f) % 360f, hsv[1], 0.32f))
             }
         }
     }
 
     private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
     private val bloom = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val shape = Paint(Paint.ANTI_ALIAS_FLAG)
     private val stars = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val r = RectF()
-    private val p = Path()
 
     private var glow1: Shader? = null; private var glow2: Shader? = null
     private var sw = 0f; private var sh = 0f
@@ -86,7 +80,8 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
     companion object {
         /** The most vivid colour in an icon (YouTube → red), or null for grey/empty icons. */
         fun vivid(b: android.graphics.Bitmap?): Int? {
-            if (b == null) return null
+            if (b == null || b.isRecycled || b.width <= 0 || b.height <= 0) return null
+            if (android.os.Build.VERSION.SDK_INT >= 26 && b.config == android.graphics.Bitmap.Config.HARDWARE) return null
             val hsv = FloatArray(3)
             var best = 0f; var pick: Int? = null
             val step = (b.width / 16).coerceAtLeast(1)

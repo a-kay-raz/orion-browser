@@ -14,7 +14,8 @@ import java.security.SecureRandom
  *    closure and deletes them from `window`. The page never sees them.
  * The home bridge keeps its fixed name on Orion's own home page (it only answers there).
  * Only the download bridge stays on `window` (under its random name), because the blob download
- * script is injected later with evaluateJavascript; it can only ask the user to save a file.
+ * script is injected later with evaluateJavascript; `Bridge.begin` requires a one-time token
+ * minted per user-approved download.
  */
 object PageScripts {
     private val rnd = SecureRandom()

@@ -56,14 +56,14 @@ class MediaService : Service() {
                 .build())
             s.isActive = true
             if (!running) {
-                running = true
-                runCatching { c.startForegroundService(Intent(c, MediaService::class.java)) }
+                if (runCatching { c.startForegroundService(Intent(c, MediaService::class.java)) }.isSuccess) running = true
             } else c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
         }
 
         fun stop(c: Context) {
             session?.let { it.isActive = false; it.release() }; session = null
             if (running) { running = false; c.stopService(Intent(c, MediaService::class.java)) }
+            art = null; title = ""; site = ""; playing = false
             c.getSystemService(NotificationManager::class.java).cancel(ID)
         }
 
@@ -97,6 +97,11 @@ class MediaService : Service() {
         else startForeground(ID, n)
         intent?.action?.let { onAction?.invoke(it) }
         return START_NOT_STICKY
+    }
+
+    override fun onDestroy() {
+        running = false
+        super.onDestroy()
     }
 
     override fun onBind(intent: Intent?): IBinder? = null

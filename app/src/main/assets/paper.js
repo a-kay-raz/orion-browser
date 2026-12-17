@@ -2,11 +2,12 @@
 // paper mode). Pictures and videos keep their colours. Uses a constructed stylesheet, which a
 // site's Content-Security-Policy can't refuse.
 (function(){
-  if (location.protocol === 'file:') return;
+  if (location.protocol === 'file:' || window.__emberPaper) return;
+  try { Object.defineProperty(window, '__emberPaper', { value: 1 }); } catch (e) { window.__emberPaper = 1; }
   var CSS = 'html{background:#F1E6CC!important}' +
     '*,*::before,*::after{color:#111!important;background-color:#F1E6CC!important;text-shadow:none!important;box-shadow:none!important}' +
-    // icons drawn as a colour through a mask (Wikipedia, many design systems) stay as black ink
-    '[class*="icon" i]:empty,[class*="icon" i]:empty::before,[class*="icon" i]::before,i:empty,span:empty[style*="mask"]{background-color:#111!important}' +
+    // icons drawn as a colour through a CSS mask stay as black ink (skip icon fonts so they don't turn into solid boxes)
+    'span:empty[style*="mask"],[class*="icon" i]:empty[style*="mask"],[class*="icon" i][style*="mask-image"]{background-color:#111!important}' +
     // a book's typeface for reading text (icon fonts and code are left alone)
     'body,p,li,dd,dt,td,th,blockquote,figcaption,article,section,main,h1,h2,h3,h4,h5,h6,label,input,textarea,' +
     'a:not([class*="icon" i]),span:not([class*="icon" i]):not([class*="symbol" i]):not([class*="material" i]),div:not([class*="icon" i])' +

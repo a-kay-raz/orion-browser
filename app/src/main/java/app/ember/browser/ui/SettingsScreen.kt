@@ -40,6 +40,9 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private lateinit var smallTitle: TextView
     private var group: LinearLayout? = null
     private var insetTop = 0
+    private var visible = false
+    private var shownOnce = false
+    private val onStatus: () -> Unit = { if (visible && !act.isFinishing && !act.isDestroyed) build() }
 
     // tile colours, One UI-ish
     private val BLUE = 0xFF3E82F7.toInt(); private val GREEN = 0xFF34B35B.toInt(); private val ORANGE = 0xFFF5862D.toInt()
@@ -71,6 +74,15 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         }
     }
 
+    override fun onShow() {
+        visible = true
+        Adblock.onStatusChange(onStatus)
+        if (shownOnce) build() else shownOnce = true
+    }
+
+    override fun onHide() { visible = false; Adblock.offStatusChange(onStatus) }
+    override fun onDestroy() { visible = false; Adblock.offStatusChange(onStatus) }
+
     private fun build() {
         val y = scroll.scrollY
         col.removeAllViews()
@@ -98,7 +110,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_lock, BLUE, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
         toggle(R.drawable.ic_eye_off, PURPLE, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
         row(R.drawable.ic_key, BLUE, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
-        row(R.drawable.ic_refresh, GREEN, "Filter lists", listsStatus()) { Adblock.update(); toast("Updating filter lists…") }
+        row(R.drawable.ic_refresh, GREEN, "Filter lists", listsStatus()) { Adblock.update(); build(); toast("Updating filter lists…") }
         row(R.drawable.ic_trash, RED, "Clear browsing data", null) { clearData() }
 
         section()
@@ -227,7 +239,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             .check("Cache", checked[2]) { checked[2] = it }
             .buttons("Cancel", "Clear") {
                 if (checked[0]) Db.clearHistory()
-                if (checked[1]) { CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData() }
+                if (checked[1]) { CookieManager.getInstance().apply { removeAllCookies(null); flush() }; WebStorage.getInstance().deleteAllData() }
                 if (checked[2]) WebView(this).apply { clearCache(true); destroy() }
                 toast("Cleared")
             }.show()

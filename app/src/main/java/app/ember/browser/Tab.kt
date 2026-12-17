@@ -107,12 +107,13 @@ object UrlUtil {
     private val SCHEME = Regex("^[a-zA-Z][a-zA-Z0-9+.-]*:")
 
     /** Turns address-bar input into a URL: either the site the user typed, or a search. */
-    fun fromInput(input: String): String {
+    fun fromInput(input: String, allowLocalSchemes: Boolean = true): String {
         val s = input.trim()
         if (s.isEmpty()) return HOME_URL
         if (s.contains(' ')) return Prefs.searchUrl(s)
-        if (SCHEME.containsMatchIn(s) && (s.startsWith("http") || s.startsWith("file:") || s.startsWith("about:") ||
-                s.startsWith("data:") || s.startsWith("javascript:") || s.startsWith("view-source:"))) return s
+        val local = allowLocalSchemes && (s.startsWith("file:", true) || s.startsWith("about:", true) ||
+            s.startsWith("data:", true) || s.startsWith("javascript:", true) || s.startsWith("view-source:", true))
+        if (SCHEME.containsMatchIn(s) && (s.startsWith("http:", true) || s.startsWith("https:", true) || local)) return s
         if (s.startsWith("localhost") || Patterns.IP_ADDRESS.matcher(s.substringBefore(':').substringBefore('/')).matches())
             return "http://$s"
         val hostPart = s.substringBefore('/').substringBefore('?')

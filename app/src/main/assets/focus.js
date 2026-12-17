@@ -10,6 +10,6 @@ function loud(){var q=quiet;if(!q)return;quiet=null;if(q.__oim==null)q.removeAtt
 addEventListener('pointerdown',function(e){acted=true;if(quiet&&(e.target===quiet||quiet.contains(e.target)))loud()},true);
 addEventListener('keydown',function(){acted=true},true);
 addEventListener('focusin',function(e){var t=e.target;if(acted||!editable(t)||t.getAttribute('inputmode')==='none')return;
-t.__oim=t.getAttribute('inputmode');t.setAttribute('inputmode','none');quiet=t},true);
+loud();t.__oim=t.getAttribute('inputmode');t.setAttribute('inputmode','none');quiet=t},true);
 addEventListener('focusout',function(e){if(e.target===quiet)loud()},true);
 })();
