@@ -775,10 +775,18 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val dropIn = Path(); private val cardOut = Path()
     private var overPx = 0f
 
+    /** The snap wobble fires once per emerge. At rest the neck geometry sits
+     *  right at the join/snap boundary (gap 5dp, maxD = r1 + r2 + 2dp), so a
+     *  wobble's own overshoot re-joined the neck and its return re-snapped it,
+     *  restarting the wobble every spring period (~250ms) forever — the plus
+     *  squash-flickered on a still page. Armed only by [emerge]. */
+    private var wobbleArmed = false
+
     private fun updatePlus() {
         val want = if (plusOn(face)) 1f else 0f
         if (want == dropWant) return
         dropWant = want
+        if (want == 0f) wobbleArmed = false
         removeCallbacks(dripWhenPill)
         when {
             want > 0f -> dripWhenPill.run()
@@ -797,7 +805,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
-    private fun emerge() = spring(DROP, K, 170f, 0.42f)
+    private fun emerge() { wobbleArmed = true; spring(DROP, K, 170f, 0.42f) }
 
     /** Landing on a home tab: the + is pulled back in and drips out again. */
     private var homeKey = -1L
@@ -872,8 +880,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val d = hypot(x2 - x1, y2 - cy)
         val maxD = r1 + r2 + dp(2f)   // snaps before the drop reaches its rest, so it doesn't re-join while wobbling
         if (d >= maxD || d <= abs(r1 - r2)) {
-            // the neck just snapped on the way out: the freed drop wobbles
-            if (was && d >= maxD && dropWant > 0f) { Haptics.tick(plus); spring(WOB, 0f, 520f, 0.22f, from = 0.16f * K) }
+            // the neck just snapped on the way out: the freed drop wobbles,
+            // once per emerge — never re-armed by the wobble itself (above)
+            if (was && d >= maxD && dropWant > 0f && wobbleArmed) {
+                wobbleArmed = false
+                if (abs(dropWob) < 0.02f) { Haptics.tick(plus); spring(WOB, 0f, 520f, 0.22f, from = 0.16f * K) }
+            }
             return
         }
         joined = true
