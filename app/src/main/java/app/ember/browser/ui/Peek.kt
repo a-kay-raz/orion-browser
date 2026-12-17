@@ -33,6 +33,7 @@ class Peek(
     val web: WebView,
     top: Int, bottom: Int,
     chips: List<Triple<Int, String, () -> Unit>>,
+    private val popupMode: Boolean = false,
 ) : FrameLayout(ctx) {
 
     /** 0 dropped, 1 opened as a tab, 2 kept in the background. Called once the card has gone. */
@@ -70,6 +71,7 @@ class Peek(
                     if (max(abs(dx), abs(dy)) <= slop) return false
                     val horiz = abs(dx) > abs(dy)
                     val grab = when {
+                        popupMode && (horiz || dy < 0) -> false
                         downInHead -> true
                         horiz -> !web.canScrollHorizontally(if (dx > 0) -1 else 1)
                         dy > 0 -> web.scrollY == 0 && !web.canScrollVertically(-1)
@@ -162,10 +164,11 @@ class Peek(
     /** The card goes: 0 dropped down, 1 grown into the page, 2 tucked into the pill. */
     fun leave(how: Int, vel: Float = 0f) {
         if (leaving) return
+        val mode = if (popupMode && how != 0) return else how
         leaving = true
         intercepting = false
         scrim.animate().alpha(0f).setDuration(220).start()
-        when (how) {
+        when (mode) {
             0 -> {
                 Haptics.tick(this)
                 lean(false)
@@ -206,16 +209,23 @@ class Peek(
             }
             MotionEvent.ACTION_MOVE -> {
                 vt?.addMovement(e)
-                if (axis == 0 && max(abs(dx), abs(dy)) > slop) axis = if (abs(dx) > abs(dy)) 2 else 1
+                if (axis == 0 && max(abs(dx), abs(dy)) > slop) {
+                    axis = when {
+                        popupMode -> if (abs(dy) > abs(dx) && dy > 0) 1 else 0
+                        abs(dx) > abs(dy) -> 2
+                        else -> 1
+                    }
+                }
                 when (axis) {
                     1 -> {
+                        val cy = if (popupMode) dy.coerceAtLeast(0f) else dy
                         // down follows the finger; up is held back, a hint that it opens
-                        card.translationY = if (dy > 0) dy else dy * 0.35f
-                        val k = if (dy < 0) 1f + (-dy / h) * 0.25f else 1f - dy / h * 0.15f
+                        card.translationY = if (cy > 0) cy else cy * 0.35f
+                        val k = if (cy < 0) 1f + (-cy / h) * 0.25f else 1f - cy / h * 0.15f
                         card.scaleX = k; card.scaleY = k
-                        scrim.alpha = 1f - (dy / h).coerceIn(0f, 1f)
+                        scrim.alpha = 1f - (cy / h).coerceIn(0f, 1f)
                     }
-                    2 -> { card.translationX = dx; card.rotation = dx / 40f; card.alpha = 1f - (abs(dx) / w).coerceIn(0f, 0.6f) }
+                    2 -> if (!popupMode) { card.translationX = dx; card.rotation = dx / 40f; card.alpha = 1f - (abs(dx) / w).coerceIn(0f, 0.6f) }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
@@ -227,8 +237,8 @@ class Peek(
                 when {
                     axis == 0 && e.actionMasked == MotionEvent.ACTION_UP -> {}
                     axis == 1 && (dy > dp(80f) || vy > fling) -> return leave(0, vy)
-                    axis == 1 && (dy < -dp(56f) || vy < -fling) -> return leave(1)
-                    axis == 2 && (abs(dx) > dp(80f) || abs(vx) > fling) -> return leave(2)
+                    !popupMode && axis == 1 && (dy < -dp(56f) || vy < -fling) -> return leave(1)
+                    !popupMode && axis == 2 && (abs(dx) > dp(80f) || abs(vx) > fling) -> return leave(2)
                 }
                 card.spring(Spring.TY, 0f); card.spring(Spring.TX, 0f); card.spring(Spring.ROT, 0f)
                 card.spring(Spring.SCALE_X, 1f); card.spring(Spring.SCALE_Y, 1f); card.spring(Spring.ALPHA, 1f)
