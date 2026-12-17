@@ -243,7 +243,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             return
         }
         card.lens.dark = if (face.big) 0.78f else 0.88f
-        card.lens.bitmap = cardSampler.capture(card, src, if (face.big) 4 else 3)
+        card.lens.bitmap = cardSampler.capture(card, src)
         card.invalidate()
         if (bubble.isShown) { bubble.lens.bitmap = bubbleSampler.capture(bubble, src); bubble.invalidate() }
         if (plus.isShown && plus.alpha > 0.5f) { plus.lens.bitmap = plusSampler.capture(plus, src); plus.invalidate() }

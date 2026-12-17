@@ -15,7 +15,10 @@ html[data-theme=glass] body{background:#000}
 html[data-theme=glass] .w,html[data-theme=glass] .slide,html[data-theme=glass] #pull{
   background:rgba(var(--cardrgb,20,22,29),var(--tint,.30));
   border:1px solid rgba(255,255,255,.25);
-  box-shadow:0 14px 34px #00000080}
+  /* short, faint shadow: a long soft ramp over pure black bands visibly */
+  box-shadow:0 8px 20px rgba(0,0,0,.45)}
+/* no white gradient wash over tab tiles in Glass: it banded over the title */
+html[data-theme=glass] .tb::after{background:none}
 html[data-theme=glass] .slide.note{background:rgba(46,40,20,.92);color:#FFE9A8}
 html[data-theme=glass] #ntools button{background:#ffffff1a}
 /* Paper: cream page with grain and a soft vignette, sepia ink */

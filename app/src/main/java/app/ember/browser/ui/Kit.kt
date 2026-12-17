@@ -86,6 +86,7 @@ object Kit {
         t.post {
             val w = t.paint.measureText(t.text.toString())
             val (a, b) = sky().let { it[0] to it[1] }
+            t.paint.isDither = true   // gradient letters: no contour steps across the word
             t.paint.shader = android.graphics.LinearGradient(0f, 0f, w, t.textSize, a, b, android.graphics.Shader.TileMode.CLAMP)
             t.invalidate()
         }
@@ -337,7 +338,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     private val lensTick = object : Runnable {
         override fun run() {
             if (!col.glass) return
-            val bmp = lensSampler.capture(panel, a.window.decorView, divisor = 4)
+            val bmp = lensSampler.capture(panel, a.window.decorView)
             panel.lens.bitmap = if (lensSampler.uniform) null else bmp
             panel.invalidate()
             if (!lensSampler.uniform) lensHandler.postDelayed(this, 900)

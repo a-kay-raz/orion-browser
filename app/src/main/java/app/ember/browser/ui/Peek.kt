@@ -61,7 +61,7 @@ class Peek(
     private val lensTick = object : Runnable {
         override fun run() {
             if (leaving || !isAttachedToWindow) return
-            val bmp = lensSampler.capture(card, behind, divisor = 4)
+            val bmp = lensSampler.capture(card, behind)
             card.lens.bitmap = if (lensSampler.uniform) null else bmp
             card.invalidate()
             if (!lensSampler.uniform) lensHandler.postDelayed(this, 1200)

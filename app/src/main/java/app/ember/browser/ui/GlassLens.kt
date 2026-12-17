@@ -18,11 +18,17 @@ import android.widget.LinearLayout
 
 /**
  * The one AGSL backdrop lens every floating Glass surface shares (island pill,
- * bubble, plus, bottom sheets, peek card): a throttled, downscaled sample of
- * what is behind the surface, drawn under its clear tint with a shader that
- * warps the sample near the edges — the wavy refraction of the reference
+ * bubble, plus, bottom sheets, peek card): a throttled half-resolution sample
+ * of what is behind the surface, drawn under its clear tint with a shader that
+ * warps the sample near the edges — the refraction of the reference
  * screenshot. Refraction only: no specular shine, no frost wash, at any
  * clarity. The intensity slider drives the warp strength.
+ *
+ * Text banding is designed out: the sample is half resolution (not a third or
+ * quarter, where page text rasterised into stripes), the blur is a smooth
+ * binomial kernel (not a sparse cross of ghost copies), there is no periodic
+ * sine wave, dispersion/vibrancy are faint, and a sub-LSB dither breaks up the
+ * 8-bit steps of the dark tint.
  *
  * Safety is the point: a failed/blank capture, a video surface that will not
  * rasterise, or Android below 13 all degrade to clear tint over the live page
@@ -40,7 +46,7 @@ class LensState {
     /** Edge zone the warp fades over, dp; 0 = half the surface height (pill). */
     var edgeDp = 0f
 
-    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private var shader: Shader? = null
     private val path = Path()
     private val rect = RectF()
@@ -85,7 +91,7 @@ class LensState {
     }
 
     companion object {
-        /** Edge refraction: sample offset grows toward the rim, wavy along it. */
+        /** Edge refraction: sample offset grows smoothly toward the rim. */
         const val AGSL = """
             uniform shader image;
             uniform float2 size;
@@ -96,40 +102,51 @@ class LensState {
                 float e = min(min(xy.x, size.x - xy.x), min(xy.y, size.y - xy.y));
                 float t = 1.0 - clamp(e / max(edge, 1.0), 0.0, 1.0);
                 t = t * t * (3.0 - 2.0 * t);
-                float2 dir = xy - size * 0.5;
-                float2 n = dir / max(length(dir), 1.0);
-                float2 tang = float2(-n.y, n.x);
-                float wave = sin((xy.x * 0.9 + xy.y * 1.7) * 0.055) * 0.22;
-                float2 off = (n + tang * wave) * t * strength;
+                // Elliptical outward normal: continuous around the whole rim, so
+                // the warp has no direction steps (and no sine wave — a periodic
+                // tangential offset printed stripes through the text behind).
+                float2 q = (xy - size * 0.5) / max(size * 0.5, float2(1.0));
+                float2 n = q / max(length(q), 0.001);
+                float2 off = n * t * strength;
                 float2 p = xy + off;
-                // Netvio optical blur (~11dp chrome): wide soft taps, centre stays clearest
-                float bl = 2.0 + t * 5.0;
-                half4 c = image.eval(p) * 0.40
-                    + image.eval(p + float2(bl, 0.0)) * 0.15
-                    + image.eval(p - float2(bl, 0.0)) * 0.15
-                    + image.eval(p + float2(0.0, bl)) * 0.15
-                    + image.eval(p - float2(0.0, bl)) * 0.15;
-                // dispersion 0.22 (Netvio chrome): R/B split along the warp
-                half r = image.eval(p + off * 0.22).r;
-                half b = image.eval(p - off * 0.22).b;
+                // Smooth 3x3 binomial blur (weights 4/2/1 of 16): every tap is
+                // close and weighted, so text softens instead of ghosting into
+                // discrete offset copies the way a sparse cross kernel did.
+                float bl = 1.2 + t * 3.0;
+                half4 c = image.eval(p) * 0.25
+                    + (image.eval(p + float2(bl, 0.0)) + image.eval(p - float2(bl, 0.0))
+                    + image.eval(p + float2(0.0, bl)) + image.eval(p - float2(0.0, bl))) * 0.125
+                    + (image.eval(p + float2(bl, bl)) + image.eval(p + float2(bl, -bl))
+                    + image.eval(p + float2(-bl, bl)) + image.eval(p + float2(-bl, -bl))) * 0.0625;
+                // Faint dispersion only, blended in: a full R/B channel swap at
+                // 0.22 of the warp fringed every letter edge into colour bands.
+                half r = mix(c.r, image.eval(p + off * 0.06).r, 0.5);
+                half b = mix(c.b, image.eval(p - off * 0.06).b, 0.5);
                 half3 col = half3(r, c.g, b);
-                // vibrancy: saturation 1.20, contrast 1.04 (Netvio backdrop matrix)
+                // Gentle vibrancy: Netvio's 1.20 saturation / 1.04 contrast
+                // posterised smooth page gradients into visible steps.
                 half lum = dot(col, half3(0.2126, 0.7152, 0.0722));
-                col = mix(half3(lum), col, 1.20);
-                col = (col - 0.5) * 1.04 + 0.5;
-                // overlay lift toward C4CEE2, kept faint (no shine), + depth: edges darken
-                col = mix(col, half3(0.77, 0.81, 0.89), 0.06);
-                col *= dark * (1.0 - 0.26 * t * t);
-                return half4(col, 1.0);
+                col = mix(half3(lum), col, 1.06);
+                col = (col - 0.5) * 1.01 + 0.5;
+                // Overlay lift toward C4CEE2, kept faint (no shine), + depth: edges darken
+                col = mix(col, half3(0.77, 0.81, 0.89), 0.03);
+                col *= dark * (1.0 - 0.14 * t * t);
+                // Sub-LSB interleaved-gradient dither: breaks the 8-bit contour
+                // bands of the dark tint without visible grain or shine.
+                float ign = fract(52.9829189 * fract(dot(xy, float2(0.06711056, 0.00583715))));
+                col += half3((ign - 0.5) / 255.0);
+                return half4(clamp(col, 0.0, 1.0), 1.0);
             }
         """
     }
 }
 
 /**
- * Samples just [target]'s rectangle out of [source] (the page behind it), at a
- * fraction of the size, by drawing the source into a small bitmap clipped and
- * translated so only that strip rasterises. The source must not contain the
+ * Samples just [target]'s rectangle out of [source] (the page behind it), at
+ * half size, by drawing the source into a small bitmap clipped and
+ * translated so only that strip rasterises. Half size is the floor: at a
+ * third or a quarter the page text itself rasterised into aliased stripes
+ * that no upscale filtering could undo. The source must not contain the
  * target (page container / activity decor behind a dialog sheet), or the
  * sample would feed back into itself.
  *
@@ -145,15 +162,21 @@ class LensSampler {
     /** The last sample was one flat colour (solid screen behind): lens adds nothing. */
     var uniform = false; private set
 
-    fun capture(target: View, source: View, divisor: Int = 3): Bitmap? {
+    fun capture(target: View, source: View, scale: Float = 0.5f): Bitmap? {
         if (broken || !Palette.glass || target.width == 0 || target.height == 0) return null
         return runCatching {
-            val bw = (target.width / divisor).coerceAtLeast(1)
-            val bh = (target.height / divisor).coerceAtLeast(1)
+            // Rounded, not truncated: integer division skewed the aspect by a
+            // pixel or two, and the upscale then stretched text unevenly.
+            val bw = Math.round(target.width * scale).coerceAtLeast(1)
+            val bh = Math.round(target.height * scale).coerceAtLeast(1)
             var b = bmp
             if (b == null || b.isRecycled || b.width != bw || b.height != bh) {
                 b?.recycle()
-                b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                // ARGB_8888 always: RGB_565 anywhere in this path quantises the
+                // dark tint into hard contour bands.
+                b = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888).apply {
+                    setHasMipMap(true)   // smooth minification when sampled warped
+                }
                 bmp = b
             }
             b.eraseColor(Color.TRANSPARENT)
@@ -163,8 +186,11 @@ class LensSampler {
             canvas.scale(bw.toFloat() / target.width, bh.toFloat() / target.height)
             canvas.translate(-(tl[0] - sl[0]).toFloat(), -(tl[1] - sl[1]).toFloat())
             source.draw(canvas)
-            // Validate + flatness in one sparse scan.
+            // Validate + flatness in one sparse scan (step scales with the
+            // sample so the scan cost stays flat at half resolution).
             var opaque = false; var lo = 255; var hi = 0
+            val stepX = (bw / 180).coerceAtLeast(2)
+            val stepY = (bh / 120).coerceAtLeast(2)
             var y = 0
             while (y < bh) {
                 var x = 0
@@ -176,9 +202,9 @@ class LensSampler {
                         if (lum < lo) lo = lum
                         if (lum > hi) hi = lum
                     }
-                    x += 4
+                    x += stepX
                 }
-                y += 2
+                y += stepY
             }
             uniform = opaque && hi - lo < 12
             if (opaque) b else null

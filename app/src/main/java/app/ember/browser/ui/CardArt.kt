@@ -44,9 +44,11 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
         }
     }
 
-    private val fill = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val bloom = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val shape = Paint(Paint.ANTI_ALIAS_FLAG)
+    // Dither on the gradient paints: the Glass card's dark radial glow is a
+    // slow ramp over near-black, exactly where 8-bit output bands hardest.
+    private val fill = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private val bloom = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
+    private val shape = Paint(Paint.ANTI_ALIAS_FLAG or Paint.DITHER_FLAG)
     private val stars = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE }
     private val r = RectF()
     private val p = Path()
