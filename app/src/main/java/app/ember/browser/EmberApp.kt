@@ -14,6 +14,7 @@ class EmberApp : Application() {
         app.ember.browser.ui.Kit.loadFonts(this)
         Prefs.init(this)
         Db.init(this)
+        app.ember.browser.ext.Extensions.init(this)
         Adblock.init(this)
         applyTheme(this)
     }

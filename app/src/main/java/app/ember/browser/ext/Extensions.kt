@@ -1,0 +1,878 @@
+package app.ember.browser.ext
+
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
+import android.net.Uri
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
+import android.webkit.WebView
+import androidx.webkit.JavaScriptExecutionWorld
+import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.ScriptHandler
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
+import app.ember.browser.Tab
+import app.ember.browser.data.Db
+import app.ember.browser.data.ExtRow
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileInputStream
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.Socket
+import java.net.URL
+import java.security.SecureRandom
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import javax.net.ssl.HttpsURLConnection
+import javax.net.ssl.SSLSocket
+import javax.net.ssl.SSLSocketFactory
+
+/**
+ * Extension runtime registry, WebMessageListener RPC bus, isolated-world / PAGE_WORLD attachment,
+ * capped storage snapshots + cross-tab broadcasts, and virtual-origin asset serving.
+ */
+object Extensions {
+
+    private const val ISOLATED_BRIDGE = "__osirisExt"
+    private const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
+    private const val MAX_RESOURCE_BYTES = 4 * 1024 * 1024
+    private const val MAX_PROXIES_PER_TAB_EXT = 32
+    private const val MAX_REDIRECTS = 5
+
+    private val rng = SecureRandom()
+    val PAGE_BRIDGE: String = "_" + randomHex(8)
+
+    private lateinit var appCtx: Context
+    private lateinit var extRoot: File
+    private val main = Handler(Looper.getMainLooper())
+    private val rpcIo: ExecutorService = Executors.newCachedThreadPool()
+
+    /** Test toggle to force PAGE_WORLD fallback even on WebViews supporting isolated worlds. */
+    @Volatile var forcePageWorldFallback: Boolean = false
+
+    var onDocStartStorageChanged: ((String) -> Unit)? = null
+    var onOpenTabRequest: ((url: String, active: Boolean) -> Unit)? = null
+
+    data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
+
+    data class LoadedExt(
+        val row: ExtRow,
+        val secret: String,
+        val kind: String,
+        val namespace: String,
+        val matches: List<String>,
+        val includes: List<String>,
+        val excludes: List<String>,
+        val excludeMatches: List<String>,
+        val runAt: String,
+        val injectInto: String,
+        val noFrames: Boolean,
+        val grants: List<String>,
+        val connects: List<String>,
+        val requires: List<PinnedFile>,
+        val resources: List<PinnedFile>,
+        val webAccessible: List<String>,
+        val warnings: List<String>,
+        val originRules: Set<String>,
+    ) {
+        val runsInPageWorld: Boolean
+            get() = injectInto == "page" || (injectInto != "content" && "unsafeWindow" in grants)
+
+        val allowedAssetPaths: List<String>
+            get() = (webAccessible + resources.map { it.localFile }).distinct()
+    }
+
+    data class MenuCmd(val tabId: Long, val extId: String, val extName: String, val frameKey: String, val cmdId: Int, val label: String)
+
+    data class InstallPreview(
+        val existingId: String?,
+        val sourceUrl: String?,
+        val meta: ExtMeta.ParsedMeta,
+        val requires: List<FetchedRef>,
+        val resources: List<FetchedRef>,
+        val warnings: List<String>,
+    )
+
+    data class FetchedRef(val url: String, val bytes: ByteArray, val sha256: String, val name: String = "")
+
+    private data class LiveProxy(
+        val tabId: Long,
+        val extId: String,
+        val frameKey: String,
+        val isTop: Boolean,
+        val proxy: JavaScriptReplyProxy,
+    )
+
+    private class AttachedState(val tabId: Long, val incognito: Boolean) {
+        val isoHandles = HashMap<String, ScriptHandler>()
+        var pageHandle: ScriptHandler? = null
+        val isolatedWorlds = HashMap<String, Pair<JavaScriptExecutionWorld, String>>()
+        var pageBridgeBound = false
+    }
+
+    private val lock = Any()
+    @Volatile private var loadedList: List<LoadedExt> = emptyList()
+    @Volatile private var byId: Map<String, LoadedExt> = emptyMap()
+    @Volatile private var bySecret: Map<String, LoadedExt> = emptyMap()
+    private val processSecrets = ConcurrentHashMap<String, String>()
+    private val attached = HashMap<WebView, AttachedState>()
+    /** extId -> (frameKey -> LiveProxy) */
+    private val proxies = ConcurrentHashMap<String, ConcurrentHashMap<String, LiveProxy>>()
+    /** tabId -> list of registered menu commands */
+    private val menus = ConcurrentHashMap<Long, MutableList<MenuCmd>>()
+
+    fun init(c: Context) {
+        if (::appCtx.isInitialized) return
+        appCtx = c.applicationContext
+        extRoot = File(appCtx.filesDir, "extensions").apply { mkdirs() }
+        reloadFromDb()
+    }
+
+    fun isIsolatedWorldSupported(): Boolean =
+        !forcePageWorldFallback &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.JS_INJECTION_IN_FRAME_AND_WORLD) &&
+            WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+
+    fun list(): List<LoadedExt> = loadedList
+
+    fun reloadFromDb() {
+        val rows = Db.extensions()
+        val list = ArrayList<LoadedExt>(rows.size)
+        val idMap = HashMap<String, LoadedExt>(rows.size)
+        val secMap = HashMap<String, LoadedExt>(rows.size)
+        for (r in rows) {
+            val sec = processSecrets.getOrPut(r.id) { randomHex(16) }
+            val ext = parseRow(r, sec)
+            list += ext
+            idMap[r.id] = ext
+            secMap[sec] = ext
+        }
+        loadedList = list
+        byId = idMap
+        bySecret = secMap
+    }
+
+    // ---------- Install, update & removal ----------
+
+    /**
+     * Parse script/style and prefetch HTTPS-only @require / @resource assets off the main thread.
+     * Verifies optional `#sha256=` SRI fragments and flags hash changes on updates.
+     */
+    fun prepareInstall(rawText: String, sourceUrl: String? = null, isStyleHint: Boolean = false): InstallPreview {
+        val meta = ExtMeta.parse(rawText, fallbackName = guessName(sourceUrl), isStyleHint = isStyleHint)
+        val warnings = ArrayList<String>(meta.warnings)
+        val existing = findExisting(meta, sourceUrl)
+        val prevReqHashes = existing?.requires?.associate { it.url to it.sha256 }.orEmpty()
+        val prevResHashes = existing?.resources?.associate { it.url to it.sha256 }.orEmpty()
+
+        val fetchedReqs = ArrayList<FetchedRef>(meta.requires.size)
+        for (req in meta.requires) {
+            val data = fetchVerifiedHttps(req.url, MAX_SCRIPT_BYTES, req.expectedSha256)
+            val sha = ExtMeta.sha256Hex(data)
+            val prev = prevReqHashes[req.url]
+            if (prev != null && prev != sha) warnings += "@require content changed since installed version: ${req.url}"
+            fetchedReqs += FetchedRef(req.url, data, sha)
+        }
+
+        val fetchedRes = ArrayList<FetchedRef>(meta.resources.size)
+        for (res in meta.resources) {
+            val data = fetchVerifiedHttps(res.url, MAX_RESOURCE_BYTES, res.expectedSha256)
+            val sha = ExtMeta.sha256Hex(data)
+            val prev = prevResHashes[res.url]
+            if (prev != null && prev != sha) warnings += "@resource '${res.name}' changed since installed version"
+            fetchedRes += FetchedRef(res.url, data, sha, res.name)
+        }
+
+        return InstallPreview(
+            existingId = existing?.row?.id,
+            sourceUrl = sourceUrl,
+            meta = meta,
+            requires = fetchedReqs,
+            resources = fetchedRes,
+            warnings = warnings.distinct(),
+        )
+    }
+
+    /** Commit a prepared preview into filesDir/extensions/<id>/ and Db (preserves ext_storage on update). */
+    fun commitInstall(preview: InstallPreview, incognito: Boolean = false): LoadedExt {
+        val id = preview.existingId ?: randomHex(12)
+        val existing = preview.existingId?.let { byId[it] }
+        val dir = File(extRoot, id).apply { mkdirs() }
+        val now = System.currentTimeMillis()
+        val m = preview.meta
+        val entryName = if (m.kind == "userstyle") "style.user.css" else "script.user.js"
+        File(dir, entryName).writeText(m.body)
+
+        val pinnedReqs = preview.requires.mapIndexed { idx, r ->
+            val fname = "req_${idx}_${r.sha256.take(12)}.js"
+            File(dir, fname).writeBytes(r.bytes)
+            PinnedFile(r.url, r.sha256, fname)
+        }
+        val pinnedRes = preview.resources.mapIndexed { idx, r ->
+            val ext = guessFileExt(r.url)
+            val fname = "res_${idx}_${r.sha256.take(12)}$ext"
+            File(dir, fname).writeBytes(r.bytes)
+            PinnedFile(r.url, r.sha256, fname, r.name)
+        }
+
+        val manifest = JSONObject().apply {
+            put("kind", m.kind)
+            put("namespace", m.namespace)
+            put("author", m.author)
+            put("homepage", m.homepage)
+            put("matches", JSONArray(m.matches))
+            put("includes", JSONArray(m.includes))
+            put("excludes", JSONArray(m.excludes))
+            put("excludeMatches", JSONArray(m.excludeMatches))
+            put("runAt", m.runAt)
+            put("injectInto", m.injectInto)
+            put("noFrames", m.noFrames)
+            put("grants", JSONArray(m.grants))
+            put("connects", JSONArray(m.connects))
+            put("webAccessible", JSONArray(m.webAccessible))
+            put("warnings", JSONArray(preview.warnings))
+            put("requires", JSONArray(pinnedReqs.map { JSONObject().put("url", it.url).put("sha256", it.sha256).put("file", it.localFile) }))
+            put("resources", JSONArray(pinnedRes.map { JSONObject().put("name", it.name).put("url", it.url).put("sha256", it.sha256).put("file", it.localFile) }))
+        }.toString()
+
+        val row = ExtRow(
+            id = id, kind = m.kind, name = m.name, version = m.version,
+            description = m.description, sourceUrl = preview.sourceUrl ?: existing?.row?.sourceUrl,
+            enabled = existing?.row?.enabled ?: true,
+            incognito = existing?.row?.incognito ?: incognito,
+            manifestJson = manifest, entryPath = entryName,
+            installedAt = existing?.row?.installedAt ?: now, updatedAt = now,
+        )
+        Db.upsertExtension(row)
+        reloadFromDb()
+        return byId.getValue(id)
+    }
+
+    /** Convenience for local text imports / tests (blocking for @require/@resource; call off main thread). */
+    fun installFromText(rawText: String, sourceUrl: String? = null, isStyleHint: Boolean = false, incognito: Boolean = false): LoadedExt =
+        commitInstall(prepareInstall(rawText, sourceUrl, isStyleHint), incognito)
+
+    fun setEnabled(id: String, enabled: Boolean) {
+        Db.setExtensionEnabled(id, enabled)
+        reloadFromDb()
+    }
+
+    fun setIncognito(id: String, incognito: Boolean) {
+        Db.setExtensionIncognito(id, incognito)
+        reloadFromDb()
+    }
+
+    fun uninstall(id: String) {
+        Db.deleteExtension(id)
+        processSecrets.remove(id)
+        proxies.remove(id)
+        menus.values.forEach { list -> synchronized(list) { list.removeAll { it.extId == id } } }
+        File(extRoot, id).deleteRecursively()
+        reloadFromDb()
+    }
+
+    // ---------- WebView attachment, refresh & lifecycle ----------
+
+    fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
+        synchronized(lock) {
+            detachLocked(w, clearMenus = false)
+            val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
+            if (active.isEmpty()) return
+
+            val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            if (!webMsgOk) return
+
+            val state = AttachedState(tab.id, tab.incognito)
+            val useIso = isIsolatedWorldSupported()
+            val isoExts = if (useIso) active.filter { !it.runsInPageWorld } else emptyList()
+            val pageExts = if (useIso) active.filter { it.runsInPageWorld } else active
+
+            for (ext in isoExts) {
+                val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
+                val spec = buildSpec(ext) ?: continue
+                val js = ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
+                WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, ext.originRules, world, makeListener(tab.id, tab.incognito, expectedExt = ext))
+                state.isolatedWorlds[ext.row.id] = world to ISOLATED_BRIDGE
+                runCatching {
+                    state.isoHandles[ext.row.id] = WebViewCompat.addJavaScriptOnEvent(w, js, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, ext.originRules, world)
+                }
+            }
+
+            if (pageExts.isNotEmpty()) {
+                val specs = pageExts.mapNotNull { buildSpec(it) }
+                if (specs.isNotEmpty()) {
+                    val js = ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = specs)
+                    WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, expectedExt = null))
+                    state.pageBridgeBound = true
+                    if (docStartSupported) {
+                        runCatching {
+                            state.pageHandle = WebViewCompat.addDocumentStartJavaScript(w, js, setOf("*"))
+                        }
+                    } else {
+                        w.evaluateJavascript(js, null)
+                    }
+                }
+            }
+            attached[w] = state
+        }
+    }
+
+    /** Fallback evaluation when WebView lacks DOCUMENT_START_SCRIPT. */
+    fun onFallbackPageCommit(w: WebView, tab: Tab) {
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
+        if (active.isEmpty()) return
+        val specs = active.mapNotNull { buildSpec(it) }
+        if (specs.isEmpty()) return
+        w.evaluateJavascript(ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = specs), null)
+    }
+
+    fun onPageStarted(tab: Tab) {
+        menus[tab.id]?.let { list -> synchronized(list) { list.clear() } }
+    }
+
+    fun detach(w: WebView) {
+        synchronized(lock) {
+            detachLocked(w, clearMenus = true)
+        }
+    }
+
+    fun onTabClosed(tabId: Long) {
+        menus.remove(tabId)
+        for (extMap in proxies.values) {
+            extMap.entries.removeIf { it.value.tabId == tabId }
+        }
+    }
+
+    /** Refresh script handlers & listeners cleanly across live tabs (never throws IllegalArgumentException). */
+    fun refresh(tabs: List<Tab>, docStartSupported: Boolean) {
+        synchronized(lock) {
+            tabs.forEach { t ->
+                val w = t.webView ?: return@forEach
+                attach(w, t, docStartSupported)
+            }
+        }
+    }
+
+    /**
+     * Refresh ONLY registered ScriptHandlers for [extId] after a `document-start` storage mutation,
+     * keeping live WebMessageListeners and active reply proxies intact on open pages.
+     */
+    fun refreshStorageScripts(extId: String, tabs: List<Tab>, docStartSupported: Boolean) {
+        synchronized(lock) {
+            val ext = byId[extId] ?: return
+            if (!ext.row.enabled) return
+            val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            if (!webMsgOk) return
+            val useIso = isIsolatedWorldSupported()
+            tabs.forEach { t ->
+                val w = t.webView ?: return@forEach
+                if (t.incognito && !ext.row.incognito) return@forEach
+                val st = attached[w] ?: return@forEach
+                if (useIso && !ext.runsInPageWorld) {
+                    st.isoHandles.remove(ext.row.id)?.let { runCatching { it.remove() } }
+                    val world = st.isolatedWorlds[ext.row.id]?.first
+                        ?: WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
+                    val spec = buildSpec(ext) ?: return@forEach
+                    val js = ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
+                    runCatching {
+                        st.isoHandles[ext.row.id] = WebViewCompat.addJavaScriptOnEvent(
+                            w, js, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, ext.originRules, world
+                        )
+                    }
+                } else {
+                    st.pageHandle?.let { runCatching { it.remove() } }
+                    st.pageHandle = null
+                    val pageExts = loadedList.filter { it.row.enabled && (!t.incognito || it.row.incognito) && (!useIso || it.runsInPageWorld) }
+                    val specs = pageExts.mapNotNull { buildSpec(it) }
+                    if (specs.isNotEmpty() && docStartSupported) {
+                        val js = ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = specs)
+                        runCatching { st.pageHandle = WebViewCompat.addDocumentStartJavaScript(w, js, setOf("*")) }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun detachLocked(w: WebView, clearMenus: Boolean) {
+        val prev = attached.remove(w) ?: return
+        prev.isoHandles.values.forEach { runCatching { it.remove() } }
+        prev.isoHandles.clear()
+        prev.pageHandle?.let { runCatching { it.remove() } }
+        prev.pageHandle = null
+        prev.isolatedWorlds.values.forEach { (world, name) ->
+            runCatching { WebViewCompat.removeWebMessageListener(w, world, name) }
+        }
+        prev.isolatedWorlds.clear()
+        if (prev.pageBridgeBound) {
+            runCatching { WebViewCompat.removeWebMessageListener(w, PAGE_BRIDGE) }
+        }
+        if (clearMenus) {
+            menus.remove(prev.tabId)
+            for (extMap in proxies.values) {
+                extMap.entries.removeIf { it.value.tabId == prev.tabId }
+            }
+        }
+    }
+
+    fun menuCommands(tabId: Long): List<MenuCmd> =
+        menus[tabId]?.let { list -> synchronized(list) { list.toList() } } ?: emptyList()
+
+    fun invokeMenuCommand(cmd: MenuCmd) {
+        val ext = byId[cmd.extId] ?: return
+        val lp = proxies[cmd.extId]?.get(cmd.frameKey) ?: return
+        val msg = JSONObject().put("sec", ext.secret).put("push", "menuInvoke").put("cmdId", cmd.cmdId).toString()
+        main.post { runCatching { lp.proxy.postMessage(msg) } }
+    }
+
+    /** True if toggling/updating [extId] affects any currently open web tab (to hint a reload). */
+    fun affectsOpenTabs(tabs: List<Tab>, extId: String): Boolean {
+        val ext = byId[extId] ?: return false
+        return tabs.any { t ->
+            val u = t.url
+            (!t.incognito || ext.row.incognito) && u.startsWith("http") &&
+                ExtMeta.matchesUrl(u, ext.matches, ext.includes, ext.excludes, ext.excludeMatches)
+        }
+    }
+
+    // ---------- Virtual Origin Asset Serving ----------
+
+    /** Intercept `https://<id>.ext.osiris.invalid/...` BEFORE Adblock. */
+    fun intercept(req: WebResourceRequest, incognito: Boolean): WebResourceResponse? {
+        val u = req.url ?: return null
+        if (!"https".equals(u.scheme, ignoreCase = true)) return null
+        val host = u.host?.lowercase(Locale.US) ?: return null
+        if (!host.endsWith(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)) return null
+
+        val id = host.removeSuffix(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)
+        val ext = byId[id]
+        if (ext == null || !ext.row.enabled || (incognito && !ext.row.incognito)) {
+            return emptyResp(404, "Not Found")
+        }
+
+        val rel = ExtMeta.safeAssetRelPath(u.path, ext.allowedAssetPaths)
+            ?: return emptyResp(404, "Not Found")
+
+        // Best-effort Origin/Referer sanity check (never relied on as a sole security boundary;
+        // capability rests on unguessable IDs + explicit allowedAssetPaths).
+        val hdrOrigin = req.requestHeaders["Origin"] ?: req.requestHeaders["origin"]
+        if (hdrOrigin != null && hdrOrigin != "null") {
+            val ownOrigin = "https://$host"
+            if (!hdrOrigin.equals(ownOrigin, ignoreCase = true) &&
+                !ExtMeta.matchesUrl("$hdrOrigin/", ext.matches, ext.includes, ext.excludes, ext.excludeMatches)
+            ) {
+                return emptyResp(403, "Forbidden")
+            }
+        }
+
+        val extDir = File(extRoot, id).canonicalFile
+        val target = File(extDir, rel).canonicalFile
+        if (!target.path.startsWith(extDir.path + File.separator) || !target.isFile) {
+            return emptyResp(404, "Not Found")
+        }
+        val (mime, encoding) = mimeForPath(rel)
+        val headers = mapOf(
+            "Cache-Control" to "no-store",
+            "X-Content-Type-Options" to "nosniff",
+            "Access-Control-Allow-Origin" to "*",
+        )
+        return runCatching {
+            WebResourceResponse(mime, encoding, 200, "OK", headers, FileInputStream(target))
+        }.getOrNull() ?: emptyResp(500, "Read Error")
+    }
+
+    // ---------- WebMessageListener RPC & Push ----------
+
+    private fun makeListener(
+        tabId: Long,
+        incognito: Boolean,
+        expectedExt: LoadedExt?,
+    ) = WebViewCompat.WebMessageListener { view, msg, sourceOrigin, isMainFrame, replyProxy ->
+        if (msg.type != androidx.webkit.WebMessageCompat.TYPE_STRING) return@WebMessageListener
+        val raw = msg.data ?: return@WebMessageListener
+        val obj = runCatching { JSONObject(raw) }.getOrNull() ?: return@WebMessageListener
+        val callId = obj.optLong("id", 0L)
+        val sec = obj.optString("sec", "")
+        val op = obj.optString("op", "")
+        val args = obj.optJSONObject("args") ?: JSONObject()
+
+        // Derive extension strictly from Kotlin listener / secret map — NEVER from any JS-supplied extId.
+        val ext = if (expectedExt != null) {
+            if (sec != expectedExt.secret) return@WebMessageListener
+            expectedExt
+        } else {
+            bySecret[sec] ?: return@WebMessageListener
+        }
+        if (!ext.row.enabled || (incognito && !ext.row.incognito)) return@WebMessageListener
+
+        val pageUrl = args.optString("url").takeIf { it.isNotEmpty() } ?: "$sourceOrigin/"
+        val originStr = sourceOrigin.toString()
+        if (originStr != "null" && originStr.startsWith("http")) {
+            val checkUrl = if (pageUrl.startsWith(originStr)) pageUrl else "$originStr/"
+            if (!ExtMeta.matchesUrl(checkUrl, ext.matches, ext.includes, ext.excludes, ext.excludeMatches)) {
+                replyErr(replyProxy, callId, "Origin not permitted")
+                return@WebMessageListener
+            }
+        }
+
+        val frameKey = "$tabId:${replyProxy.hashCode()}"
+        when (op) {
+            "hello" -> {
+                val isTop = isMainFrame && args.optBoolean("isTop", isMainFrame)
+                val extProxies = proxies.getOrPut(ext.row.id) { ConcurrentHashMap() }
+                if (isTop) extProxies.entries.removeIf { it.value.tabId == tabId }
+                val perTabCount = extProxies.values.count { it.tabId == tabId }
+                if (perTabCount >= MAX_PROXIES_PER_TAB_EXT) {
+                    extProxies.entries.firstOrNull { it.value.tabId == tabId }?.let { extProxies.remove(it.key) }
+                }
+                extProxies[frameKey] = LiveProxy(tabId, ext.row.id, frameKey, isTop, replyProxy)
+                if (isTop) menus[tabId]?.let { list -> synchronized(list) { list.removeAll { it.extId == ext.row.id } } }
+
+                if (args.optBoolean("wantSnap", false)) {
+                    rpcIo.execute {
+                        val (snapJson, trunc) = ExtMeta.capStorageSnapshot(Db.extGet(ext.row.id))
+                        val res = JSONObject().put("snap", JSONObject(snapJson)).put("trunc", trunc)
+                        replyOk(replyProxy, callId, res)
+                    }
+                } else {
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            }
+
+            "storage.get" -> if (hasAnyGrant(ext, "GM_getValue", "GM.getValue")) {
+                val k = args.optString("key")
+                rpcIo.execute {
+                    val m = Db.extGet(ext.row.id, listOf(k))
+                    val res = JSONObject().put("found", m.containsKey(k))
+                    if (m.containsKey(k)) res.put("val", decodeJsonVal(m.getValue(k)))
+                    replyOk(replyProxy, callId, res)
+                }
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "storage.list" -> if (hasAnyGrant(ext, "GM_listValues", "GM.listValues")) {
+                rpcIo.execute {
+                    val keys = Db.extGet(ext.row.id).keys.toList()
+                    replyOk(replyProxy, callId, JSONObject().put("keys", JSONArray(keys)))
+                }
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "storage.set" -> if (hasAnyGrant(ext, "GM_setValue", "GM.setValue")) {
+                val k = args.optString("key")
+                val vj = args.optString("valueJson", "null")
+                rpcIo.execute {
+                    Db.extSet(ext.row.id, mapOf(k to vj))
+                    broadcastStorageDelta(ext, replyProxy, k, vj, deleted = false)
+                    if (ext.runAt == "document-start") onDocStartStorageChanged?.invoke(ext.row.id)
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "storage.del" -> if (hasAnyGrant(ext, "GM_deleteValue", "GM.deleteValue")) {
+                val k = args.optString("key")
+                rpcIo.execute {
+                    Db.extRemove(ext.row.id, listOf(k))
+                    broadcastStorageDelta(ext, replyProxy, k, null, deleted = true)
+                    if (ext.runAt == "document-start") onDocStartStorageChanged?.invoke(ext.row.id)
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "menu.register" -> if (hasAnyGrant(ext, "GM_registerMenuCommand", "GM.registerMenuCommand")) {
+                val cmdId = args.optInt("cmdId")
+                val label = args.optString("label").take(80)
+                val list = menus.getOrPut(tabId) { ArrayList() }
+                synchronized(list) {
+                    list.removeAll { it.extId == ext.row.id && it.cmdId == cmdId && it.frameKey == frameKey }
+                    list += MenuCmd(tabId, ext.row.id, ext.row.name, frameKey, cmdId, label)
+                }
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "menu.unregister" -> if (hasAnyGrant(ext, "GM_unregisterMenuCommand")) {
+                val cmdId = args.optInt("cmdId")
+                menus[tabId]?.let { list ->
+                    synchronized(list) { list.removeAll { it.extId == ext.row.id && it.cmdId == cmdId && it.frameKey == frameKey } }
+                }
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            }
+
+            "tabs.open" -> if (hasAnyGrant(ext, "GM_openInTab", "GM.openInTab")) {
+                val target = args.optString("url")
+                if (target.startsWith("http://") || target.startsWith("https://")) {
+                    val active = args.optBoolean("active", true)
+                    main.post { onOpenTabRequest?.invoke(target, active) }
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                } else replyErr(replyProxy, callId, "Invalid URL scheme")
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "clip.set" -> if (hasAnyGrant(ext, "GM_setClipboard", "GM.setClipboard")) {
+                val txt = args.optString("text")
+                main.post {
+                    val cm = view.context.getSystemService(ClipboardManager::class.java)
+                    cm?.setPrimaryClip(ClipData.newPlainText(ext.row.name, txt))
+                }
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Grant missing")
+
+            "http.fetch" -> {
+                // Commit 3 wires hardened GM_xmlhttpRequest here.
+                replyErr(replyProxy, callId, "GM_xmlhttpRequest enabled in Commit 3")
+            }
+
+            else -> replyErr(replyProxy, callId, "Unknown op")
+        }
+    }
+
+    private fun broadcastStorageDelta(ext: LoadedExt, sender: JavaScriptReplyProxy, key: String, valueJson: String?, deleted: Boolean) {
+        val map = proxies[ext.row.id] ?: return
+        val msg = JSONObject().put("sec", ext.secret).put("push", "storageDelta")
+            .put("key", key).put("del", deleted)
+        if (!deleted && valueJson != null) msg.put("vj", valueJson)
+        val payload = msg.toString()
+        val targets = map.values.filter { it.proxy !== sender }.map { it.proxy }
+        if (targets.isEmpty()) return
+        main.post {
+            targets.forEach { p -> runCatching { p.postMessage(payload) } }
+        }
+    }
+
+    private fun replyOk(proxy: JavaScriptReplyProxy, callId: Long, res: JSONObject) {
+        if (callId == 0L) return
+        val msg = JSONObject().put("replyId", callId).put("res", res).toString()
+        main.post { runCatching { proxy.postMessage(msg) } }
+    }
+
+    private fun replyErr(proxy: JavaScriptReplyProxy, callId: Long, err: String) {
+        if (callId == 0L) return
+        val msg = JSONObject().put("replyId", callId).put("err", err).toString()
+        main.post { runCatching { proxy.postMessage(msg) } }
+    }
+
+    // ---------- Helpers & Verified HTTPS Fetcher ----------
+
+    private fun hasAnyGrant(ext: LoadedExt, vararg names: String): Boolean =
+        names.any { it in ext.grants }
+
+    private fun decodeJsonVal(json: String): Any? =
+        runCatching { JSONObject("{\"v\":$json}").get("v") }.getOrNull()
+
+    private fun buildSpec(ext: LoadedExt): ExtMeta.WrapperSpec? {
+        val dir = File(extRoot, ext.row.id)
+        val entryFile = File(dir, ext.row.entryPath)
+        if (!entryFile.isFile) return null
+        val body = entryFile.readText()
+        val codeSb = StringBuilder(body.length + 1024)
+        for (req in ext.requires) {
+            val rf = File(dir, req.localFile)
+            if (rf.isFile) codeSb.append(rf.readText()).append("\n;\n")
+        }
+        if (ext.kind == "userstyle") {
+            codeSb.append(ExtMeta.sanitizeCssToJs(body))
+        } else {
+            codeSb.append(body)
+        }
+        val resMap = LinkedHashMap<String, Pair<String, String>>(ext.resources.size)
+        for (res in ext.resources) {
+            val rf = File(dir, res.localFile)
+            val txt = if (rf.isFile && rf.length() <= 512 * 1024) rf.readText() else ""
+            val vUrl = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/${res.localFile}"
+            resMap[res.name] = txt to vUrl
+        }
+        val (snap, trunc) = if (ext.runAt == "document-start") {
+            ExtMeta.capStorageSnapshot(Db.extGet(ext.row.id))
+        } else "{}" to false
+
+        return ExtMeta.WrapperSpec(
+            id = ext.row.id,
+            secret = ext.secret,
+            name = ext.row.name,
+            version = ext.row.version,
+            namespace = ext.namespace,
+            matches = ext.matches,
+            includes = ext.includes,
+            excludes = ext.excludes,
+            excludeMatches = ext.excludeMatches,
+            runAt = ext.runAt,
+            noFrames = ext.noFrames,
+            grants = ext.grants,
+            connects = ext.connects,
+            resources = resMap,
+            initSnapshotJson = snap,
+            initTruncated = trunc,
+            codeWithRequires = codeSb.toString(),
+        )
+    }
+
+    private fun parseRow(r: ExtRow, secret: String): LoadedExt {
+        val m = runCatching { JSONObject(r.manifestJson) }.getOrElse { JSONObject() }
+        fun strList(key: String): List<String> {
+            val a = m.optJSONArray(key) ?: return emptyList()
+            return (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+        }
+        val matches = strList("matches")
+        val includes = strList("includes")
+        val reqs = m.optJSONArray("requires")?.let { a ->
+            (0 until a.length()).map { i ->
+                val o = a.getJSONObject(i)
+                PinnedFile(o.getString("url"), o.getString("sha256"), o.getString("file"))
+            }
+        } ?: emptyList()
+        val ress = m.optJSONArray("resources")?.let { a ->
+            (0 until a.length()).map { i ->
+                val o = a.getJSONObject(i)
+                PinnedFile(o.getString("url"), o.getString("sha256"), o.getString("file"), o.getString("name"))
+            }
+        } ?: emptyList()
+
+        return LoadedExt(
+            row = r, secret = secret,
+            kind = m.optString("kind", r.kind),
+            namespace = m.optString("namespace", ""),
+            matches = matches, includes = includes,
+            excludes = strList("excludes"), excludeMatches = strList("excludeMatches"),
+            runAt = m.optString("runAt", "document-idle"),
+            injectInto = m.optString("injectInto", "auto"),
+            noFrames = m.optBoolean("noFrames", false),
+            grants = strList("grants"), connects = strList("connects"),
+            requires = reqs, resources = ress,
+            webAccessible = strList("webAccessible"), warnings = strList("warnings"),
+            originRules = ExtMeta.originRulesFor(matches, includes),
+        )
+    }
+
+    private fun findExisting(meta: ExtMeta.ParsedMeta, sourceUrl: String?): LoadedExt? {
+        if (!sourceUrl.isNullOrBlank()) {
+            loadedList.firstOrNull { it.row.sourceUrl == sourceUrl }?.let { return it }
+        }
+        return loadedList.firstOrNull { it.row.name == meta.name && it.namespace == meta.namespace }
+    }
+
+    /**
+     * HTTPS-only fetcher with manual redirect checks, DNS resolution pinned to verified public IPs,
+     * size/time caps, and optional SHA-256 verification.
+     */
+    fun fetchVerifiedHttps(url: String, maxBytes: Int, expectedSha256: String? = null): ByteArray {
+        var curUrl = url
+        for (hop in 0..MAX_REDIRECTS) {
+            val u = URL(curUrl)
+            if (!"https".equals(u.protocol, ignoreCase = true)) {
+                throw SecurityException("Only HTTPS URLs are permitted: $curUrl")
+            }
+            val host = u.host ?: throw SecurityException("Missing host")
+            val addrs = InetAddress.getAllByName(host)
+            if (addrs.isEmpty() || addrs.any { ExtMeta.isBlockedIp(it.address) }) {
+                throw SecurityException("Blocked private or invalid IP for $host")
+            }
+            val pinned = addrs[0]
+            val conn = (u.openConnection() as HttpsURLConnection).apply {
+                instanceFollowRedirects = false
+                connectTimeout = 10_000
+                readTimeout = 15_000
+                sslSocketFactory = PinnedIpSslFactory(HttpsURLConnection.getDefaultSSLSocketFactory(), pinned)
+                setRequestProperty("User-Agent", "OSIRIS-Extensions")
+            }
+            try {
+                val code = conn.responseCode
+                if (code in 300..399) {
+                    val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Empty redirect")
+                    curUrl = URL(u, loc).toString()
+                    continue
+                }
+                if (code !in 200..299) throw IllegalStateException("HTTP $code for $curUrl")
+                val declared = conn.contentLengthLong
+                if (declared > maxBytes) throw SecurityException("Payload exceeds limit ($maxBytes bytes)")
+                val bytes = conn.inputStream.use { inp ->
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > maxBytes) throw SecurityException("Payload exceeds limit ($maxBytes bytes)")
+                        out.write(buf, 0, n)
+                    }
+                    out.toByteArray()
+                }
+                if (expectedSha256 != null) {
+                    val got = ExtMeta.sha256Hex(bytes)
+                    if (!got.equals(expectedSha256, ignoreCase = true)) {
+                        throw SecurityException("SHA-256 mismatch for $url")
+                    }
+                }
+                return bytes
+            } finally {
+                conn.disconnect()
+            }
+        }
+        throw IllegalStateException("Too many redirects for $url")
+    }
+
+    /** SSLSocketFactory that connects any socket (even 0-arg createSocket() from platform OkHttp) strictly to [pinnedIp]. */
+    private class PinnedIpSslFactory(
+        private val base: SSLSocketFactory,
+        private val pinnedIp: InetAddress,
+    ) : SSLSocketFactory() {
+        override fun getDefaultCipherSuites(): Array<String> = base.defaultCipherSuites
+        override fun getSupportedCipherSuites(): Array<String> = base.supportedCipherSuites
+        override fun createSocket(): Socket = object : Socket() {
+            override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
+                val port = (endpoint as? InetSocketAddress)?.port ?: 443
+                super.connect(InetSocketAddress(pinnedIp, port), timeout)
+            }
+        }
+        override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket =
+            base.createSocket(s, host, port, autoClose)
+        override fun createSocket(host: String, port: Int): Socket = connectPinned(host, port)
+        override fun createSocket(host: String, port: Int, localHost: InetAddress?, localPort: Int): Socket = connectPinned(host, port)
+        override fun createSocket(host: InetAddress?, port: Int): Socket = connectPinned(host?.hostName ?: pinnedIp.hostAddress ?: "", port)
+        override fun createSocket(address: InetAddress?, port: Int, localAddress: InetAddress?, localPort: Int): Socket =
+            connectPinned(address?.hostName ?: pinnedIp.hostAddress ?: "", port)
+
+        private fun connectPinned(host: String, port: Int): Socket {
+            val raw = Socket()
+            raw.connect(InetSocketAddress(pinnedIp, port), 10_000)
+            return (base.createSocket(raw, host, port, true) as SSLSocket)
+        }
+    }
+
+    private fun emptyResp(code: Int, reason: String) =
+        WebResourceResponse("text/plain", "utf-8", code, reason, emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+    private fun mimeForPath(rel: String): Pair<String, String?> = when (rel.substringAfterLast('.', "").lowercase(Locale.US)) {
+        "html", "htm" -> "text/html" to "utf-8"
+        "js", "mjs" -> "application/javascript" to "utf-8"
+        "css" -> "text/css" to "utf-8"
+        "json" -> "application/json" to "utf-8"
+        "svg" -> "image/svg+xml" to "utf-8"
+        "png" -> "image/png" to null
+        "jpg", "jpeg" -> "image/jpeg" to null
+        "webp" -> "image/webp" to null
+        "woff2" -> "font/woff2" to null
+        else -> "application/octet-stream" to null
+    }
+
+    private fun guessName(sourceUrl: String?): String =
+        runCatching { Uri.parse(sourceUrl).lastPathSegment }.getOrNull()?.substringBefore('.')?.takeIf { it.isNotBlank() } ?: "Script"
+
+    private fun guessFileExt(url: String): String {
+        val seg = url.substringBefore('?').substringBefore('#').substringAfterLast('/', "")
+        val dot = seg.lastIndexOf('.')
+        if (dot <= 0) return ".bin"
+        val e = seg.substring(dot).lowercase(Locale.US)
+        return if (e.length in 2..6 && e.drop(1).all { it.isLetterOrDigit() }) e else ".bin"
+    }
+
+    private fun randomHex(byteLen: Int): String =
+        ByteArray(byteLen).also { rng.nextBytes(it) }.joinToString("") { "%02x".format(it) }
+}
