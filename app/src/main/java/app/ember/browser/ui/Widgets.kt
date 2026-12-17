@@ -54,40 +54,33 @@ object Palette {
     /** Base colour of the tab cards (their glow sits on it). */
     var CARD = 0xFF151517.toInt(); private set
 
-    /** Glass clarity 0..100 (Settings slider): higher = lighter tint + stronger lens
-     *  warp, inside a safe band — page text behind never reads through at any setting. */
+    /** Glass clarity 0..100 (Settings slider): higher = lighter tint + stronger drawn
+     *  reflection. Tints stay fully opaque at every setting, so no page text can
+     *  bleed through the glass — there is no backdrop sampling at all. */
     var clarity = 50; private set
     val glass get() = theme == Theme.GLASS
     /**
-     * Glass clarity material: clear glass, no frost, no shine. The slider drives
-     * tint opacity/lightness (and the AGSL lens refraction) only — the edge is a
-     * fixed hairline at every setting, never a bright band. Overlap rule still
-     * holds everywhere at every setting: even at 100 every tint stays dark and
-     * near-opaque enough (with the lens sample heavily blurred + darkened) that
-     * page text behind never reads through — only a faint glow of colour does.
-     * 0 = darkest smoked glass; 100 = lightest tint the safe band allows.
+     * Glass clarity material: clear liquid glass, drawn only — no frost, no shine,
+     * and NO backdrop sampling, so text behind can never bleed through. Every tint
+     * is fully opaque; the slider drives tint lightness + the drawn reflection
+     * strength (Glass drawable) only. The edge is a fixed hairline at every
+     * setting, never a bright band. 0 = darkest smoked glass; 100 = lightest.
      */
-    fun alphaFor(c: Int) = 0.98f - c.coerceIn(0, 100) / 100f * 0.03f   // cards: 0.98 → 0.95
     private fun tintChan(c: Int, lo: Int, hi: Int): Int {
         val f = c.coerceIn(0, 100) / 100f; return (lo + (hi - lo) * f * f).toInt()
     }
     /**
      * Dark material for surfaces floating over a page (island pill, bubble, plus):
-     * dark clear glass — the page behind must NOT read through it. The tint is
-     * near-opaque (0.95 at 0, 0.91 at the default 50, 0.87 at 100) and the AGSL
-     * lens sample under it is heavily blurred + darkened (GlassLens), so all that
-     * survives is a faint glow of the page's colour, never letter shapes. Stacked
-     * tab cards keep [glassCard]'s even darker band (overlap rule).
+     * fully opaque dark clear glass — nothing behind it can show through, at any
+     * clarity, on any page. Stacked tab cards keep [glassCard]'s darker band.
      */
-    fun clearAlphaFor(c: Int): Float = 0.95f - c.coerceIn(0, 100) / 100f * 0.08f  // 0.95 → 0.87
     // Netvio glaze hue; lightness rises with clarity so the slider reads clearly
-    fun glassClear(c: Int = clarity): Int = argb(clearAlphaFor(c), tintChan(c, 14, 34), tintChan(c, 16, 38), tintChan(c, 22, 50))
-    /** Expanded pill faces + sheets + peek: the darkest band — menus and text fields
-     *  sit on it, so page text behind must be gone entirely: 0.98 → 0.965 at 50 → 0.95.
-     *  Sheets sample only a tiny heavily-blurred reflection under this (Kit.Sheet). */
-    fun glassBig(c: Int = clarity): Int = argb(0.98f - c.coerceIn(0, 100) / 100f * 0.03f, tintChan(c, 15, 30), tintChan(c, 17, 34), tintChan(c, 24, 44))
-    fun glassCard(c: Int = clarity): Int = argb(alphaFor(c), 18, 20, 27)
-    fun glassIncog(c: Int = clarity) = argb(0.97f - c.coerceIn(0, 100) / 100f * 0.04f, tintChan(c, 32, 48), tintChan(c, 23, 38), tintChan(c, 44, 80))
+    fun glassClear(c: Int = clarity): Int = argb(1f, tintChan(c, 14, 34), tintChan(c, 16, 38), tintChan(c, 22, 50))
+    /** Expanded pill faces + sheets + peek: the darkest band — menus and text
+     *  fields sit on it; fully opaque, page text behind is gone entirely. */
+    fun glassBig(c: Int = clarity): Int = argb(1f, tintChan(c, 15, 30), tintChan(c, 17, 34), tintChan(c, 24, 44))
+    fun glassCard(c: Int = clarity): Int = argb(1f, tintChan(c, 18, 26), tintChan(c, 20, 29), tintChan(c, 27, 38))
+    fun glassIncog(c: Int = clarity) = argb(1f, tintChan(c, 32, 48), tintChan(c, 23, 38), tintChan(c, 44, 80))
     /** The one glass edge: a thin uniform hairline, same at every clarity. */
     const val EDGE = 0x33FFFFFF
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
@@ -123,10 +116,9 @@ object Palette {
                 SOLID_BIG = 0xFFF1E6CC.toInt(); CARD = 0xFFF7EEDA.toInt(); ACCENT = 0xFF111111.toInt()
             }
             Theme.GLASS -> {
-                // Dark glass on pure black: SOLID is the dark tint for surfaces floating
-                // over a page (pill, bubble, plus — near-opaque, lens sample blurred +
-                // darkened under it, so page text never reads through), CARD and
-                // SOLID_BIG are darker still (overlap rule / menu sheets).
+                // Dark glass on pure black: SOLID is the fully opaque dark tint for
+                // surfaces floating over a page (pill, bubble, plus — nothing behind
+                // can bleed through), CARD and SOLID_BIG are darker still.
                 // No milky frost wash and no shine: dark tint + hairline edge only.
                 SOLID = glassClear(); BORDER = 0x33FFFFFF
                 RAISED = 0x24C4CEE2
@@ -179,19 +171,18 @@ fun View.clipRound(radiusPx: Float) {
 }
 
 /**
- * Dark glass: a plain dark near-opaque tint and ONE thin uniform
- * hairline edge so the shape reads — no frost wash, no bright band, no corner
- * shine, at any clarity. Surfaces floating over a page (pill, bubble, plus,
- * peek) additionally sample what is behind them, heavily blurred + darkened
- * and refracted at their edges (shared AGSL lens, GlassLens.kt) — page text
- * behind never reads through; sheets sample nothing. Surfaces over solid
- * black (tab cards, settings, downloads) get this hairline plus their dark
- * tint — sampling black would refract nothing. Light styles get a hairline border instead.
+ * Clear liquid glass, drawn only: a fully opaque dark tint, a soft reflection
+ * gradient fading down from the top (slider-driven, never a shine band), and ONE
+ * thin uniform hairline edge so the shape reads. Nothing is sampled from behind
+ * the surface, so page text can never bleed through — at any clarity, on any
+ * page. Light styles get a hairline border instead.
  */
-class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER) : GradientDrawable() {
+class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER,
+            private val clarity: Int = Palette.clarity) : GradientDrawable() {
     private val edge = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
     }
+    private val refl = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.DITHER_FLAG)
     private val rf = android.graphics.RectF()
 
     private var radiiMax = 0f
@@ -208,7 +199,6 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
         if (!rim) return
         // Follow the fill's corners exactly: per-corner radii when set (a bottom sheet is
         // round on top, square at the flush bottom), uniform radius otherwise.
-        edge.color = Palette.EDGE
         rf.set(bounds); rf.inset(rimPx / 2, rimPx / 2)
         val path = Path().apply {
             val radii = this@Glass.radii
@@ -219,6 +209,15 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
                 addRoundRect(rf, r, r, Path.Direction.CW)
             }
         }
+        // Drawn reflection: a soft cool gradient from the top, gone by mid-height.
+        // Strength follows the clarity slider in a safe band (alpha 8..30 of 255) —
+        // a liquid sheen of colour, never a glare band, never sampled page content.
+        val top = (8 + 22 * clarity.coerceIn(0, 100) / 100f).toInt()
+        refl.shader = android.graphics.LinearGradient(0f, rf.top, 0f, rf.top + rf.height() * 0.55f,
+            intArrayOf(Color.argb(top, 196, 206, 226), Color.argb(top / 3, 196, 206, 226), 0),
+            floatArrayOf(0f, 0.45f, 1f), android.graphics.Shader.TileMode.CLAMP)
+        c.save(); c.clipPath(path); c.drawRect(rf, refl); c.restore()
+        edge.color = Palette.EDGE
         c.drawPath(path, edge)
     }
 }

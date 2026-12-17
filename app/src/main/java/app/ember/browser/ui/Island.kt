@@ -101,7 +101,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var flashWidth = 0f
 
     // ------------------------------------------------------------------ the capsule
-    inner class Card(c: Context) : LensFrameLayout(c) {
+    inner class Card(c: Context) : FrameLayout(c) {
         var curW = 0f; var curH = 0f
         val bg = pillBg(c)
         var loading = false
@@ -132,7 +132,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val lp = layoutParams ?: return
             lp.width = curW.toInt(); lp.height = curH.toInt()
             bg.cornerRadius = if (face.big) min(dp(Kit.R_GROUP), curH / 2) else curH / 2
-            lens.radiusPx = bg.cornerRadius
             invalidateOutline()  // the clip must follow the new radius, not the old face's
             idleFill.radius = bg.cornerRadius; miniFill.radius = bg.cornerRadius; dlFill.radius = bg.cornerRadius
             layoutParams = lp
@@ -169,7 +168,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     /** The pill's effective background is light (white/paper theme): ink must be black.
-     *  Incognito on a light theme stays dark, and Glass is dark near-opaque tint on any page. */
+     *  Incognito on a light theme stays dark, and Glass is opaque dark tint on any page. */
     private val pillLight get() = Palette.light && !incognito
 
     private fun loaderColor(): Int {
@@ -209,68 +208,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             setColor(Palette.SOLID); setStroke(c.dp(1f).toInt().coerceAtLeast(1), Palette.BORDER)
         }
 
-    /** The page container behind the pill, for the Glass backdrop lens sample. */
-    private var backdropView: View? = null
-    private val cardSampler = LensSampler()
-    private val bubbleSampler = LensSampler()
-    private val plusSampler = LensSampler()
-    fun setBackdropView(v: View) { backdropView = v; scheduleBackdrop(60) }
-
-    private val backdropTick = object : Runnable {
-        override fun run() {
-            if (!Palette.glass) return  // lens sampling is Glass-theme only
-            captureBackdrop()
-            // Throttled, never per-frame: the sample only has to keep up with a
-            // resting pill; while scrolling it trails by under a second.
-            if (isAttachedToWindow) main.postDelayed(this, 650)
-        }
-    }
-    private fun scheduleBackdrop(delayMs: Long) {
-        main.removeCallbacks(backdropTick)
-        if (!Palette.glass) {
-            // Theme switched away from Glass: drop any stale sample, run no tick.
-            card.lens.bitmap = null; bubble.lens.bitmap = null; plus.lens.bitmap = null
-            cardSampler.release(); bubbleSampler.release(); plusSampler.release()
-            return
-        }
-        main.postDelayed(backdropTick, delayMs)
-    }
-
-    override fun onAttachedToWindow() { super.onAttachedToWindow(); scheduleBackdrop(120) }
-    override fun onDetachedFromWindow() {
-        main.removeCallbacks(backdropTick)
-        card.lens.bitmap = null; bubble.lens.bitmap = null; plus.lens.bitmap = null
-        cardSampler.release(); bubbleSampler.release(); plusSampler.release()
-        super.onDetachedFromWindow()
-    }
-
-    /**
-     * Sample the page behind each floating Glass surface (pill incl. expanded
-     * faces and incognito, download bubble, plus) for the shared AGSL lens.
-     * Throttled by [backdropTick], downscaled, validated — a blank/failed
-     * capture (video surface) just leaves the dark tint alone. The sample is
-     * blurred + darkened hard in the shader: page text never reads through.
-     */
-    private fun captureBackdrop() {
-        val src = backdropView ?: return
-        if (!Palette.glass || !isShown) {
-            for (v in arrayOf(card, bubble, plus))
-                if (v.lens.bitmap != null) { v.lens.bitmap = null; v.invalidate() }
-            return
-        }
-        card.lens.dark = if (face.big) 0.30f else 0.35f
-        card.lens.bitmap = cardSampler.capture(card, src)
-        card.invalidate()
-        if (bubble.isShown) { bubble.lens.bitmap = bubbleSampler.capture(bubble, src); bubble.invalidate() }
-        if (plus.isShown && plus.alpha > 0.5f) { plus.lens.bitmap = plusSampler.capture(plus, src); plus.invalidate() }
-    }
-
     private val brL = BracketView(ctx, true)
     private val brR = BracketView(ctx, false)
     private val bubbleRing = RingView(ctx)
-    private val bubble = LensFrameLayout(ctx)
+    private val bubble = FrameLayout(ctx)
     /** New tab: a small round twin of the pill on its right (hold = incognito). */
-    private val plus = LensFrameLayout(ctx)
+    private val plus = FrameLayout(ctx)
     /** Where the + sits on screen (its centre), or null when it's tucked away. */
     fun plusCenter(): IntArray? {
         if (!plus.isShown || plus.width == 0 || plus.alpha < 0.5f) return null
@@ -394,13 +337,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
-        bubble.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2)); bubble.lens.radiusPx = dp(PILL_H / 2); bubble.lens.strengthDp = 8f; bubble.lens.dark = 0.35f
+        bubble.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2))
         bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
         bubble.visibility = GONE
         bubble.setOnClickListener { Haptics.tap(it); host.islandDownloadTap() }
         addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
         // just under the pill (elevation 7 < 8), so the drop is born from inside the pill's end
-        plus.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2)); plus.lens.radiusPx = dp(PILL_H / 2); plus.lens.strengthDp = 8f; plus.lens.dark = 0.35f
+        plus.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2))
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
         plus.visibility = INVISIBLE
         plus.addView(plusIcon, FrameLayout.LayoutParams(dpi(18f), dpi(18f), Gravity.CENTER))
