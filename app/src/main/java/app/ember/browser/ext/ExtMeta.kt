@@ -8,6 +8,9 @@ import java.util.Locale
 object ExtMeta {
 
     const val SNAPSHOT_MAX_BYTES = 64 * 1024
+    const val EXT_MAX_KEY_CHARS = 512
+    const val EXT_MAX_VAL_BYTES = 256 * 1024
+    const val EXT_MAX_TOTAL_BYTES = 5 * 1024 * 1024
     const val EXT_VIRTUAL_HOST_SUFFIX = ".ext.osiris.invalid"
 
     val SUPPORTED_GRANTS = setOf(
@@ -250,7 +253,7 @@ object ExtMeta {
     }
 
     /**
-     * Authorize an incoming RPC call's origin & path.
+     * Authorize an incoming RPC call's origin & path. Rejects opaque (`"null"`) and non-HTTP(S) origins.
      * `hello` validates the supplied full `args.url` against `sourceOrigin` + `@match`;
      * subsequent RPCs validate against the frame's verified `storedPageUrl` (so path-scoped
      * `@match` rules like `youtube.com/watch*` don't fail when `args.url` is omitted).
@@ -266,7 +269,9 @@ object ExtMeta {
         excludes: List<String>,
         excludeMatches: List<String>,
     ): Boolean {
-        if (originStr == "null" || !originStr.startsWith("http")) return true
+        if (originStr == "null" || (!originStr.startsWith("http://", ignoreCase = true) && !originStr.startsWith("https://", ignoreCase = true))) {
+            return false
+        }
         val checkUrl = when {
             op == "hello" -> argsUrl?.takeIf { sameOrigin(originStr, it) } ?: "$originStr/"
             storedPageUrl != null && (storedOrigin == null || sameOrigin(originStr, storedOrigin)) -> storedPageUrl
@@ -274,6 +279,44 @@ object ExtMeta {
             else -> "$originStr/"
         }
         return matchesUrl(checkUrl, matches, includes, excludes, excludeMatches)
+    }
+
+    fun validateKeyValueQuota(key: String, valueJson: String) {
+        if (key.length > EXT_MAX_KEY_CHARS) {
+            throw IllegalArgumentException("Storage key exceeds $EXT_MAX_KEY_CHARS chars")
+        }
+        if (valueJson.toByteArray(Charsets.UTF_8).size > EXT_MAX_VAL_BYTES) {
+            throw IllegalArgumentException("Storage value exceeds 256 KB limit")
+        }
+    }
+
+    fun validateInMemoryStorageQuota(map: Map<String, String>, key: String, valueJson: String) {
+        validateKeyValueQuota(key, valueJson)
+        var total = 0L
+        for ((k, v) in map) {
+            if (k == key) continue
+            total += k.toByteArray(Charsets.UTF_8).size + v.toByteArray(Charsets.UTF_8).size
+        }
+        total += key.toByteArray(Charsets.UTF_8).size + valueJson.toByteArray(Charsets.UTF_8).size
+        if (total > EXT_MAX_TOTAL_BYTES) {
+            throw IllegalArgumentException("Extension storage quota (5 MB) exceeded")
+        }
+    }
+
+    /** Strip Authorization / Proxy-Authorization / Cookie headers when a redirect changes (scheme, host, port). */
+    fun stripCrossOriginHeaders(headers: MutableMap<String, String>, initialUrl: String, nextUrl: String) {
+        if (sameOrigin(initialUrl, nextUrl)) return
+        headers.keys.removeIf { k ->
+            val lk = k.lowercase(Locale.US)
+            lk == "authorization" || lk == "proxy-authorization" || lk == "cookie"
+        }
+    }
+
+    /** Apply RFC 9110 redirect semantics: 303 -> GET (drop body), 301/302 on POST -> GET (drop body), 307/308 preserve. */
+    fun redirectMethodAndBody(code: Int, currentMethod: String, currentBody: String?): Pair<String, String?> = when (code) {
+        303 -> "GET" to null
+        301, 302 -> if (currentMethod.equals("POST", ignoreCase = true)) "GET" to null else currentMethod to currentBody
+        else -> currentMethod to currentBody
     }
 
     /**
@@ -616,10 +659,20 @@ function _boot(cfg,fn){
     _notify(k,ov,cache[k],false);
     return _call(sec,'storage.set',{key:String(k),valueJson:vj}).catch(function(){});
   }:undefined;
+  var setValAsync=hasG('GM.setValue','GM_setValue')?function(k,v){
+    var ov=cache[k],vj=_JS(v===undefined?null:v);cache[k]=_JP(vj);
+    _notify(k,ov,cache[k],false);
+    return _call(sec,'storage.set',{key:String(k),valueJson:vj});
+  }:undefined;
   var delVal=hasG('GM_deleteValue','GM.deleteValue')?function(k){
     var ov=cache[k];delete cache[k];
     _notify(k,ov,undefined,false);
     return _call(sec,'storage.del',{key:String(k)}).catch(function(){});
+  }:undefined;
+  var delValAsync=hasG('GM.deleteValue','GM_deleteValue')?function(k){
+    var ov=cache[k];delete cache[k];
+    _notify(k,ov,undefined,false);
+    return _call(sec,'storage.del',{key:String(k)});
   }:undefined;
   var listVals=hasG('GM_listValues','GM.listValues')?function(){return _OK(cache)}:undefined;
   var addVcl=hasG('GM_addValueChangeListener')?function(k,fn){var id=vSeq++;vlis[id]={k:String(k),fn:fn};return id}:undefined;
@@ -666,7 +719,7 @@ function _boot(cfg,fn){
   var gmObj={
     info:gmInfo,
     getValue:hasG('GM.getValue','GM_getValue')?function(k,def){if(!trunc||(k in cache))return _P.resolve((k in cache)?cache[k]:def);return _call(sec,'storage.get',{key:String(k)}).then(function(r){return r&&r.found?r.val:def})}:undefined,
-    setValue:setVal,deleteValue:delVal,
+    setValue:setValAsync,deleteValue:delValAsync,
     listValues:listVals?function(){if(!trunc)return _P.resolve(_OK(cache));return _call(sec,'storage.list',{}).then(function(r){return (r&&r.keys)||_OK(cache)})}:undefined,
     registerMenuCommand:regMenu,getResourceUrl:resUrl?function(n){return _P.resolve(resUrl(n))}:undefined,
     xmlHttpRequest:xhrFn,openInTab:openTab,setClipboard:setClip

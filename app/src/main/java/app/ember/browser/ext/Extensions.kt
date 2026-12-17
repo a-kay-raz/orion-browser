@@ -69,7 +69,7 @@ object Extensions {
     /** Test toggle to force PAGE_WORLD fallback even on WebViews supporting isolated worlds. */
     @Volatile var forcePageWorldFallback: Boolean = false
 
-    var onDocStartStorageChanged: ((String) -> Unit)? = null
+    var onDocStartStorageChanged: ((String, Boolean) -> Unit)? = null
     var onOpenTabRequest: ((url: String, active: Boolean) -> Unit)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
@@ -119,6 +119,7 @@ object Extensions {
         val extId: String,
         val frameKey: String,
         val isTop: Boolean,
+        val incognito: Boolean,
         val pageUrl: String,
         val sourceOrigin: String,
         val proxy: JavaScriptReplyProxy,
@@ -141,11 +142,16 @@ object Extensions {
     private val proxies = ConcurrentHashMap<String, ConcurrentHashMap<String, LiveProxy>>()
     /** tabId -> list of registered menu commands */
     private val menus = ConcurrentHashMap<Long, MutableList<MenuCmd>>()
+    /** Ephemeral per-process incognito extension storage (never written to SQLite, cleared when last incognito tab closes). */
+    private val incogStorage = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
 
     fun init(c: Context) {
         if (::appCtx.isInitialized) return
         appCtx = c.applicationContext
         extRoot = File(appCtx.filesDir, "extensions").apply { mkdirs() }
+        extRoot.listFiles()?.forEach { f ->
+            if (f.name.startsWith(".tmp_") || f.name.startsWith(".old_")) f.deleteRecursively()
+        }
         reloadFromDb()
     }
 
@@ -214,59 +220,74 @@ object Extensions {
         )
     }
 
-    /** Commit a prepared preview into filesDir/extensions/<id>/ and Db (preserves ext_storage on update). */
+    /** Commit a prepared preview into filesDir/extensions/<id>/ atomically and prune obsolete files. */
     fun commitInstall(preview: InstallPreview, incognito: Boolean = false): LoadedExt {
         val id = preview.existingId ?: randomHex(12)
         val existing = preview.existingId?.let { byId[it] }
-        val dir = File(extRoot, id).apply { mkdirs() }
+        val dir = File(extRoot, id)
+        val stageDir = File(extRoot, ".tmp_${id}_${randomHex(4)}").apply { mkdirs() }
+        val oldDir = File(extRoot, ".old_${id}_${randomHex(4)}")
         val now = System.currentTimeMillis()
         val m = preview.meta
         val entryName = if (m.kind == "userstyle") "style.user.css" else "script.user.js"
-        File(dir, entryName).writeText(m.body)
+        try {
+            File(stageDir, entryName).writeText(m.body)
 
-        val pinnedReqs = preview.requires.mapIndexed { idx, r ->
-            val fname = "req_${idx}_${r.sha256.take(12)}.js"
-            File(dir, fname).writeBytes(r.bytes)
-            PinnedFile(r.url, r.sha256, fname)
+            val pinnedReqs = preview.requires.mapIndexed { idx, r ->
+                val fname = "req_${idx}_${r.sha256.take(12)}.js"
+                File(stageDir, fname).writeBytes(r.bytes)
+                PinnedFile(r.url, r.sha256, fname)
+            }
+            val pinnedRes = preview.resources.mapIndexed { idx, r ->
+                val ext = guessFileExt(r.url)
+                val fname = "res_${idx}_${r.sha256.take(12)}$ext"
+                File(stageDir, fname).writeBytes(r.bytes)
+                PinnedFile(r.url, r.sha256, fname, r.name)
+            }
+
+            val manifest = JSONObject().apply {
+                put("kind", m.kind)
+                put("namespace", m.namespace)
+                put("author", m.author)
+                put("homepage", m.homepage)
+                put("matches", JSONArray(m.matches))
+                put("includes", JSONArray(m.includes))
+                put("excludes", JSONArray(m.excludes))
+                put("excludeMatches", JSONArray(m.excludeMatches))
+                put("runAt", m.runAt)
+                put("injectInto", m.injectInto)
+                put("noFrames", m.noFrames)
+                put("grants", JSONArray(m.grants))
+                put("connects", JSONArray(m.connects))
+                put("webAccessible", JSONArray(m.webAccessible))
+                put("warnings", JSONArray(preview.warnings))
+                put("requires", JSONArray(pinnedReqs.map { JSONObject().put("url", it.url).put("sha256", it.sha256).put("file", it.localFile) }))
+                put("resources", JSONArray(pinnedRes.map { JSONObject().put("name", it.name).put("url", it.url).put("sha256", it.sha256).put("file", it.localFile) }))
+            }.toString()
+
+            val row = ExtRow(
+                id = id, kind = m.kind, name = m.name, version = m.version,
+                description = m.description, sourceUrl = preview.sourceUrl ?: existing?.row?.sourceUrl,
+                enabled = existing?.row?.enabled ?: true,
+                incognito = existing?.row?.incognito ?: incognito,
+                manifestJson = manifest, entryPath = entryName,
+                installedAt = existing?.row?.installedAt ?: now, updatedAt = now,
+            )
+            Db.upsertExtension(row)
+            val hadExistingDir = dir.exists()
+            if (hadExistingDir && !dir.renameTo(oldDir)) {
+                throw IllegalStateException("Failed to rotate extension directory")
+            }
+            if (!stageDir.renameTo(dir)) {
+                if (hadExistingDir) oldDir.renameTo(dir)
+                throw IllegalStateException("Failed to activate staged extension directory")
+            }
+            oldDir.deleteRecursively()
+            reloadFromDb()
+            return byId.getValue(id)
+        } finally {
+            stageDir.deleteRecursively()
         }
-        val pinnedRes = preview.resources.mapIndexed { idx, r ->
-            val ext = guessFileExt(r.url)
-            val fname = "res_${idx}_${r.sha256.take(12)}$ext"
-            File(dir, fname).writeBytes(r.bytes)
-            PinnedFile(r.url, r.sha256, fname, r.name)
-        }
-
-        val manifest = JSONObject().apply {
-            put("kind", m.kind)
-            put("namespace", m.namespace)
-            put("author", m.author)
-            put("homepage", m.homepage)
-            put("matches", JSONArray(m.matches))
-            put("includes", JSONArray(m.includes))
-            put("excludes", JSONArray(m.excludes))
-            put("excludeMatches", JSONArray(m.excludeMatches))
-            put("runAt", m.runAt)
-            put("injectInto", m.injectInto)
-            put("noFrames", m.noFrames)
-            put("grants", JSONArray(m.grants))
-            put("connects", JSONArray(m.connects))
-            put("webAccessible", JSONArray(m.webAccessible))
-            put("warnings", JSONArray(preview.warnings))
-            put("requires", JSONArray(pinnedReqs.map { JSONObject().put("url", it.url).put("sha256", it.sha256).put("file", it.localFile) }))
-            put("resources", JSONArray(pinnedRes.map { JSONObject().put("name", it.name).put("url", it.url).put("sha256", it.sha256).put("file", it.localFile) }))
-        }.toString()
-
-        val row = ExtRow(
-            id = id, kind = m.kind, name = m.name, version = m.version,
-            description = m.description, sourceUrl = preview.sourceUrl ?: existing?.row?.sourceUrl,
-            enabled = existing?.row?.enabled ?: true,
-            incognito = existing?.row?.incognito ?: incognito,
-            manifestJson = manifest, entryPath = entryName,
-            installedAt = existing?.row?.installedAt ?: now, updatedAt = now,
-        )
-        Db.upsertExtension(row)
-        reloadFromDb()
-        return byId.getValue(id)
     }
 
     /** Convenience for local text imports / tests (blocking for @require/@resource; call off main thread). */
@@ -287,9 +308,17 @@ object Extensions {
         Db.deleteExtension(id)
         processSecrets.remove(id)
         proxies.remove(id)
+        incogStorage.remove(id)
         menus.values.forEach { list -> synchronized(list) { list.removeAll { it.extId == id } } }
         File(extRoot, id).deleteRecursively()
         reloadFromDb()
+    }
+
+    fun clearIncognitoStorage() {
+        incogStorage.clear()
+        for (extMap in proxies.values) {
+            extMap.entries.removeIf { it.value.incognito }
+        }
     }
 
     // ---------- WebView attachment, refresh & lifecycle ----------
@@ -310,7 +339,7 @@ object Extensions {
 
             for (ext in isoExts) {
                 val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
-                val spec = buildSpec(ext) ?: continue
+                val spec = buildSpec(ext, tab.incognito) ?: continue
                 val js = ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
                 WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, ext.originRules, world, makeListener(tab.id, tab.incognito, expectedExt = ext))
                 state.isolatedWorlds[ext.row.id] = world to ISOLATED_BRIDGE
@@ -320,7 +349,7 @@ object Extensions {
             }
 
             if (pageExts.isNotEmpty()) {
-                val specs = pageExts.mapNotNull { buildSpec(it) }
+                val specs = pageExts.mapNotNull { buildSpec(it, tab.incognito) }
                 if (specs.isNotEmpty()) {
                     val js = ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = specs)
                     WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, expectedExt = null))
@@ -344,7 +373,7 @@ object Extensions {
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
         if (active.isEmpty()) return
-        val specs = active.mapNotNull { buildSpec(it) }
+        val specs = active.mapNotNull { buildSpec(it, tab.incognito) }
         if (specs.isEmpty()) return
         w.evaluateJavascript(ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = specs), null)
     }
@@ -380,7 +409,7 @@ object Extensions {
      * Refresh ONLY registered ScriptHandlers for [extId] after a `document-start` storage mutation,
      * keeping live WebMessageListeners and active reply proxies intact on open pages.
      */
-    fun refreshStorageScripts(extId: String, tabs: List<Tab>, docStartSupported: Boolean) {
+    fun refreshStorageScripts(extId: String, incognito: Boolean, tabs: List<Tab>, docStartSupported: Boolean) {
         synchronized(lock) {
             val ext = byId[extId] ?: return
             if (!ext.row.enabled) return
@@ -388,6 +417,7 @@ object Extensions {
             if (!webMsgOk) return
             val useIso = isIsolatedWorldSupported()
             tabs.forEach { t ->
+                if (t.incognito != incognito) return@forEach
                 val w = t.webView ?: return@forEach
                 if (t.incognito && !ext.row.incognito) return@forEach
                 val st = attached[w] ?: return@forEach
@@ -395,7 +425,7 @@ object Extensions {
                     st.isoHandles.remove(ext.row.id)?.let { runCatching { it.remove() } }
                     val world = st.isolatedWorlds[ext.row.id]?.first
                         ?: WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
-                    val spec = buildSpec(ext) ?: return@forEach
+                    val spec = buildSpec(ext, t.incognito) ?: return@forEach
                     val js = ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
                     runCatching {
                         st.isoHandles[ext.row.id] = WebViewCompat.addJavaScriptOnEvent(
@@ -406,7 +436,7 @@ object Extensions {
                     st.pageHandle?.let { runCatching { it.remove() } }
                     st.pageHandle = null
                     val pageExts = loadedList.filter { it.row.enabled && (!t.incognito || it.row.incognito) && (!useIso || it.runsInPageWorld) }
-                    val specs = pageExts.mapNotNull { buildSpec(it) }
+                    val specs = pageExts.mapNotNull { buildSpec(it, t.incognito) }
                     if (specs.isNotEmpty() && docStartSupported) {
                         val js = ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = specs)
                         runCatching { st.pageHandle = WebViewCompat.addDocumentStartJavaScript(w, js, setOf("*")) }
@@ -551,12 +581,12 @@ object Extensions {
                     extProxies.entries.firstOrNull { it.value.tabId == tabId }?.let { extProxies.remove(it.key) }
                 }
                 val verifiedPageUrl = argsUrl?.takeIf { ExtMeta.sameOrigin(originStr, it) } ?: "$originStr/"
-                extProxies[frameKey] = LiveProxy(tabId, ext.row.id, frameKey, isTop, verifiedPageUrl, originStr, replyProxy)
+                extProxies[frameKey] = LiveProxy(tabId, ext.row.id, frameKey, isTop, incognito, verifiedPageUrl, originStr, replyProxy)
                 if (isTop) menus[tabId]?.let { list -> synchronized(list) { list.removeAll { it.extId == ext.row.id } } }
 
                 if (args.optBoolean("wantSnap", false)) {
                     rpcIo.execute {
-                        val (snapJson, trunc) = ExtMeta.capStorageSnapshot(Db.extGet(ext.row.id))
+                        val (snapJson, trunc) = ExtMeta.capStorageSnapshot(readExtStorage(ext.row.id, incognito))
                         val res = JSONObject().put("snap", JSONObject(snapJson)).put("trunc", trunc)
                         replyOk(replyProxy, callId, res)
                     }
@@ -568,7 +598,7 @@ object Extensions {
             "storage.get" -> if (hasAnyGrant(ext, "GM_getValue", "GM.getValue")) {
                 val k = args.optString("key")
                 rpcIo.execute {
-                    val m = Db.extGet(ext.row.id, listOf(k))
+                    val m = readExtStorage(ext.row.id, incognito, listOf(k))
                     val res = JSONObject().put("found", m.containsKey(k))
                     if (m.containsKey(k)) res.put("val", decodeJsonVal(m.getValue(k)))
                     replyOk(replyProxy, callId, res)
@@ -577,7 +607,7 @@ object Extensions {
 
             "storage.list" -> if (hasAnyGrant(ext, "GM_listValues", "GM.listValues")) {
                 rpcIo.execute {
-                    val keys = Db.extGet(ext.row.id).keys.toList()
+                    val keys = readExtStorage(ext.row.id, incognito).keys.toList()
                     replyOk(replyProxy, callId, JSONObject().put("keys", JSONArray(keys)))
                 }
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -586,9 +616,14 @@ object Extensions {
                 val k = args.optString("key")
                 val vj = args.optString("valueJson", "null")
                 rpcIo.execute {
-                    Db.extSet(ext.row.id, mapOf(k to vj))
-                    broadcastStorageDelta(ext, replyProxy, k, vj, deleted = false)
-                    if (ext.runAt == "document-start") onDocStartStorageChanged?.invoke(ext.row.id)
+                    runCatching {
+                        writeExtStorage(ext.row.id, incognito, k, vj)
+                    }.onFailure { err ->
+                        replyErr(replyProxy, callId, err.message ?: "Storage error")
+                        return@execute
+                    }
+                    broadcastStorageDelta(ext, incognito, replyProxy, k, vj, deleted = false)
+                    if (ext.runAt == "document-start") onDocStartStorageChanged?.invoke(ext.row.id, incognito)
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 }
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -596,9 +631,9 @@ object Extensions {
             "storage.del" -> if (hasAnyGrant(ext, "GM_deleteValue", "GM.deleteValue")) {
                 val k = args.optString("key")
                 rpcIo.execute {
-                    Db.extRemove(ext.row.id, listOf(k))
-                    broadcastStorageDelta(ext, replyProxy, k, null, deleted = true)
-                    if (ext.runAt == "document-start") onDocStartStorageChanged?.invoke(ext.row.id)
+                    deleteExtStorage(ext.row.id, incognito, k)
+                    broadcastStorageDelta(ext, incognito, replyProxy, k, null, deleted = true)
+                    if (ext.runAt == "document-start") onDocStartStorageChanged?.invoke(ext.row.id, incognito)
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 }
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -667,13 +702,42 @@ object Extensions {
         }
     }
 
-    private fun broadcastStorageDelta(ext: LoadedExt, sender: JavaScriptReplyProxy, key: String, valueJson: String?, deleted: Boolean) {
+    private fun readExtStorage(extId: String, incognito: Boolean, keys: List<String>? = null): Map<String, String> {
+        if (!incognito) return Db.extGet(extId, keys)
+        val map = incogStorage[extId] ?: return emptyMap()
+        return synchronized(map) {
+            if (keys == null) map.toMap()
+            else keys.mapNotNull { k -> map[k]?.let { k to it } }.toMap()
+        }
+    }
+
+    private fun writeExtStorage(extId: String, incognito: Boolean, k: String, vj: String) {
+        if (!incognito) {
+            Db.extSet(extId, mapOf(k to vj))
+            return
+        }
+        val map = incogStorage.getOrPut(extId) { ConcurrentHashMap() }
+        synchronized(map) {
+            ExtMeta.validateInMemoryStorageQuota(map, k, vj)
+            map[k] = vj
+        }
+    }
+
+    private fun deleteExtStorage(extId: String, incognito: Boolean, k: String) {
+        if (!incognito) {
+            Db.extRemove(extId, listOf(k))
+            return
+        }
+        incogStorage[extId]?.remove(k)
+    }
+
+    private fun broadcastStorageDelta(ext: LoadedExt, incognito: Boolean, sender: JavaScriptReplyProxy, key: String, valueJson: String?, deleted: Boolean) {
         val map = proxies[ext.row.id] ?: return
         val msg = JSONObject().put("sec", ext.secret).put("push", "storageDelta")
             .put("key", key).put("del", deleted)
         if (!deleted && valueJson != null) msg.put("vj", valueJson)
         val payload = msg.toString()
-        val targets = map.values.filter { it.proxy !== sender }.map { it.proxy }
+        val targets = map.values.filter { it.proxy !== sender && it.incognito == incognito }.map { it.proxy }
         if (targets.isEmpty()) return
         main.post {
             targets.forEach { p -> runCatching { p.postMessage(payload) } }
@@ -700,7 +764,7 @@ object Extensions {
     private fun decodeJsonVal(json: String): Any? =
         runCatching { JSONObject("{\"v\":$json}").get("v") }.getOrNull()
 
-    private fun buildSpec(ext: LoadedExt): ExtMeta.WrapperSpec? {
+    private fun buildSpec(ext: LoadedExt, incognito: Boolean): ExtMeta.WrapperSpec? {
         val dir = File(extRoot, ext.row.id)
         val entryFile = File(dir, ext.row.entryPath)
         if (!entryFile.isFile) return null
@@ -723,7 +787,7 @@ object Extensions {
             resMap[res.name] = txt to vUrl
         }
         val (snap, trunc) = if (ext.runAt == "document-start") {
-            ExtMeta.capStorageSnapshot(Db.extGet(ext.row.id))
+            ExtMeta.capStorageSnapshot(readExtStorage(ext.row.id, incognito))
         } else "{}" to false
 
         return ExtMeta.WrapperSpec(
@@ -943,6 +1007,15 @@ object Extensions {
             throw SecurityException("Unsupported HTTP method: $method")
         }
         val cm = if (anonymous) null else cookieManagerFor(incognito)
+        val activeHeaders = LinkedHashMap<String, String>()
+        if (reqHeaders != null) {
+            val keys = reqHeaders.keys()
+            while (keys.hasNext()) {
+                val hk = keys.next()
+                if (hk.lowercase(Locale.US) in setOf("host", "connection", "content-length", "transfer-encoding")) continue
+                activeHeaders[hk] = reqHeaders.optString(hk, "")
+            }
+        }
         var curUrl = url
         var curMethod = method
         var curBody = bodyData
@@ -961,15 +1034,9 @@ object Extensions {
                 val conn = openPinnedConnection(u, pinned, connectTimeoutMs = timeoutMs.coerceAtMost(10_000), readTimeoutMs = timeoutMs)
                 conn.requestMethod = curMethod
                 var hasCustomCookie = false
-                if (reqHeaders != null) {
-                    val keys = reqHeaders.keys()
-                    while (keys.hasNext()) {
-                        val hk = keys.next()
-                        val lk = hk.lowercase(Locale.US)
-                        if (lk in setOf("host", "connection", "content-length", "transfer-encoding")) continue
-                        if (lk == "cookie") hasCustomCookie = true
-                        conn.setRequestProperty(hk, reqHeaders.optString(hk, ""))
-                    }
+                for ((hk, hv) in activeHeaders) {
+                    if (hk.equals("cookie", ignoreCase = true)) hasCustomCookie = true
+                    conn.setRequestProperty(hk, hv)
                 }
                 if (cm != null && !hasCustomCookie) {
                     cm.getCookie(curUrl)?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Cookie", it) }
@@ -992,10 +1059,12 @@ object Extensions {
                     }
                     if (code in 300..399) {
                         val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Empty redirect")
-                        redirectTarget = URL(u, loc).toString()
-                        if (code in 301..303 && curMethod == "POST") {
-                            curMethod = "GET"; curBody = null
-                        }
+                        val nextUrl = URL(u, loc).toString()
+                        val (nextMethod, nextBody) = ExtMeta.redirectMethodAndBody(code, curMethod, curBody)
+                        curMethod = nextMethod
+                        curBody = nextBody
+                        ExtMeta.stripCrossOriginHeaders(activeHeaders, url, nextUrl)
+                        redirectTarget = nextUrl
                         break
                     }
 

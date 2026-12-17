@@ -139,4 +139,57 @@ class ExtMetaTest {
         assertFalse(ExtMeta.isUserScriptUrl("http://greasyfork.org/scripts/123/foo.user.js"))
         assertFalse(ExtMeta.isUserScriptUrl("https://example.com/app.js"))
     }
+
+    @Test fun opaqueAndNonHttpOriginsAreRejected() {
+        val all = listOf("<all_urls>", "*://*/*")
+        assertFalse(ExtMeta.isRpcOriginPermitted("hello", "null", "https://example.com/", null, null, all, emptyList(), emptyList(), emptyList()))
+        assertFalse(ExtMeta.isRpcOriginPermitted("hello", "file://", "file:///etc/passwd", null, null, all, emptyList(), emptyList(), emptyList()))
+        assertFalse(ExtMeta.isRpcOriginPermitted("storage.set", "orion://settings", null, null, null, all, emptyList(), emptyList(), emptyList()))
+        assertTrue(ExtMeta.isRpcOriginPermitted("hello", "https://example.com", "https://example.com/a", null, null, all, emptyList(), emptyList(), emptyList()))
+    }
+
+    @Test fun crossOriginRedirectStripsCredentialsAndConvertsMethods() {
+        val hdrs = linkedMapOf(
+            "Authorization" to "Bearer secret",
+            "proxy-authorization" to "Basic abc",
+            "Cookie" to "sid=1",
+            "X-Custom" to "keep",
+        )
+        ExtMeta.stripCrossOriginHeaders(hdrs, "https://a.com:443/1", "https://a.com/2")
+        assertEquals(4, hdrs.size)
+
+        ExtMeta.stripCrossOriginHeaders(hdrs, "https://a.com:443/1", "https://b.com/2")
+        assertEquals(mapOf("X-Custom" to "keep"), hdrs)
+
+        val hdrs2 = linkedMapOf("Authorization" to "x", "X-Ok" to "1")
+        ExtMeta.stripCrossOriginHeaders(hdrs2, "https://a.com/1", "https://a.com:8443/2")
+        assertEquals(mapOf("X-Ok" to "1"), hdrs2)
+
+        assertEquals("GET" to null, ExtMeta.redirectMethodAndBody(303, "POST", "body"))
+        assertEquals("GET" to null, ExtMeta.redirectMethodAndBody(303, "PUT", "body"))
+        assertEquals("GET" to null, ExtMeta.redirectMethodAndBody(301, "POST", "body"))
+        assertEquals("GET" to null, ExtMeta.redirectMethodAndBody(302, "POST", "body"))
+        assertEquals("PUT" to "body", ExtMeta.redirectMethodAndBody(302, "PUT", "body"))
+        assertEquals("POST" to "body", ExtMeta.redirectMethodAndBody(307, "POST", "body"))
+        assertEquals("POST" to "body", ExtMeta.redirectMethodAndBody(308, "POST", "body"))
+    }
+
+    @Test fun storageQuotasEnforceKeyValueAndTotalLimits() {
+        val okKey = "k".repeat(512)
+        val tooLongKey = "k".repeat(513)
+        ExtMeta.validateKeyValueQuota(okKey, "\"ok\"")
+        assertTrue(runCatching { ExtMeta.validateKeyValueQuota(tooLongKey, "\"ok\"") }.isFailure)
+
+        val maxVal = "\"${"x".repeat(256 * 1024 - 2)}\""
+        assertEquals(256 * 1024, maxVal.toByteArray(Charsets.UTF_8).size)
+        ExtMeta.validateKeyValueQuota("k", maxVal)
+        assertTrue(runCatching { ExtMeta.validateKeyValueQuota("k", maxVal + "x") }.isFailure)
+
+        val map = LinkedHashMap<String, String>()
+        val chunk = "\"${"a".repeat(250 * 1024)}\"" // ~256 KB
+        repeat(20) { i -> map["c$i"] = chunk }
+        // 20 * ~256,002 bytes > 5 MB if adding one more large chunk, while overwriting an existing key succeeds cleanly
+        ExtMeta.validateInMemoryStorageQuota(map, "c0", chunk)
+        assertTrue(runCatching { ExtMeta.validateInMemoryStorageQuota(map, "overflow", chunk) }.isFailure)
+    }
 }
