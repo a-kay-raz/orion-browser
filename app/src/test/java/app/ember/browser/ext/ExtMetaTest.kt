@@ -229,4 +229,104 @@ class ExtMetaTest {
         assertEquals(140, capped.length)
         assertTrue(capped.endsWith("…"))
     }
+
+    @Test fun grantNoneAndOmittedGrantRunInPageWorldUnlessStyleOrContent() {
+        val noGrant = ExtMeta.parse("// ==UserScript==\n// @name A\n// @match https://x.com/*\n// ==/UserScript==\n")
+        assertTrue(noGrant.runsInPageWorld)
+
+        val grantNone = ExtMeta.parse("// ==UserScript==\n// @name B\n// @grant none\n// ==/UserScript==\n")
+        assertTrue(grantNone.runsInPageWorld)
+
+        val contentForced = ExtMeta.parse("// ==UserScript==\n// @name C\n// @grant none\n// @inject-into content\n// ==/UserScript==\n")
+        assertFalse(contentForced.runsInPageWorld)
+
+        val gmGrant = ExtMeta.parse("// ==UserScript==\n// @name D\n// @grant GM_xmlhttpRequest\n// ==/UserScript==\n")
+        assertFalse(gmGrant.runsInPageWorld)
+
+        val userStyle = ExtMeta.parse("/* ==UserStyle==\n@name S\n==/UserStyle== */\nbody{}")
+        assertFalse(userStyle.runsInPageWorld)
+    }
+
+    @Test fun preHelloHttpFetchUsesEnvelopePageUrlNotTargetUrl() {
+        val m = listOf("https://www.youtube.com/watch*")
+        assertTrue(
+            ExtMeta.isRpcOriginPermitted(
+                op = "http.fetch",
+                originStr = "https://www.youtube.com",
+                argsUrl = "https://sponsor.ajay.app/api/skipSegments",
+                storedPageUrl = null,
+                storedOrigin = null,
+                matches = m,
+                includes = emptyList(),
+                excludes = emptyList(),
+                excludeMatches = emptyList(),
+                pageUrl = "https://www.youtube.com/watch?v=dQw4w9WgXcQ",
+            ),
+        )
+        assertFalse(
+            ExtMeta.isRpcOriginPermitted(
+                op = "http.fetch",
+                originStr = "https://evil.example",
+                argsUrl = "https://www.youtube.com/watch?v=1",
+                storedPageUrl = null,
+                storedOrigin = null,
+                matches = m,
+                includes = emptyList(),
+                excludes = emptyList(),
+                excludeMatches = emptyList(),
+                pageUrl = "https://www.youtube.com/watch?v=1",
+            ),
+        )
+    }
+
+    @Test fun xhrWrapperResolvesRelativeUrlsEchoesContextHandlesDocumentAndSpaHooks() {
+        val spec = ExtMeta.WrapperSpec(
+            id = "e2", secret = "SEC2", name = "XhrTest", version = "1", namespace = "ns",
+            matches = listOf("https://www.youtube.com/watch*"), includes = emptyList(),
+            excludes = emptyList(), excludeMatches = emptyList(), runAt = "document-start",
+            noFrames = true, grants = listOf("GM_xmlhttpRequest", "GM.xmlHttpRequest"),
+            connects = emptyList(), resources = emptyMap(), initSnapshotJson = "{}", initTruncated = false,
+            codeWithRequires = "GM_xmlhttpRequest({url:'/api'});",
+        )
+        val js = ExtMeta.buildScriptBundle("_b2", deleteFromWindow = false, specs = listOf(spec))
+        assertTrue(js.contains("new URL(String(d0&&d0.url||''),w.location.href).href"))
+        assertTrue(js.contains("r.context=ctx"))
+        assertTrue(js.contains("new DOMParser().parseFromString"))
+        assertTrue(js.contains("pageUrl:pu"))
+        assertTrue(js.contains("_watchSpa("))
+        assertTrue(js.contains("if(rejectOnErr||!(d0&&d0.onerror))throw e"))
+
+        val page = "https://www.youtube.com/watch?v=1"
+        assertFalse(ExtMeta.isConnectAllowed("https://api.other.org/v1", page, emptyList()))
+        assertTrue(ExtMeta.isConnectAllowed("https://api.other.org/v1", page, emptyList(), setOf("api.other.org")))
+    }
+
+    @Test fun checkWrappedSocketRejectsBlockedInetAddressesAndChecksPinnedIp() {
+        val pinned = InetAddress.getByName("93.184.216.34")
+        val sameSocket = object : java.net.Socket() {
+            override fun getInetAddress(): InetAddress = pinned
+        }
+        assertTrue(ExtMeta.checkWrappedSocket(sameSocket, pinned))
+
+        val otherPublic = object : java.net.Socket() {
+            override fun getInetAddress(): InetAddress = InetAddress.getByName("1.1.1.1")
+        }
+        assertFalse(ExtMeta.checkWrappedSocket(otherPublic, pinned))
+
+        var closed = false
+        val loopbackSocket = object : java.net.Socket() {
+            override fun getInetAddress(): InetAddress = InetAddress.getByName("127.0.0.1")
+            override fun close() { closed = true }
+        }
+        assertTrue(runCatching { ExtMeta.checkWrappedSocket(loopbackSocket, pinned) }.isFailure)
+        assertTrue(closed)
+
+        var closedLan = false
+        val lanSocket = object : java.net.Socket() {
+            override fun getInetAddress(): InetAddress = InetAddress.getByName("10.0.0.5")
+            override fun close() { closedLan = true }
+        }
+        assertTrue(runCatching { ExtMeta.checkWrappedSocket(lanSocket, pinned) }.isFailure)
+        assertTrue(closedLan)
+    }
 }

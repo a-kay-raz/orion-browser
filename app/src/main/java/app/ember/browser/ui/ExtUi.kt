@@ -164,6 +164,33 @@ object ExtUi {
         s.show()
     }
 
+    fun openConnectConfirmSheet(
+        act: Activity,
+        extName: String,
+        targetHost: String,
+        pageHost: String?,
+        onResult: (Boolean) -> Unit,
+    ) {
+        if (act.isFinishing || act.isDestroyed) {
+            onResult(false)
+            return
+        }
+        var answered = false
+        val finish: (Boolean) -> Unit = { allow ->
+            if (!answered) {
+                answered = true
+                onResult(allow)
+            }
+        }
+        val sub = if (!pageHost.isNullOrBlank()) "$extName (on $pageHost)" else extName
+        val s = Sheet(act, "Allow connection?", sub)
+        addInfoRow(act, s, R.drawable.ic_shield, s.col.accent,
+            "This extension omitted @connect and wants to request data from:\n$targetHost")
+        s.buttons("Deny", "Allow host") { finish(true) }
+        s.onClose { finish(false) }
+        s.show()
+    }
+
     private fun addInfoRow(act: Activity, s: Sheet, iconRes: Int, iconTint: Int, text: String) {
         val row = LinearLayout(act).apply {
             gravity = Gravity.TOP

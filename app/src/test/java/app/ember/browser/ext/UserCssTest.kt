@@ -50,5 +50,7 @@ class UserCssTest {
         assertTrue(js.contains("GM_addStyle"))
         assertTrue(js.contains("_h===\"web.whatsapp.com\"||_h.endsWith(\".web.whatsapp.com\")"))
         assertTrue(js.contains("new RegExp"))
+        assertTrue(js.contains("__osiris_spa"))
+        assertTrue(js.contains(".remove()"))
     }
 }

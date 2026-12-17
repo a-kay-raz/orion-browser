@@ -19,6 +19,7 @@ import androidx.webkit.WebViewFeature
 import app.ember.browser.Tab
 import app.ember.browser.data.Db
 import app.ember.browser.data.ExtRow
+import app.ember.browser.data.Prefs
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -31,6 +32,7 @@ import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
+import java.net.URI
 import java.net.URL
 import java.nio.ByteBuffer
 import java.security.SecureRandom
@@ -78,6 +80,7 @@ object Extensions {
     var onStylusCompiled: ((extId: String) -> Unit)? = null
     var onDownloadRequest: ((tabId: Long, url: String, filename: String?) -> Unit)? = null
     var onNotificationRequest: ((title: String, text: String) -> Unit)? = null
+    var onConnectConfirmRequest: ((extName: String, targetHost: String, pageHost: String?, callback: (Boolean) -> Unit) -> Unit)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -102,7 +105,10 @@ object Extensions {
         val originRules: Set<String>,
     ) {
         val runsInPageWorld: Boolean
-            get() = injectInto == "page" || (injectInto != "content" && "unsafeWindow" in grants)
+            get() = kind == "userscript" && (
+                injectInto == "page" ||
+                    (injectInto != "content" && (grants.isEmpty() || "none" in grants || "unsafeWindow" in grants))
+                )
 
         val allowedAssetPaths: List<String>
             get() = (webAccessible + resources.map { it.localFile }).distinct()
@@ -128,7 +134,7 @@ object Extensions {
         val frameKey: String,
         val isTop: Boolean,
         val incognito: Boolean,
-        val pageUrl: String,
+        @Volatile var pageUrl: String,
         val sourceOrigin: String,
         val proxy: JavaScriptReplyProxy,
     )
@@ -158,6 +164,8 @@ object Extensions {
     private val attached = HashMap<WebView, AttachedState>()
     private val activeXhrs = ConcurrentHashMap<String, ActiveXhr>()
     private val notifyLastMs = ConcurrentHashMap<String, Long>()
+    private val pendingDocStartRefresh = ConcurrentHashMap<String, Runnable>()
+    private val connectLockMap = ConcurrentHashMap<String, Any>()
     /** extId -> (frameKey -> LiveProxy) */
     private val proxies = ConcurrentHashMap<String, ConcurrentHashMap<String, LiveProxy>>()
     /** tabId -> list of registered menu commands */
@@ -352,6 +360,8 @@ object Extensions {
 
     fun uninstall(id: String) {
         Db.deleteExtension(id)
+        Prefs.clearExtConnectDecisions(id)
+        cancelDocStartRefreshes(extIdPrefix = "$id:")
         processSecrets.remove(id)
         proxies.remove(id)
         incogStorage.remove(id)
@@ -361,9 +371,39 @@ object Extensions {
     }
 
     fun clearIncognitoStorage() {
+        cancelDocStartRefreshes(extIdSuffix = ":true")
         incogStorage.clear()
         for (extMap in proxies.values) {
             extMap.entries.removeIf { it.value.incognito }
+        }
+    }
+
+    private fun scheduleDocStartRefresh(extId: String, incognito: Boolean) {
+        if (onDocStartStorageChanged == null) return
+        val key = "$extId:$incognito"
+        synchronized(pendingDocStartRefresh) {
+            pendingDocStartRefresh.remove(key)?.let { main.removeCallbacks(it) }
+            val r = Runnable {
+                synchronized(pendingDocStartRefresh) { pendingDocStartRefresh.remove(key) }
+                onDocStartStorageChanged?.invoke(extId, incognito)
+            }
+            pendingDocStartRefresh[key] = r
+            main.postDelayed(r, 500L)
+        }
+    }
+
+    private fun cancelDocStartRefreshes(extIdPrefix: String? = null, extIdSuffix: String? = null) {
+        synchronized(pendingDocStartRefresh) {
+            val it = pendingDocStartRefresh.entries.iterator()
+            while (it.hasNext()) {
+                val (k, r) = it.next()
+                if ((extIdPrefix != null && k.startsWith(extIdPrefix)) ||
+                    (extIdSuffix != null && k.endsWith(extIdSuffix))
+                ) {
+                    main.removeCallbacks(r)
+                    it.remove()
+                }
+            }
         }
     }
 
@@ -617,16 +657,22 @@ object Extensions {
         val frameKey = "$tabId:${replyProxy.hashCode()}"
         val extProxies = proxies.getOrPut(ext.row.id) { ConcurrentHashMap() }
         val existingLp = extProxies[frameKey]
+        val envelopePageUrl = obj.optString("pageUrl").takeIf { it.isNotEmpty() }
         val argsUrl = args.optString("url").takeIf { it.isNotEmpty() }
         val originStr = sourceOrigin.toString()
         if (!ExtMeta.isRpcOriginPermitted(
                 op = op, originStr = originStr, argsUrl = argsUrl,
                 storedPageUrl = existingLp?.pageUrl, storedOrigin = existingLp?.sourceOrigin,
                 matches = ext.matches, includes = ext.includes, excludes = ext.excludes, excludeMatches = ext.excludeMatches,
+                pageUrl = envelopePageUrl,
             )
         ) {
             replyErr(replyProxy, callId, "Origin not permitted")
             return@WebMessageListener
+        }
+        val validEnvPage = envelopePageUrl?.takeIf { ExtMeta.sameOrigin(originStr, it) }
+        if (op != "hello" && existingLp != null && validEnvPage != null && validEnvPage != existingLp.pageUrl) {
+            existingLp.pageUrl = validEnvPage
         }
 
         when (op) {
@@ -635,9 +681,9 @@ object Extensions {
                 if (isTop) extProxies.entries.removeIf { it.value.tabId == tabId }
                 val perTabCount = extProxies.values.count { it.tabId == tabId }
                 if (perTabCount >= MAX_PROXIES_PER_TAB_EXT) {
-                    extProxies.entries.firstOrNull { it.value.tabId == tabId }?.let { extProxies.remove(it.key) }
+                    extProxies.entries.firstOrNull { it.value.tabId == tabId && !it.value.isTop }?.let { extProxies.remove(it.key) }
                 }
-                val verifiedPageUrl = argsUrl?.takeIf { ExtMeta.sameOrigin(originStr, it) } ?: "$originStr/"
+                val verifiedPageUrl = (validEnvPage ?: argsUrl?.takeIf { ExtMeta.sameOrigin(originStr, it) }) ?: "$originStr/"
                 extProxies[frameKey] = LiveProxy(tabId, ext.row.id, frameKey, isTop, incognito, verifiedPageUrl, originStr, replyProxy)
                 if (isTop) menus[tabId]?.let { list -> synchronized(list) { list.removeAll { it.extId == ext.row.id } } }
 
@@ -680,7 +726,7 @@ object Extensions {
                         return@execute
                     }
                     broadcastStorageDelta(ext, incognito, replyProxy, k, vj, deleted = false)
-                    if (ext.runAt == "document-start") onDocStartStorageChanged?.invoke(ext.row.id, incognito)
+                    if (ext.runAt == "document-start") scheduleDocStartRefresh(ext.row.id, incognito)
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 }
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -690,7 +736,7 @@ object Extensions {
                 rpcIo.execute {
                     deleteExtStorage(ext.row.id, incognito, k)
                     broadcastStorageDelta(ext, incognito, replyProxy, k, null, deleted = true)
-                    if (ext.runAt == "document-start") onDocStartStorageChanged?.invoke(ext.row.id, incognito)
+                    if (ext.runAt == "document-start") scheduleDocStartRefresh(ext.row.id, incognito)
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 }
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -771,7 +817,7 @@ object Extensions {
                 val respType = args.optString("responseType", "").lowercase(Locale.US)
                 val anonymous = args.optBoolean("anonymous", false)
                 val timeoutMs = args.optInt("timeout", 15_000).let { if (it <= 0) 15_000 else it.coerceIn(1_000, 30_000) }
-                val verifiedPageUrl = existingLp?.pageUrl ?: argsUrl ?: "$originStr/"
+                val verifiedPageUrl = validEnvPage ?: existingLp?.pageUrl ?: "$originStr/"
                 val xhrKey = "${ext.row.id}:${replyProxy.hashCode()}:$callId"
                 val activeXhr = ActiveXhr()
                 activeXhrs[xhrKey] = activeXhr
@@ -1108,6 +1154,55 @@ object Extensions {
         return cm
     }
 
+    private fun checkOrConfirmConnect(
+        ext: LoadedExt,
+        curUrl: String,
+        pageUrl: String?,
+        activeXhr: ActiveXhr,
+    ) {
+        val u = URL(curUrl)
+        val tHost = u.host?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
+            ?: throw SecurityException("Missing host for $curUrl")
+        val approved = Prefs.extConnectDecision(ext.row.id, tHost)
+        if (ExtMeta.isConnectAllowed(curUrl, pageUrl, ext.connects, if (approved == true) setOf(tHost) else emptySet())) {
+            return
+        }
+        if (ext.connects.isNotEmpty()) {
+            throw SecurityException("@connect denied for $curUrl")
+        }
+        resolveVerifiedIps(tHost)
+        if (approved == false) {
+            throw SecurityException("@connect denied by user for $curUrl")
+        }
+        val hostLock = connectLockMap.getOrPut("${ext.row.id}:$tHost") { Any() }
+        val allowed = synchronized(hostLock) {
+            val cached = Prefs.extConnectDecision(ext.row.id, tHost)
+            if (cached != null) return@synchronized cached
+            val prompt = onConnectConfirmRequest ?: return@synchronized false
+            val latch = CountDownLatch(1)
+            var result = false
+            val pageHost = pageUrl?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
+            main.post {
+                prompt(ext.row.name, tHost, pageHost) { allow ->
+                    result = allow
+                    latch.countDown()
+                }
+            }
+            var remainingMs = 30_000L
+            while (remainingMs > 0L) {
+                if (activeXhr.cancelled.get()) throw IOException("Aborted")
+                val step = minOf(250L, remainingMs)
+                if (latch.await(step, TimeUnit.MILLISECONDS)) {
+                    Prefs.setExtConnectDecision(ext.row.id, tHost, result)
+                    return@synchronized result
+                }
+                remainingMs -= step
+            }
+            false
+        }
+        if (!allowed) throw SecurityException("@connect denied by user for $curUrl")
+    }
+
     /**
      * Hardened GM_xmlhttpRequest execution:
      * enforces `@connect` and public IP rules on every manual redirect hop, connects directly to pinned
@@ -1147,9 +1242,7 @@ object Extensions {
         var curBody = bodyData
 
         for (hop in 0..MAX_REDIRECTS) {
-            if (!ExtMeta.isConnectAllowed(curUrl, pageUrl, ext.connects)) {
-                throw SecurityException("@connect denied for $curUrl")
-            }
+            checkOrConfirmConnect(ext, curUrl, pageUrl, activeXhr)
             val u = URL(curUrl)
             val host = u.host ?: throw SecurityException("Missing host")
             val candidates = resolveVerifiedIps(host)
@@ -1266,8 +1359,14 @@ object Extensions {
                 super.connect(InetSocketAddress(pinnedIp, port), if (timeout > 0) timeout else connectTimeoutMs)
             }
         }
-        override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket =
-            base.createSocket(s, host, port, autoClose)
+        override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket {
+            if (s == null) return connectPinned(host ?: pinnedIp.hostAddress ?: "", port)
+            if (ExtMeta.checkWrappedSocket(s, pinnedIp)) {
+                return base.createSocket(s, host, port, autoClose)
+            }
+            if (autoClose) runCatching { s.close() }
+            return connectPinned(host ?: pinnedIp.hostAddress ?: "", port)
+        }
         override fun createSocket(host: String, port: Int): Socket = connectPinned(host, port)
         override fun createSocket(host: String, port: Int, localHost: InetAddress?, localPort: Int): Socket = connectPinned(host, port)
         override fun createSocket(host: InetAddress?, port: Int): Socket = connectPinned(host?.hostName ?: pinnedIp.hostAddress ?: "", port)

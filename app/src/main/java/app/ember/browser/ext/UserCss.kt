@@ -187,23 +187,46 @@ object UserCss {
         return out
     }
 
-    /** Turn CSS (with any `@-moz-document` blocks unwrapped) into JS calling `GM_addStyle(...)`. */
+    /** Turn CSS (with any `@-moz-document` blocks unwrapped) into JS calling `GM_addStyle(...)`, reactive on SPA routes. */
     fun buildStyleJs(compiledOrPlainCss: String): String {
         val sections = splitMozDocumentSections(compiledOrPlainCss)
         if (sections.isEmpty()) return ""
-        if (sections.size == 1 && sections[0].conditions.isEmpty()) {
-            return "GM_addStyle(${ExtMeta.jsonQuote(sections[0].css)});"
+        val condIndices = sections.indices.filter { sections[it].conditions.isNotEmpty() }
+        if (condIndices.isEmpty()) {
+            return sections.joinToString("\n") { "GM_addStyle(${ExtMeta.jsonQuote(it.css)});" }
         }
-        val sb = StringBuilder(compiledOrPlainCss.length + 256)
-        sb.append("var _u=window.location.href,_h=window.location.hostname;\n")
-        for (sec in sections) {
-            if (sec.conditions.isEmpty()) {
-                sb.append("GM_addStyle(").append(ExtMeta.jsonQuote(sec.css)).append(");\n")
-            } else {
-                val expr = sec.conditions.joinToString("||") { condToJs(it) }
-                sb.append("if(").append(expr).append("){GM_addStyle(").append(ExtMeta.jsonQuote(sec.css)).append(");}\n")
+        val sb = StringBuilder(compiledOrPlainCss.length + 768)
+        sb.append("(function(){\n")
+        for (i in sections.indices) {
+            if (sections[i].conditions.isEmpty()) {
+                sb.append("GM_addStyle(").append(ExtMeta.jsonQuote(sections[i].css)).append(");\n")
             }
         }
+        sb.append("var _el={},_lu='';\n")
+        sb.append("function _apply(rawU){\n")
+        sb.append("  var _u=(typeof rawU==='string'&&rawU)?rawU:window.location.href,_h='';\n")
+        sb.append("  try{_h=new URL(_u).hostname}catch(e){_h=window.location.hostname}\n")
+        sb.append("  if(_u===_lu)return;_lu=_u;\n")
+        for (i in condIndices) {
+            val expr = sections[i].conditions.joinToString("||") { condToJs(it) }
+            sb.append("  var _m").append(i).append("=(").append(expr).append(");\n")
+            sb.append("  if(_m").append(i).append("&&!_el[").append(i).append("]){_el[").append(i).append("]=GM_addStyle(")
+                .append(ExtMeta.jsonQuote(sections[i].css)).append(");}\n")
+            sb.append("  else if(!_m").append(i).append("&&_el[").append(i).append("]){try{_el[")
+                .append(i).append("].remove()}catch(_){}delete _el[").append(i).append("];}\n")
+        }
+        sb.append("}\n")
+        sb.append("_apply();\n")
+        sb.append("""
+            function _sched(u){if(typeof u==='string'&&u){_apply(u)}else{setTimeout(function(){_apply()},0)}}
+            window.addEventListener('popstate',function(){_sched()});
+            window.addEventListener('hashchange',function(){_sched()});
+            window.addEventListener('__osiris_spa',function(ev){_sched(ev&&ev.detail)});
+            try{if(window.navigation&&window.navigation.addEventListener){window.navigation.addEventListener('navigate',function(ev){if(ev&&ev.destination&&ev.destination.url)_sched(ev.destination.url)});window.navigation.addEventListener('navigatesuccess',function(){_sched()})}}catch(_){}
+            try{var _op=history.pushState,_or=history.replaceState;if(typeof _op==='function')history.pushState=function(){var r=_op.apply(this,arguments);_sched();return r};if(typeof _or==='function')history.replaceState=function(){var r=_or.apply(this,arguments);_sched();return r}}catch(_){}
+            try{if(typeof MutationObserver!=='undefined'){var _hmo=new MutationObserver(function(){_sched()});var _ah=function(){try{if(document.head)_hmo.observe(document.head,{childList:true})}catch(_){}};if(document.head)_ah();else document.addEventListener('DOMContentLoaded',_ah,{once:true})}}catch(_){}
+        """.trimIndent())
+        sb.append("\n})();")
         return sb.toString()
     }
 
