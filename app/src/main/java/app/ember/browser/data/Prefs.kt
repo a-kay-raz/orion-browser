@@ -219,8 +219,20 @@ object Prefs {
     fun permAllowed(host: String?, kind: String) = host != null && host in hostSet("perm_$kind")
     fun allowPerm(host: String, kind: String) = toggleHost("perm_$kind", host, true)
 
-    fun isDesktopFor(host: String?) = host != null && host in hostSet("desktop")
-    fun setDesktopFor(host: String, on: Boolean) = toggleHost("desktop", host, on)
+    private fun desktopBase(host: String) =
+        host.lowercase().removePrefix("www.").removePrefix("m.").removePrefix("mobile.").replace(".m.", ".")
+
+    fun isDesktopFor(host: String?): Boolean {
+        if (host == null) return false
+        val s = hostSet("desktop")
+        return host in s || desktopBase(host) in s
+    }
+
+    fun setDesktopFor(host: String, on: Boolean) {
+        val base = desktopBase(host)
+        toggleHost("desktop", base, on)
+        if (!on && host != base) toggleHost("desktop", host, false)
+    }
 
     /** Per-site override for making room above the island: true = always, false = never, null = auto. */
     fun liftFor(host: String?): Boolean? = when {
