@@ -136,8 +136,9 @@ object Kit {
         rounded(col.card, c.dp(radiusDp))
 
     /** Screen colours for Settings / lists / sheets (One UI: black + grouped dark cards, or grey + white cards).
-     *  Official upstream look in every theme, Glass included (KING: dialogs, menu
-     *  and every surface Settings-page jaisi; only the navigation pill is glass). */
+     *  Official upstream look in every theme, Glass included — the Settings page
+     *  itself stays official plain; only dialog/menu surfaces take the drawn
+     *  blur-theme fill in Glass (see Sheet), never a live page sample. */
     class Colors(c: Context) {
         val dark = night(c)
         val paper = Palette.theme == Theme.PAPER
@@ -329,8 +330,20 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         val bottomPad = a.dp(24f).toInt()  // clear space below the last row / footer, above nav or keyboard
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
-            // Official plain surface (Settings-page card), every theme.
-            background = GradientDrawable().apply {
+            // Glass theme: drawn blur-theme surface, NOT live blur — no page
+            // sample/capture loop runs for a dialog. The fill is the dark
+            // glassBig tint at 94-86% (slider) with the Glass reflection +
+            // hairline, and the window's own blur-behind (24dp, below) plus
+            // the 0.45 dim soften what little shows through, so the page
+            // colour hints through like blurred glass but its text can never
+            // be read. Below API 31 there is no blur-behind, so the fill is
+            // opaque there rather than showing sharp page text. Other themes
+            // keep the official plain Settings-page card.
+            background = if (Palette.glass) Glass(a.dp(1f)).apply {
+                val alpha = if (Build.VERSION.SDK_INT >= 31) 0.94f - 0.08f * Palette.clarity / 100f else 1f
+                setColor(KyantGlass.withAlpha(Palette.glassBig(), alpha))
+                val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
+            } else GradientDrawable().apply {
                 setColor(col.card)
                 val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
             }

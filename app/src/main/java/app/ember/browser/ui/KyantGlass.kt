@@ -155,7 +155,7 @@ object KyantGlass {
 
     /**
      * The Kyant0 chain as one RenderEffect: vibrancy, then blur, then lens.
-     * Navigation pill only (every other surface is official plain now):
+     * Navigation pill only (dialogs/menu are drawn blur theme, no sample):
      * halka blur (7dp at 0, 5dp at 50, 3dp at 100, clearer as the slider
      * rises) so the UI behind the pill stays visible, as in the first
      * Glass theme. [radii] is Kyant0 cornerRadii order: TL, TR, BR, BL.
@@ -324,6 +324,17 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
         } else if (!fadingIn) alpha = targetAlpha
         invalidate()
         return true
+    }
+
+    /** Ease to a new strength (menu/dialog face opens or closes) instead of
+     *  popping; the frozen frame itself does not change. */
+    fun fadeToAlpha(v: Float) {
+        if (!active) { targetAlpha = v; return }
+        fadingIn = true
+        targetAlpha = v  // setter leaves alpha alone while fadingIn
+        animate().cancel()
+        animate().alpha(v).setDuration(200)
+            .withEndAction { fadingIn = false; alpha = targetAlpha }.start()
     }
 
     fun clear() {

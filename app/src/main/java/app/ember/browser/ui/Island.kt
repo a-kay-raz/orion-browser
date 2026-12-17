@@ -213,7 +213,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
 
     // Kyant0 blurred backdrop under the pill / bubble / plus (Glass theme only).
-    // Pill family gets the light blur (behind UI visible); sheets stay strong.
+    // Pill family gets the light live blur (behind UI visible); expanded
+    // menu/dialog faces freeze it at blur-theme strength, dialogs are drawn.
     private val cardBackdrop = KyantBackdrop(ctx)
     private val bubbleBackdrop = KyantBackdrop(ctx)
     private val plusBackdrop = KyantBackdrop(ctx)
@@ -228,17 +229,26 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // change or tab switch — a still page costs no captures.
     private val backdropTick = object : Runnable {
         override fun run() {
+            // Menu/dialog face open: blur theme only, not live — the loop
+            // stops and the last frame stays frozen under the drawn tint.
+            if (face.big) { backdropLooping = false; return }
             sampleBackdrop()
             if (SystemClock.uptimeMillis() - lastScrollAt < 300) main.postDelayed(this, 50)
             else backdropLooping = false
         }
     }
     private val backdropSettle = Runnable { sampleBackdrop() }
+    private var lastCaptureAt = 0L
 
-    /** Page is scrolling: keep the pill backdrop live until it settles. */
+    /** Page is scrolling: keep the pill backdrop live until it settles.
+     *  The settle capture is re-armed on every scroll, so one final frame
+     *  always lands after the page stops — before, a capture still in
+     *  flight at the last tick could leave the backdrop stale by the last
+     *  scroll delta. No live loop while a menu/dialog face is open. */
     fun pageScrolled() {
-        if (!Palette.glass || !KyantGlass.supported || incognito) return
+        if (!Palette.glass || !KyantGlass.supported || incognito || face.big) return
         lastScrollAt = SystemClock.uptimeMillis()
+        scheduleBackdrop(340)
         if (!backdropLooping) { backdropLooping = true; main.post(backdropTick) }
     }
 
@@ -702,7 +712,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         updateBubble()
         updatePlus()
         tintCard()
+        // Menu/dialog face: backdrop strength eases down to the frozen
+        // blur-theme level (and back up on close) instead of popping.
+        if (Palette.glass && prev.big != f.big) cardBackdrop.fadeToAlpha(backdropAlpha())
         // Face size changed: re-sample once the morph settles, not mid-spring.
+        // One static frame for the expanded face — no live loop while open.
         scheduleBackdrop(420)  // face morph settled
     }
 
@@ -1109,8 +1123,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 
     /** Pill backdrop strength: lighter than sheets so the UI behind shows
-     *  through (42% at slider 0, 61% at 50, 80% at 100). */
-    private fun backdropAlpha() = 1f - KyantGlass.pillTintAlpha(Palette.clarity)
+     *  through (42% at slider 0, 61% at 50, 80% at 100). Expanded menu/dialog
+     *  faces run at under half that over the darker glassBig tint: blur
+     *  theme, frozen frame, menu text stays clean and page text unreadable. */
+    private fun backdropAlpha() =
+        (1f - KyantGlass.pillTintAlpha(Palette.clarity)) * if (face.big) 0.45f else 1f
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {
@@ -1209,6 +1226,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         if (backdropBusy) { backdropDirty = true; return }
         backdropBusy = true
+        lastCaptureAt = SystemClock.uptimeMillis()
         host.islandBackdrop(this) { sample ->
             backdropBusy = false
             if (!Palette.glass || incognito || !isShown) {
@@ -1232,7 +1250,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             KyantGlass.release(sample)
             if (backdropDirty) {
                 backdropDirty = false
-                if (SystemClock.uptimeMillis() - lastScrollAt < 300) sampleBackdrop()
+                // Always recapture once: this is the final settle frame when
+                // the scroll ended mid-capture. Paced to one capture start
+                // per 40ms so back-to-back PixelCopy bursts don't jank the
+                // scroll they are trying to keep live.
+                val wait = 40 - (SystemClock.uptimeMillis() - lastCaptureAt)
+                if (wait > 0) main.postDelayed({ sampleBackdrop() }, wait) else sampleBackdrop()
             }
         }
     }
