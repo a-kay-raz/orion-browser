@@ -230,12 +230,16 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     // ------------------------------------------------------------------ actions
 
     private fun open(i: Item) {
-        if (i.uri == null) { if (i.running) toast("Still downloading…"); return }
-        runCatching {
-            // extension beats a generic server type, else no app offers to open it
-            val type = app.ember.browser.Downloads.typeOf(i.name, i.mime)
-            startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(i.uri, type).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        }.onFailure { toast("No app can open this file") }
+        if (i.uri == null) {
+            toast(when {
+                i.running -> "Still downloading…"
+                i.paused -> "Paused — hold to resume"
+                i.failed -> "Didn't finish — hold to retry"
+                else -> "File is gone"
+            }); return
+        }
+        // APK install permission, chooser, grant flags and failure reasons live in one place
+        app.ember.browser.Downloads.openFile(act, i.uri, i.name, i.mime) { toast(it) }
     }
 
     private fun menu(i: Item) {
@@ -244,7 +248,7 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             s.option("Open", null, R.drawable.ic_external) { open(i) }
             s.option("Share", null, R.drawable.ic_share) {
                 runCatching {
-                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(i.mime)
+                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(app.ember.browser.Downloads.typeOf(i.name, i.mime))
                         .putExtra(Intent.EXTRA_STREAM, i.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
                 }
             }

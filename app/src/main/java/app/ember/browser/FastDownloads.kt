@@ -99,6 +99,15 @@ object FastDownloads {
                 val o = JSONObject(f.readText())
                 val id = o.getLong("id")
                 if (o.optBoolean("incognito")) { f.delete(); partFile(c, id).delete(); return@runCatching }
+                if (o.optBoolean("done")) { // finished before restart: shelf card reopens via its Uri
+                    val j = Job(id, "", o.getString("name"), o.optString("mime", "*/*"), null, null, null, false)
+                    j.total = o.optLong("total", -1); j.created = o.optLong("created", j.created)
+                    j.done.set(maxOf(j.total, 0)); j.state = State.DONE
+                    j.uri = o.optString("uri").ifEmpty { null }?.let { Uri.parse(it) }
+                    if (j.uri == null) { f.delete(); return@runCatching }
+                    synchronized(jobs) { if (jobs.none { it.id == id }) jobs.add(j) }
+                    return@runCatching
+                }
                 val j = Job(id, o.getString("url"), o.getString("name"), o.optString("mime", "*/*"),
                     o.optString("ua").ifEmpty { null }, o.optString("cookie").ifEmpty { null },
                     o.optString("referer").ifEmpty { null }, false)
@@ -130,9 +139,14 @@ object FastDownloads {
         synchronized(j) {
             if (j.cancel) return
             runCatching {
+                val done = j.state == State.DONE
                 val o = JSONObject()
-                    .put("id", j.id).put("url", j.url).put("name", j.name).put("mime", j.mime)
-                    .put("ua", j.ua ?: "").put("cookie", j.cookie ?: "").put("referer", j.referer ?: "")
+                    // a finished download only needs name/type/uri to reopen from the
+                    // shelf after a restart — url, cookie and referer are not kept
+                    .put("id", j.id).put("url", if (done) "" else j.url).put("name", j.name).put("mime", j.mime)
+                    .put("ua", if (done) "" else j.ua ?: "").put("cookie", if (done) "" else j.cookie ?: "")
+                    .put("referer", if (done) "" else j.referer ?: "")
+                    .put("done", done).put("uri", j.uri?.toString() ?: "")
                     .put("incognito", false).put("total", j.total).put("created", j.created)
                     .put("etag", j.etag ?: "").put("lastMod", j.lastMod ?: "")
                     .put("starts", JSONArray(j.starts.toList())).put("ends", JSONArray(j.ends.toList()))
@@ -329,7 +343,7 @@ object FastDownloads {
             if (j.total > 0 && j.done.get() < j.total) throw Fail("Connection dropped, try again")
             publish(c, j, part)
             j.state = State.DONE; j.speed = 0.0
-            part.delete(); metaFile(c, j.id).delete()
+            part.delete(); saveMeta(c, j) // keep the card (and its Uri) across restarts
         } catch (e: Exception) {
             if (j.cancel || j.pause) return finish(c, j)
             j.state = State.FAILED

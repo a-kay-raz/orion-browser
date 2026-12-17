@@ -271,6 +271,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onResume() {
         super.onResume()
+        // back from "install unknown apps" settings: reopen the APK that sent us there
+        Downloads.retryPendingInstall(this) { island.flash(it) }
         applyFullscreen()
 
         // Settings → Appearance (or the system dark mode) changed: rebuild with the new colours.

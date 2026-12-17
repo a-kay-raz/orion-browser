@@ -11,6 +11,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.MediaStore
+import android.provider.Settings
 import android.util.Base64
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
@@ -41,7 +42,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     private var activeName = ""
     private var lastDoneId = -1L
     /** The last file saved from a blob: (not through the system downloader), for "Open". */
-    private var lastBlob: Pair<Uri, String>? = null
+    private var lastBlob: Triple<Uri, String, String>? = null // uri, name, mime
     // FastDownloads holds the listener weakly (it captures the activity); this is the strong ref
     private val jobListener: (FastDownloads.Job) -> Unit = { onJob(it) }
 
@@ -154,6 +155,59 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             if (!ai.enabled) null else c.packageManager.getApplicationLabel(ai).toString()
         }.getOrNull()
 
+
+        // APK tapped before "install unknown apps" was granted: reopen it on return
+        // from the system settings screen instead of making the user tap again.
+        private var pendingInstall: Triple<Uri, String, String?>? = null
+
+        fun retryPendingInstall(activity: Activity, say: (String) -> Unit) {
+            val p = pendingInstall ?: return
+            if (Build.VERSION.SDK_INT >= 26 && !activity.packageManager.canRequestPackageInstalls()) return
+            pendingInstall = null
+            openFile(activity, p.first, p.second, p.third, say)
+        }
+
+        /**
+         * Open a downloaded file (shelf tap, island "Open", long-press Open).
+         * APKs go to the installer — that needs REQUEST_INSTALL_PACKAGES declared
+         * (it was removed with the updater, which silently broke installs) plus the
+         * user's per-app grant; without the grant we send them to the system toggle
+         * and reopen the APK when they come back. Other files get a chooser only
+         * when more than one app can take them. Failures always say why.
+         */
+        fun openFile(activity: Activity, uri: Uri, name: String, mime: String?, say: (String) -> Unit) {
+            val type = typeOf(name, mime)
+            val isApk = type == "application/vnd.android.package-archive"
+            // pre-Android-10 downloads are plain files; a file:// Uri sent to another
+            // app throws FileUriExposedException, so hand out a provider Uri instead
+            val openUri = if (uri.scheme == "file") runCatching {
+                androidx.core.content.FileProvider.getUriForFile(
+                    activity, activity.packageName + ".files", File(uri.path!!))
+            }.getOrElse { say("Couldn't open this file"); return } else uri
+            if (isApk && Build.VERSION.SDK_INT >= 26 &&
+                !activity.packageManager.canRequestPackageInstalls()) {
+                pendingInstall = Triple(uri, name, mime)
+                say("Allow OSIRIS to install apps")
+                runCatching {
+                    activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                        Uri.parse("package:" + activity.packageName))
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
+                }.onFailure { pendingInstall = null; say("Couldn't open install settings") }
+                return
+            }
+            val view = Intent(Intent.ACTION_VIEW).setDataAndType(openUri, type)
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK)
+            val handlers = runCatching {
+                activity.packageManager.queryIntentActivities(view, 0)
+                    .filter { it.activityInfo.packageName != activity.packageName }
+            }.getOrDefault(emptyList())
+            if (handlers.isEmpty()) { say("No app can open this file"); return }
+            val go = if (!isApk && handlers.size > 1) Intent.createChooser(view, "Open with")
+                .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_ACTIVITY_NEW_TASK) else view
+            runCatching { activity.startActivity(go) }
+                .onFailure { say(if (isApk) "Couldn't start the installer" else "No app can open this file") }
+        }
+
         /**
          * Apps that can take a download link, for the default-app picker: union of
          * ACTION_VIEW https handlers for common download types (download managers
@@ -239,22 +293,18 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     /** Island tapped on a finished download. */
     fun openLast() {
-        lastBlob?.let { (uri, mime) ->
-            runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                .onFailure { ui.say("No app can open this file") }
+        lastBlob?.let { (uri, name, mime) ->
+            openFile(activity, uri, name, mime) { ui.say(it) }
             ui.downloadState(null, 0f, "", false)
             return
         }
         val id = lastDoneId
         if (id < 0) { (activity as? BrowserActivity)?.openInternal("downloads"); return }
         val job = synchronized(FastDownloads.jobs) { FastDownloads.jobs.firstOrNull { it.id == id } }
-        val uri = job?.uri ?: dm.getUriForDownloadedFile(id) ?: return
-        // extension beats a generic server type, else no app offers to open the file
-        val mime = job?.let { typeOf(it.name, it.mime) }?.takeIf { it != "*/*" }
-            ?: dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
-        runCatching {
-            activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
-        }.onFailure { ui.say("No app can open this file") }
+        val uri = job?.uri ?: dm.getUriForDownloadedFile(id)
+        if (uri == null) { ui.say("File is gone"); ui.downloadState(null, 0f, "", false); return }
+        openFile(activity, uri, job?.name ?: "download",
+            job?.mime ?: dm.getMimeTypeForDownloadedFile(id)) { ui.say(it) }
         ui.downloadState(null, 0f, "", false)
     }
 
@@ -342,7 +392,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     if (!BrowserActivity.ensureStoragePermission(activity)) error("storage permission needed")
                     @Suppress("DEPRECATION")
                     val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
-                    sinkUri = null; sink = uniqueFile(dir, safeName).outputStream()
+                    val dest = uniqueFile(dir, safeName)
+                    sinkUri = Uri.fromFile(dest); sink = dest.outputStream()
                 }
                 sinkName = safeName; sinkMime = type; sinkSize = size.toLong(); sinkDone = 0; lastShown = 0
                 sinkToken = token; sinkAt = android.os.SystemClock.uptimeMillis()
@@ -380,8 +431,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             }
             runCatching {
                 out.close(); sink = null; sinkToken = null; sinkGen++
-                sinkUri?.let { activity.contentResolver.update(it, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) }
-                lastBlob = sinkUri?.let { it to sinkMime }
+                sinkUri?.takeIf { it.scheme != "file" }?.let { activity.contentResolver.update(it, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) }
+                lastBlob = sinkUri?.let { Triple(it, sinkName, sinkMime) }
                 sinkUri = null
                 val name = sinkName
                 activity.runOnUiThread {
@@ -405,7 +456,10 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         sinkGen++
         runCatching { sink?.close() }
         sink = null; sinkToken = null
-        sinkUri?.let { u -> runCatching { activity.contentResolver.delete(u, null, null) } }
+        sinkUri?.let { u -> runCatching {
+            if (u.scheme == "file") u.path?.let { File(it).delete() }
+            else activity.contentResolver.delete(u, null, null)
+        } }
         sinkUri = null
     }
 
@@ -442,16 +496,16 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     Uri.decode(body).toByteArray(charset)
                 }
                 require(bytes.size.toLong() <= cap) { "too large" }
-                saveBytes(bytes, name, mime)
+                Triple(saveBytes(bytes, name, mime), name, mime)
             }
             main.post {
-                if (result.isSuccess) ui.say("✓ Saved to Downloads")
+                if (result.isSuccess) { lastBlob = result.getOrNull(); ui.say("✓ Saved to Downloads") }
                 else ui.say(if (result.exceptionOrNull()?.message == "too large") "File too large to save" else "Couldn't save the file")
             }
         }.apply { isDaemon = true; start() }
     }
 
-    private fun saveBytes(bytes: ByteArray, name: String, mime: String) {
+    private fun saveBytes(bytes: ByteArray, name: String, mime: String): Uri {
         val safeName = FileNames.clean(name) ?: "download"
         if (Build.VERSION.SDK_INT >= 29) {
             val cv = ContentValues().apply {
@@ -464,6 +518,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 val out = activity.contentResolver.openOutputStream(uri) ?: error("no storage")
                 out.use { it.write(bytes) }
                 activity.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+                return uri
             } catch (e: Exception) {
                 runCatching { activity.contentResolver.delete(uri, null, null) }
                 throw e
@@ -474,6 +529,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
             val dest = uniqueFile(dir, safeName)
             try { dest.writeBytes(bytes) } catch (e: Exception) { dest.delete(); throw e }
+            return Uri.fromFile(dest)
         }
     }
 }
