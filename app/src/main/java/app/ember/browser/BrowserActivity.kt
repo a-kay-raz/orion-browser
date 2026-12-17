@@ -446,7 +446,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         swipe.isEnabled = !t.isHome && t.internal == null && customView == null
         paintSwipe()
         if (refreshingTab != null && refreshingTab !== t) stopRefreshing()
-        if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
+        if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito, bareLogo = true)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
         else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
         suggestions.ink = island.ink; suggestions.soft = island.soft; suggestions.raised = island.raised

@@ -347,8 +347,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // address
     val addressInput = field("Search or type a site")
     val suggestList = ListView(ctx)
-    // the search field is a twin of the idle pill: same height, same logo tile in the same place
-    private val engineBtn = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
+    // the search field is a twin of the idle pill: same height, same logo in the same place,
+    // bare — the search-engine logo alone, no rounded box around it
+    private val engineBtn = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W).apply { bare = true }
     private val addrBg = pillBg(ctx)
     private var suggestCount = 0
     /** On the home tab the idle face shows the search engine; tapping it switches engines. */
@@ -1132,10 +1133,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** Text to show in the address field when the user starts editing (current URL). */
     var currentUrl: String = ""
 
-    fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean, art: Bitmap? = null) {
+    fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean, art: Bitmap? = null,
+                bareLogo: Boolean = false) {
         siteColor = color
         incognito = incog
         scheduleBackdrop(350)  // new page/tab: refresh the backdrop once it paints
+        // bareLogo: the search-engine mark on the home tab — logo only, no rounded box.
+        // Site favicons keep their tile.
+        idleFav.bare = bareLogo; miniFav.bare = bareLogo
         idleFav.set(color, letter, icon); idleFav.setArt(art)
         miniFav.set(color, letter, icon); miniFav.setArt(art)
         idleText.show(line); miniText.text = line

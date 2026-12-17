@@ -238,6 +238,19 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
      * (One UI's grey "selected tab" tile); such icons get softly rounded corners instead.
      */
     var melt = true
+    private val radiusPx = ctx.dp(radiusDp)
+    /**
+     * true = no rounded box behind the icon at all: just the logo itself in the pill
+     * (the search-engine mark). Size and touch area stay the tile's; only the
+     * background fill and the rounded clip go.
+     */
+    var bare = false
+        set(v) {
+            if (field == v) return
+            field = v
+            background = if (v) null else bg
+            if (v) { clipToOutline = false; img.clipToOutline = false } else clipRound(radiusPx)
+        }
 
     init {
         background = bg
@@ -278,11 +291,13 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
             tile = if (Palette.light) 0xFFE9E9EB.toInt() else 0xFF2C2C2E.toInt()
         bg.setColor(tile)
         img.imageTintList = null; img.scaleX = 1f; img.scaleY = 1f
-        img.clipToOutline = (!melt || glare) && edge != null
+        // bare: the logo alone, no rounded box and no rounded clip on the logo either
+        img.clipToOutline = !bare && (!melt || glare) && edge != null
         if (img.clipToOutline) img.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, v.width * 0.24f)
         }
-        letter.text = text; letter.setTextColor(Color.WHITE)
+        // no logo yet and no tile behind it: the initial takes the engine colour so it stays visible
+        letter.text = text; letter.setTextColor(if (bare && icon == null) color else Color.WHITE)
         img.setImageBitmap(icon)
         img.visibility = if (icon != null) VISIBLE else GONE
         letter.visibility = if (icon != null) GONE else VISIBLE
