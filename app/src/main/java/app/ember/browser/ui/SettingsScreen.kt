@@ -198,17 +198,17 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val g = group!!
         if (g.childCount > 0) g.addView(View(this).apply { setBackgroundColor(c.line) },
             LinearLayout.LayoutParams(-1, 1).apply { marginStart = dpi(72f); marginEnd = dpi(18f) })
+        // layout/padding as before the seekbar fix: one row, preview + seek beside the texts
         val r = LinearLayout(this).apply {
-            orientation = LinearLayout.VERTICAL
-            setPadding(dpi(16f), dpi(10f), dpi(14f), dpi(4f))
+            gravity = Gravity.CENTER_VERTICAL; minimumHeight = dpi(60f)
+            setPadding(dpi(16f), dpi(6f), dpi(14f), dpi(6f))
         }
-        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        head.addView(Kit.tile(this, R.drawable.ic_palette, c.raised, 30f, 8f, c.ink), LinearLayout.LayoutParams(dpi(40f), dpi(30f)))
+        r.addView(Kit.tile(this, R.drawable.ic_palette, c.raised, 30f, 8f, c.ink), LinearLayout.LayoutParams(dpi(40f), dpi(30f)))
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), 0, dpi(8f), 0) }
         texts.addView(Kit.text(this, "Glass clarity", 16.5f, c.ink, Kit.MEDIUM))
         val value = Kit.text(this, "${Prefs.glassClarity}%", 13f, c.soft)
         texts.addView(value, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(3f) })
-        head.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         // preview pill: dark tint + reflection follow the slider live (see Palette)
         fun previewBg(clarity: Int) = Glass(dp(1f), rim = true, clarity = clarity).apply {
             setColor(Palette.glassClear(clarity)); cornerRadius = dp(16f)
@@ -216,8 +216,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val preview = Kit.text(this, "Aa", 14f, Color.WHITE, Kit.FUNKY).apply {
             gravity = Gravity.CENTER; background = previewBg(Prefs.glassClarity)
         }
-        head.addView(preview, LinearLayout.LayoutParams(dpi(54f), dpi(32f)))
-        r.addView(head, LinearLayout.LayoutParams(-1, -2))
+        r.addView(preview, LinearLayout.LayoutParams(dpi(54f), dpi(32f)).apply { marginEnd = dpi(10f) })
         val seek = android.widget.SeekBar(this).apply {
             max = 100; progress = Prefs.glassClarity
             contentDescription = "Glass clarity"
@@ -241,7 +240,8 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 }
             })
         }
-        r.addView(seek, LinearLayout.LayoutParams(-1, dpi(48f)).apply { marginStart = dpi(46f) })
+        // 110dp wide as before; 48dp tall touch area fits the 60dp row, thumb padding keeps 0/100 unclipped
+        r.addView(seek, LinearLayout.LayoutParams(dpi(110f), dpi(48f)))
         g.addView(r)
     }
 
