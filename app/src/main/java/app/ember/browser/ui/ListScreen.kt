@@ -118,7 +118,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         reload()
     }
 
-    /** The floating glass of One UI 9.5's bar (lit rim at night, hairline by day). */
+    /** The floating glass of One UI 9.5's bar (plain hairline edge in Glass). */
     private fun glass() = Glass(dp(1f), rim = c.glass, border = if (c.dark) 0x1FFFFFFF else 0x14000000).apply {
         setColor(if (c.glass) Palette.SOLID else if (c.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()); cornerRadius = dp(28f)
     }

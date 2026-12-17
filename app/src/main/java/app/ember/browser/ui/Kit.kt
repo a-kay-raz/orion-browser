@@ -131,7 +131,7 @@ object Kit {
     @Suppress("UNUSED_PARAMETER")
     fun night(c: Context) = Palette.theme == Theme.BLACK || Palette.theme == Theme.GLASS
 
-    /** A card/panel surface: liquid glass (smoked tint, specular edge) in Glass, flat otherwise. */
+    /** A card/panel surface: clear glass (dark tint, hairline edge) in Glass, flat otherwise. */
     fun surface(c: Context, col: Colors, radiusDp: Float): android.graphics.drawable.Drawable =
         if (col.glass) Glass(c.dp(1f), rim = true).apply { setColor(col.card); cornerRadius = c.dp(radiusDp) }
         else rounded(col.card, c.dp(radiusDp))
@@ -150,7 +150,7 @@ object Kit {
         val raised = when { glass -> Palette.RAISED; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
         val ink = when { glass -> 0xFFFFFFFF.toInt(); dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
         val soft = when { glass -> 0xFFD8D8DE.toInt(); dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
-        val line = when { glass -> Palette.rimWhite(0x26); dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
+        val line = when { glass -> 0x26FFFFFF; dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
         /** The screen's background: flat colour (pure black in Glass), or paper grain. */
         fun background(): android.graphics.drawable.Drawable =
             if (paper) Paper(bg) else android.graphics.drawable.ColorDrawable(bg)

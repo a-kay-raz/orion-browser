@@ -62,11 +62,11 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
         if (w <= 0f || h <= 0f) return
         if (w != sw || h != sh) {
             sw = w; sh = h
-            // Glass: a quieter tint bloom on the smoked card (clear, not a milky wash);
+            // Glass: barely-there site tint on the dark card, no glow/shine;
             // other themes keep the bright wash.
-            val g1 = if (Palette.glass) 0x33000000 else 0x8C000000.toInt()
-            val g1b = if (Palette.glass) 0x0E000000 else 0x26000000
-            val g2 = if (Palette.glass) 0x12000000 else 0x33000000
+            val g1 = if (Palette.glass) 0x14000000 else 0x8C000000.toInt()
+            val g1b = if (Palette.glass) 0x05000000 else 0x26000000
+            val g2 = if (Palette.glass) 0x08000000 else 0x33000000
             glow1 = RadialGradient(w * 0.05f, 0f, w * 0.95f,
                 intArrayOf((c1 and 0x00FFFFFF) or g1, (c1 and 0x00FFFFFF) or g1b, 0x00000000), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
             glow2 = RadialGradient(w, h, w * 0.7f, intArrayOf((c2 and 0x00FFFFFF) or g2, 0x00000000), null, Shader.TileMode.CLAMP)

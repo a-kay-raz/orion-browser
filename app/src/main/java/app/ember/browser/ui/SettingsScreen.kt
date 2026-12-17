@@ -209,7 +209,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val value = Kit.text(this, "${Prefs.glassClarity}%", 13f, c.soft)
         texts.addView(value, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(3f) })
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        // preview pill: tint lightness + rim follow the slider live (see Palette)
+        // preview pill: clear tint follows the slider live (see Palette)
         fun previewBg(clarity: Int) = Glass(dp(1f), rim = true, clarity = clarity).apply {
             setColor(Palette.glassClear(clarity)); cornerRadius = dp(16f)
         }

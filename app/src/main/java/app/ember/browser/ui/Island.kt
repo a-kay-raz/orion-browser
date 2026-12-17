@@ -158,7 +158,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                         })
                         sh.setInputShader("image", bs)
                         sh.setFloatUniform("size", width.toFloat(), height.toFloat())
-                        sh.setFloatUniform("strength", dp(9f) * (0.45f + Palette.clarity / 100f))
+                        sh.setFloatUniform("strength", dp(13f) * (0.55f + 0.9f * Palette.clarity / 100f))
                         sh.setFloatUniform("dark", 0.88f)
                         lensPaint.shader = sh; lensPaint.colorFilter = null
                         c.drawRect(lensRect, lensPaint)
@@ -990,10 +990,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         edge.cubicTo(p4x + cos(a4 - pi / 2) * h2, p4y + sin(a4 - pi / 2) * h2,
             p2x + cos(a2 + pi / 2) * h1, p2y + sin(a2 + pi / 2) * h1, p2x, p2y)
         rimPaint.strokeWidth = dp(1f)
-        if (Palette.RIM) rimPaint.shader = android.graphics.LinearGradient(0f, cy - r1, 0f, cy + r1,
-            intArrayOf(Palette.rimWhite(0xB8), Palette.rimWhite(0x6B), Palette.rimWhite(0x33), Palette.rimWhite(0x26), Palette.rimWhite(0x36)), floatArrayOf(0f, 0.18f, 0.5f, 0.8f, 1f),
-            android.graphics.Shader.TileMode.CLAMP)
-        else { rimPaint.shader = null; rimPaint.color = Palette.BORDER }
+        // Same plain hairline as the pill edge — no bright band along the neck.
+        rimPaint.shader = null
+        rimPaint.color = if (Palette.RIM) Palette.EDGE else Palette.BORDER
         if (stretch < 0.85f) c.drawPath(edge, rimPaint)
         c.restore()
     }
@@ -1148,7 +1147,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         for (r in arrayOf(slotRing, bubbleRing)) { r.ink = ink; r.trackColor = raised }
-        // clear glass always takes the bright specular rim, whatever page is behind it
+        // clear glass keeps its plain hairline edge, whatever page is behind it
         card.bg.darkRim = false; addrBg.darkRim = false
         (bubble.background as? Glass)?.darkRim = false
         (plus.background as? Glass)?.darkRim = false
@@ -1673,16 +1672,19 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             uniform float dark;
             half4 main(float2 xy) {
                 float e = min(min(xy.x, size.x - xy.x), min(xy.y, size.y - xy.y));
-                float t = 1.0 - clamp(e / (size.y * 0.42), 0.0, 1.0);
-                t = t * t;
+                float t = 1.0 - clamp(e / (size.y * 0.50), 0.0, 1.0);
+                t = t * t * (3.0 - 2.0 * t);
                 float2 dir = xy - size * 0.5;
-                float2 off = dir / max(length(dir), 1.0) * t * strength;
+                float2 n = dir / max(length(dir), 1.0);
+                float2 tang = float2(-n.y, n.x);
+                float wave = sin((xy.x * 0.9 + xy.y * 1.7) * 0.055) * 0.22;
+                float2 off = (n + tang * wave) * t * strength;
                 float2 p = xy + off;
-                half4 c = image.eval(p) * 0.5
-                    + image.eval(p + float2(2.0, 0.0)) * 0.25
-                    + image.eval(p - float2(2.0, 0.0)) * 0.25;
-                half r = image.eval(p + off * 0.18).r;
-                half b = image.eval(p - off * 0.18).b;
+                half4 c = image.eval(p) * 0.7
+                    + image.eval(p + float2(1.5, 0.0)) * 0.15
+                    + image.eval(p - float2(1.5, 0.0)) * 0.15;
+                half r = image.eval(p + off * 0.25).r;
+                half b = image.eval(p - off * 0.25).b;
                 return half4(half3(r, c.g, b) * dark, 1.0);
             }
         """

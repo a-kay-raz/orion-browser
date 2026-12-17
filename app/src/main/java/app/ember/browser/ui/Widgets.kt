@@ -59,13 +59,12 @@ object Palette {
     var clarity = 50; private set
     val glass get() = theme == Theme.GLASS
     /**
-     * Glass clarity material. Alpha alone inside a safe band was invisible (0.97→0.88
-     * of near-black over pure black moves ~1 luminance step), so the slider now drives
-     * three axes together: tint lightness, tint opacity, and rim/specular strength.
-     * Overlap rule still holds at every setting: even at 100 the tint is 90% opaque,
-     * so a stacked card's text behind never reads through. Lightness is quadratic in
-     * clarity so the default 50 lands on the shipped look (SOLID rgb 15,15,18).
-     * 0 = dark solid smoked glass, faint rim; 100 = light clear smoked, bright rim.
+     * Glass clarity material: clear glass, no frost, no shine. The slider drives
+     * tint opacity/lightness (and the pill lens refraction) only — the edge is a
+     * fixed hairline at every setting, never a bright band. Overlap rule still
+     * holds for cards at every setting: even at 100 the card tint is 90% opaque,
+     * so a stacked card's text behind never reads through.
+     * 0 = darker smoked glass; 100 = very clear, page plainly visible through it.
      */
     fun alphaFor(c: Int) = 0.98f - c.coerceIn(0, 100) / 100f * 0.08f   // cards: 0.98 → 0.90
     val panelAlpha get() = alphaFor(clarity)
@@ -76,25 +75,19 @@ object Palette {
      * Clear material for surfaces floating over a page (island pill, bubble, plus):
      * Apple-Music-style see-through glass, so the page behind genuinely shows through
      * the tint (and, on the pill, refracted — see Island's backdrop lens). Clarity is
-     * how clear: 0.82 opaque at 0, ~0.52 at the default 50, 0.28 at 100. Stacked tab
+     * how clear: 0.74 opaque at 0, ~0.45 at the default 50, 0.20 at 100. Stacked tab
      * cards do NOT use this — they keep [glassCard]'s near-opaque band (overlap rule).
      */
-    fun clearAlphaFor(c: Int): Float { val f = c.coerceIn(0, 100) / 100f; return 0.82f - 0.68f * f + 0.14f * f * f }
-    fun glassClear(c: Int = clarity): Int { val v = tintChan(c, 10, 42); return argb(clearAlphaFor(c), v, v, v + 4) }
-    fun glassSolid(c: Int = clarity): Int { val v = tintChan(c, 4, 48); return argb(alphaFor(c), v, v, v + 3) }
+    fun clearAlphaFor(c: Int): Float { val f = c.coerceIn(0, 100) / 100f; return 0.74f - 0.64f * f + 0.10f * f * f }
+    fun glassClear(c: Int = clarity): Int { val v = tintChan(c, 8, 30); return argb(clearAlphaFor(c), v, v, v + 4) }
+    fun glassSolid(c: Int = clarity): Int { val v = tintChan(c, 4, 36); return argb(alphaFor(c), v, v, v + 3) }
     /** Expanded pill faces + sheets: clearer than cards, darker than the resting pill
-     *  (text fields and suggestion rows sit on it): 0.94 → 0.80 at 50 → 0.66. */
-    fun glassBig(c: Int = clarity): Int { val v = tintChan(c, 6, 54); return argb(0.94f - c.coerceIn(0, 100) / 100f * 0.28f, v, v, v + 4) }
-    fun glassCard(c: Int = clarity): Int { val v = tintChan(c, 10, 54); return argb(alphaFor(c), v, v, v + 5) }
+     *  (text fields and suggestion rows sit on it): 0.88 → 0.72 at 50 → 0.56. */
+    fun glassBig(c: Int = clarity): Int { val v = tintChan(c, 6, 36); return argb(0.88f - c.coerceIn(0, 100) / 100f * 0.32f, v, v, v + 4) }
+    fun glassCard(c: Int = clarity): Int { val v = tintChan(c, 10, 40); return argb(alphaFor(c), v, v, v + 5) }
     fun glassIncog(c: Int = clarity) = argb(clearAlphaFor(c) + 0.10f, tintChan(c, 32, 72), tintChan(c, 23, 63), tintChan(c, 44, 124))
-    /** Rim/specular strength: 0.55 at 0, ~0.94 at the default 50, 1.20 at 100.
-     *  Diminishing curve — the old linear 1.55 clamped the top rim to a pure-white
-     *  band at high clarity (the harsh glare); now even 100 stays soft. */
-    fun rimScaleFor(c: Int): Float { val f = c.coerceIn(0, 100) / 100f; return 0.55f + 0.9f * f - 0.25f * f * f }
-    val rimScale get() = rimScaleFor(clarity)
-    /** White at [base] alpha (0..255) scaled by the current clarity's rim strength. */
-    fun rimWhite(base: Int, c: Int = clarity): Int =
-        ((base * rimScaleFor(c)).toInt().coerceIn(0, 255) shl 24) or 0xFFFFFF
+    /** The one glass edge: a thin uniform hairline, same at every clarity. */
+    const val EDGE = 0x40FFFFFF
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), r, g, b)
 
@@ -132,12 +125,12 @@ object Palette {
                 // surfaces floating over a page (pill, bubble, plus — the page shows
                 // through, refracted on the pill), CARD stays near-opaque so a stacked
                 // tab card never lets the text behind it read through (overlap rule).
-                // No milky frost wash: the glass read is the crisp specular edge.
-                SOLID = glassClear(); BORDER = rimWhite(0x33)
-                RAISED = ((0x16 * (0.55f + 0.75f * clarity / 100f)).toInt() shl 24) or 0xFFFFFF
+                // No milky frost wash and no shine: clear tint + hairline edge only.
+                SOLID = glassClear(); BORDER = 0x33FFFFFF
+                RAISED = 0x14FFFFFF
                 INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD8D8DE.toInt()
                 WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFFFFFFF.toInt()
-                BRACKET = rimWhite(0x80); light = false
+                BRACKET = 0x59FFFFFF; light = false
                 SOLID_BIG = glassBig(); CARD = glassCard()
                 ACCENT = 0xFFFFFFFF.toInt()
                 SOLID_INCOG = glassIncog()
@@ -184,33 +177,21 @@ fun View.clipRound(radiusPx: Float) {
 }
 
 /**
- * Liquid glass (iPhone-style, no frost): the fill is a smoked clear tint and the glass
- * read is all in the edge — a bright specular rim strongest along the top, catching
- * again faintly at the bottom, a thin dark outer edge and a fine inner highlight line
- * just inside it (the refraction illusion), plus one soft specular catch in the
- * top-left corner. No milky sheen washing down the face. Light styles get a hairline.
- * The island pill additionally samples the page behind it and refracts that sample
- * at its edges (Island backdrop lens); every other surface gets this drawn edge plus
- * a genuinely clear tint, so the page behind still shows through undistorted.
+ * Clear glass (reference screenshot): a plain clear tint and ONE thin uniform
+ * hairline edge so the shape reads — no frost wash, no bright band, no corner
+ * shine, at any clarity. The island pill additionally samples the page behind
+ * it and refracts that sample at its edges (Island backdrop lens); every other
+ * surface gets this hairline plus a genuinely clear tint, so the page behind
+ * still shows through undistorted. Light styles get a hairline border instead.
  */
 class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER,
-            private val clarity: Int = Palette.clarity) : GradientDrawable() {
-    /** Light page behind clear glass: the rim/specular flip dark so the edge still reads. */
-    var darkRim = false; set(v) { if (field != v) { field = v; key = -1; invalidateSelf() } }
-    // Rim thickens slightly with clarity (0.85x at 0, 1x at 50, 1.15x at 100).
-    private val rimW = rimPx * (0.85f + 0.3f * clarity.coerceIn(0, 100) / 100f)
-    private val p = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE; strokeWidth = rimW
-    }
-    private val inner = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-        style = android.graphics.Paint.Style.STROKE; strokeWidth = rimW * 0.65f
-    }
-    private val outer = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            @Suppress("UNUSED_PARAMETER") clarity: Int = Palette.clarity) : GradientDrawable() {
+    /** Light page behind clear glass: the hairline flips dark so the edge still reads. */
+    var darkRim = false; set(v) { if (field != v) { field = v; invalidateSelf() } }
+    private val edge = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
     }
-    private val specular = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
     private val rf = android.graphics.RectF()
-    private var key = -1
 
     private var radiiMax = 0f
     private var radii: FloatArray? = null
@@ -224,57 +205,20 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
     override fun draw(c: android.graphics.Canvas) {
         super.draw(c)
         if (!rim) return
-        val b = bounds
-        val k = (b.left * 31 + b.top) * 1000003 + b.width() * 1009 + b.height()
-        if (k != key) {
-            key = k
-            // Specular rim: bright at the top edge, fading down the sides, catching
-            // the light again faintly along the bottom edge.
-            fun wa(base: Int, rgb: Int) = ((base * Palette.rimScaleFor(clarity)).toInt().coerceIn(0, 255) shl 24) or rgb
-            val rimCols = if (darkRim) intArrayOf(wa(0x73, 0), wa(0x47, 0), wa(0x26, 0), wa(0x1A, 0), wa(0x21, 0), wa(0x33, 0))
-                else intArrayOf(wa(0xB8, 0xFFFFFF), wa(0x84, 0xFFFFFF), wa(0x4D, 0xFFFFFF), wa(0x33, 0xFFFFFF), wa(0x40, 0xFFFFFF), wa(0x59, 0xFFFFFF))
-            p.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
-                rimCols, floatArrayOf(0f, 0.12f, 0.35f, 0.65f, 0.88f, 1f),
-                android.graphics.Shader.TileMode.CLAMP)
-            // Fine inner highlight just inside the rim: bright at the top, gone by the
-            // middle, catching again along the bottom edge (the lens edge in the
-            // reference screenshot reads top AND bottom).
-            val innerCols = if (darkRim) intArrayOf(wa(0x26, 0), wa(0x0D, 0), 0x00000000, wa(0x0D, 0), wa(0x1F, 0))
-                else intArrayOf(wa(0x40, 0xFFFFFF), wa(0x1A, 0xFFFFFF), 0x00FFFFFF, wa(0x14, 0xFFFFFF), wa(0x2B, 0xFFFFFF))
-            inner.shader = android.graphics.LinearGradient(0f, b.top.toFloat(), 0f, b.bottom.toFloat(),
-                innerCols, floatArrayOf(0f, 0.28f, 0.55f, 0.82f, 1f),
-                android.graphics.Shader.TileMode.CLAMP)
-            // Thin dark outer edge: defines the glass against a light page behind it.
-            outer.color = if (darkRim) 0x14000000 else 0x40000000
-            // One soft specular catch in the top-left corner, not a fog over the face.
-            val specCols = if (darkRim) intArrayOf(wa(0x14, 0), wa(0x08, 0), 0x00000000)
-                else intArrayOf(wa(0x1F, 0xFFFFFF), wa(0x0C, 0xFFFFFF), 0x00000000)
-            specular.shader = android.graphics.RadialGradient(
-                b.left + b.width() * 0.22f, b.top + minOf(b.width(), b.height()) * 0.10f,
-                maxOf(b.width(), b.height()) * 0.85f,
-                specCols, floatArrayOf(0f, 0.5f, 1f),
-                android.graphics.Shader.TileMode.CLAMP)
-        }
         // Follow the fill's corners exactly: per-corner radii when set (a bottom sheet is
-        // round on top, square at the flush bottom), uniform radius otherwise. A plain
-        // drawRoundRect here rounded all four corners over a square-bottomed fill.
-        fun pathFor(rect: RectF, shrink: Float) = Path().apply {
+        // round on top, square at the flush bottom), uniform radius otherwise.
+        edge.color = if (darkRim) 0x33000000 else Palette.EDGE
+        rf.set(bounds); rf.inset(rimPx / 2, rimPx / 2)
+        val path = Path().apply {
             val radii = this@Glass.radii
-            if (radii != null) addRoundRect(rect,
-                FloatArray(8) { (radii[it] - shrink).coerceAtLeast(0f) }, Path.Direction.CW)
+            if (radii != null) addRoundRect(rf,
+                FloatArray(8) { (radii[it] - rimPx / 2).coerceAtLeast(0f) }, Path.Direction.CW)
             else {
-                val r = (maxOf(cornerRadius, radiiMax) - shrink).coerceAtLeast(0f)
-                addRoundRect(rect, r, r, Path.Direction.CW)
+                val r = (maxOf(cornerRadius, radiiMax) - rimPx / 2).coerceAtLeast(0f)
+                addRoundRect(rf, r, r, Path.Direction.CW)
             }
         }
-        rf.set(b)
-        c.drawPath(pathFor(rf, 0f), specular)
-        rf.inset(rimPx / 2, rimPx / 2)
-        c.drawPath(pathFor(rf, rimPx / 2), outer)
-        rf.inset(rimPx, rimPx)
-        c.drawPath(pathFor(rf, rimPx * 1.5f), p)
-        rf.inset(rimPx * 1.2f, rimPx * 1.2f)
-        c.drawPath(pathFor(rf, rimPx * 2.7f), inner)
+        c.drawPath(path, edge)
     }
 }
 
