@@ -2,7 +2,6 @@ package app.ember.browser
 
 import android.app.Application
 import android.content.Context
-import android.content.res.Configuration
 import app.ember.browser.adblock.Adblock
 import app.ember.browser.data.Db
 import app.ember.browser.data.Prefs

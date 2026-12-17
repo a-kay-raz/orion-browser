@@ -10,7 +10,6 @@ import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.os.Handler
 import android.os.Looper
@@ -1087,11 +1086,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         for (r in arrayOf(slotRing, bubbleRing)) { r.ink = ink; r.trackColor = raised }
-        // dark glass keeps its plain hairline edge, whatever page is behind it
-        card.bg.darkRim = false; addrBg.darkRim = false
-        (bubble.background as? Glass)?.darkRim = false
-        (plus.background as? Glass)?.darkRim = false
-        brL.darkInk = false; brR.darkInk = false
         miniFill.color = if (pillLight) 0x14000000 else 0x29FFFFFF
         refreshProgressColor()  // wash follows the ink flip, no stale colour on light pages
     }

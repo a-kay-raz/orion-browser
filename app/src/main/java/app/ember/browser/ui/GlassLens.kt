@@ -18,7 +18,7 @@ import android.widget.LinearLayout
 
 /**
  * The one AGSL backdrop lens floating Glass surfaces share (island pill,
- * bubble, plus, peek card — sheets sample nothing): a throttled
+ * bubble, plus, peek card, sheets at a tiny reflection-only scale): a throttled
  * half-resolution sample of what is behind the surface, drawn under its dark
  * near-opaque tint with a shader that blurs it hard, darkens it, and warps it
  * near the edges. Page text behind must never read through: blur + dark +
@@ -48,6 +48,8 @@ class LensState {
     var strengthDp = 12f
     /** Edge zone the warp fades over, dp; 0 = half the surface height (pill). */
     var edgeDp = 0f
+    /** Reflection-blur strength scale (sheets lower: menu text sits on it). */
+    var reflScale = 1f
 
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG or Paint.DITHER_FLAG)
     private var shader: Shader? = null
@@ -81,6 +83,8 @@ class LensState {
                 sh.setFloatUniform("edge",
                     if (edgeDp > 0f) v.dp(edgeDp) else v.height / 2f)
                 sh.setFloatUniform("dark", dark)
+                // Reflection blur: slider-driven soft colour glow, safe band only
+                sh.setFloatUniform("refl", reflScale * (0.15f + 0.85f * Palette.clarity / 100f))
                 paint.shader = sh; paint.colorFilter = null
                 c.drawRect(rect, paint)
             } else {
@@ -102,6 +106,7 @@ class LensState {
             uniform float strength;
             uniform float edge;
             uniform float dark;
+            uniform float refl;
             half4 main(float2 xy) {
                 float e = min(min(xy.x, size.x - xy.x), min(xy.y, size.y - xy.y));
                 float t = 1.0 - clamp(e / max(edge, 1.0), 0.0, 1.0);
@@ -147,6 +152,11 @@ class LensState {
                 // Overlay lift toward C4CEE2, kept faint (no shine), + depth: edges darken
                 col = mix(col, half3(0.77, 0.81, 0.89), 0.03);
                 col *= dark * (1.0 - 0.14 * t * t);
+                // Reflection blur: the heavily blurred page colour glows back
+                // through the glass, strongest toward the top, fading down —
+                // soft colour only, letter shapes already dissolved by the blur.
+                float glow = refl * (1.0 - 0.6 * xy.y / max(size.y, 1.0));
+                col += col * glow;
                 // Sub-LSB interleaved-gradient dither: breaks the 8-bit contour
                 // bands of the dark tint without visible grain or shine.
                 float ign = fract(52.9829189 * fract(dot(xy, float2(0.06711056, 0.00583715))));

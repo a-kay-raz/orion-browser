@@ -9,7 +9,6 @@ import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
-import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
 import android.view.Gravity
 import android.view.View
@@ -68,27 +67,25 @@ object Palette {
      * page text behind never reads through — only a faint glow of colour does.
      * 0 = darkest smoked glass; 100 = lightest tint the safe band allows.
      */
-    fun alphaFor(c: Int) = 0.98f - c.coerceIn(0, 100) / 100f * 0.04f   // cards: 0.98 → 0.94
-    val panelAlpha get() = alphaFor(clarity)
+    fun alphaFor(c: Int) = 0.98f - c.coerceIn(0, 100) / 100f * 0.03f   // cards: 0.98 → 0.95
     private fun tintChan(c: Int, lo: Int, hi: Int): Int {
         val f = c.coerceIn(0, 100) / 100f; return (lo + (hi - lo) * f * f).toInt()
     }
     /**
      * Dark material for surfaces floating over a page (island pill, bubble, plus):
      * dark clear glass — the page behind must NOT read through it. The tint is
-     * near-opaque (0.94 at 0, 0.90 at the default 50, 0.86 at 100) and the AGSL
+     * near-opaque (0.95 at 0, 0.91 at the default 50, 0.87 at 100) and the AGSL
      * lens sample under it is heavily blurred + darkened (GlassLens), so all that
      * survives is a faint glow of the page's colour, never letter shapes. Stacked
      * tab cards keep [glassCard]'s even darker band (overlap rule).
      */
-    fun clearAlphaFor(c: Int): Float = 0.94f - c.coerceIn(0, 100) / 100f * 0.08f
-    // Netvio glaze colour (14161D blue-grey crystal), not neutral grey
-    fun glassClear(c: Int = clarity): Int = argb(clearAlphaFor(c), 20, 22, 29)
-    fun glassSolid(c: Int = clarity): Int = argb(alphaFor(c), 16, 18, 25)
+    fun clearAlphaFor(c: Int): Float = 0.95f - c.coerceIn(0, 100) / 100f * 0.08f  // 0.95 → 0.87
+    // Netvio glaze hue; lightness rises with clarity so the slider reads clearly
+    fun glassClear(c: Int = clarity): Int = argb(clearAlphaFor(c), tintChan(c, 14, 34), tintChan(c, 16, 38), tintChan(c, 22, 50))
     /** Expanded pill faces + sheets + peek: the darkest band — menus and text fields
-     *  sit on it, so page text behind must be gone entirely: 0.98 → 0.96 at 50 → 0.94.
-     *  Sheets draw no lens sample at all under this (Kit.Sheet). */
-    fun glassBig(c: Int = clarity): Int = argb(0.98f - c.coerceIn(0, 100) / 100f * 0.04f, 18, 20, 27)
+     *  sit on it, so page text behind must be gone entirely: 0.98 → 0.965 at 50 → 0.95.
+     *  Sheets sample only a tiny heavily-blurred reflection under this (Kit.Sheet). */
+    fun glassBig(c: Int = clarity): Int = argb(0.98f - c.coerceIn(0, 100) / 100f * 0.03f, tintChan(c, 15, 30), tintChan(c, 17, 34), tintChan(c, 24, 44))
     fun glassCard(c: Int = clarity): Int = argb(alphaFor(c), 18, 20, 27)
     fun glassIncog(c: Int = clarity) = argb(0.97f - c.coerceIn(0, 100) / 100f * 0.04f, tintChan(c, 32, 48), tintChan(c, 23, 38), tintChan(c, 44, 80))
     /** The one glass edge: a thin uniform hairline, same at every clarity. */
@@ -191,10 +188,7 @@ fun View.clipRound(radiusPx: Float) {
  * black (tab cards, settings, downloads) get this hairline plus their dark
  * tint — sampling black would refract nothing. Light styles get a hairline border instead.
  */
-class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER,
-            @Suppress("UNUSED_PARAMETER") clarity: Int = Palette.clarity) : GradientDrawable() {
-    /** Light page behind clear glass: the hairline flips dark so the edge still reads. */
-    var darkRim = false; set(v) { if (field != v) { field = v; invalidateSelf() } }
+class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER) : GradientDrawable() {
     private val edge = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
     }
@@ -214,7 +208,7 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
         if (!rim) return
         // Follow the fill's corners exactly: per-corner radii when set (a bottom sheet is
         // round on top, square at the flush bottom), uniform radius otherwise.
-        edge.color = if (darkRim) 0x33000000 else Palette.EDGE
+        edge.color = Palette.EDGE
         rf.set(bounds); rf.inset(rimPx / 2, rimPx / 2)
         val path = Path().apply {
             val radii = this@Glass.radii
@@ -237,7 +231,6 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     private val img = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
     /** Full-bleed picture (album-art style): the page's own image, or a soft wash made from the icon. */
     private val art = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = GONE }
-    private var lastIcon: Bitmap? = null
     private val bg = rounded(Palette.ACCENT, ctx.dp(radiusDp))
     /**
      * false = keep the tile colour given to [set] even when the icon has its own solid background
@@ -292,7 +285,6 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         img.setImageBitmap(icon)
         img.visibility = if (icon != null) VISIBLE else GONE
         letter.visibility = if (icon != null) GONE else VISIBLE
-        lastIcon = icon
         art.visibility = GONE
     }
 
@@ -306,7 +298,6 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         img.imageTintList = android.content.res.ColorStateList.valueOf(tint)
         img.scaleX = 0.8f; img.scaleY = 0.8f
         img.visibility = VISIBLE; letter.visibility = GONE; art.visibility = GONE
-        lastIcon = null
     }
 
     /**
@@ -360,8 +351,6 @@ class BracketView(ctx: Context, private val left: Boolean) : View(ctx) {
     var hotColor = Palette.ACCENT
     /** Colour of the tab this bracket leads to (null = plain grey). */
     var tint: Int? = null; set(v) { field = v; invalidate() }
-    /** Light page behind clear glass: brackets go dark instead of white. */
-    var darkInk = false; set(v) { if (field != v) { field = v; invalidate() } }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
     private val r = RectF()
 
@@ -372,9 +361,9 @@ class BracketView(ctx: Context, private val left: Boolean) : View(ctx) {
         // the neighbour tab's colour, lifted toward white so even dark sites stay visible
         val base = tint?.let {
             // toward white on dark, toward black on a light page: visible either way
-            fun mix(c: Int) = if (darkInk) (c * 0.55f).toInt() else (c + (255 - c) * 0.45f).toInt()
+            fun mix(c: Int) = (c + (255 - c) * 0.45f).toInt()
             Color.argb(0xD0, mix(Color.red(it)), mix(Color.green(it)), mix(Color.blue(it)))
-        } ?: if (darkInk) 0x66000000 else Palette.BRACKET
+        } ?: Palette.BRACKET
         p.color = if (hot) hotColor else base
         // a short slice of a tall ellipse, hugging the pill like One UI's activity hint
         val inset = s / 2 + dp(1f)

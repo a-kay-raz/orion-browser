@@ -6,7 +6,6 @@ import android.app.Activity
 import android.app.Dialog
 import android.content.Context
 import android.content.res.ColorStateList
-import android.content.res.Configuration
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
@@ -15,6 +14,8 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -326,19 +327,32 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     private val d = Dialog(a)
     private val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
     private val footer = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
-    private lateinit var panel: LinearLayout
-    // No backdrop lens on sheets: the page behind must not read through a menu
-    // sheet at all, so Glass sheets are the dark near-opaque glassBig tint +
-    // dim only, nothing sampled underneath.
+    private lateinit var panel: LensLinearLayout
+    // Reflection blur only on sheets: a tiny (1/8) sample of the page behind,
+    // hard-blurred + darkened under the near-opaque glassBig tint — soft colour
+    // glow, page text can never form. Flat screens behind: lens stays off.
+    private val lensSampler = LensSampler()
+    private val lensHandler = Handler(Looper.getMainLooper())
+    private val lensTick = object : Runnable {
+        override fun run() {
+            if (!Palette.glass || !d.isShowing) return
+            val bmp = lensSampler.capture(panel, a.window.decorView, 0.125f)
+            panel.lens.bitmap = if (lensSampler.uniform) null else bmp
+            panel.invalidate()
+            lensHandler.postDelayed(this, 900)
+        }
+    }
     private var closeCb: (() -> Unit)? = null
 
     init {
         val sidePad = a.dp(8f).toInt()
         val bottomPad = a.dp(24f).toInt()  // clear space below the last row / footer, above nav or keyboard
-        val root = LinearLayout(a).apply {
+        val root = LensLinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
-            // Glass: dark near-opaque sheet (glassBig 94-98%), no lens sample
-            // under it — page text behind never reads through a menu sheet.
+            lens.dark = 0.22f; lens.strengthDp = 6f; lens.edgeDp = 40f; lens.reflScale = 0.6f
+            lens.radii = floatArrayOf(a.dp(Kit.R_SHEET), a.dp(Kit.R_SHEET), a.dp(Kit.R_SHEET), a.dp(Kit.R_SHEET), 0f, 0f, 0f, 0f)
+            // Glass: dark near-opaque sheet (glassBig 95-98%) over the tiny
+            // reflection sample — page text never reads through a menu sheet.
             background = (if (col.glass) Glass(a.dp(1f), rim = true) else GradientDrawable()).apply {
                 setColor(if (col.glass) Palette.SOLID_BIG else col.card)
                 val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
@@ -357,7 +371,10 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         root.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12f).toInt() })
         d.setContentView(root)
         panel = root
-        d.setOnDismissListener { closeCb?.invoke() }
+        d.setOnDismissListener {
+            lensHandler.removeCallbacks(lensTick)
+            panel.lens.bitmap = null; lensSampler.release(); closeCb?.invoke()
+        }
         d.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
@@ -461,6 +478,8 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     /** Springs up with a little overshoot, then its rows pop in one after another. */
     fun show() = apply {
         d.show()
+        // first reflection sample once the sheet has settled, then throttled
+        if (Palette.glass) lensHandler.postDelayed(lensTick, 380)
         panel.translationY = a.dp(420f)
         panel.spring(Spring.TY, 0f, 320f, 0.72f)
         for (k in 0 until body.childCount) body.getChildAt(k).apply {

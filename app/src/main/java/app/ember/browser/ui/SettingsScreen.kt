@@ -5,7 +5,6 @@ import android.app.role.RoleManager
 import android.content.Intent
 import android.graphics.Color
 import android.os.Build
-import android.os.Bundle
 import android.provider.Settings
 import android.text.InputType
 import android.view.Gravity
@@ -210,7 +209,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         texts.addView(value, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(3f) })
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         // preview pill: dark tint follows the slider live (see Palette)
-        fun previewBg(clarity: Int) = Glass(dp(1f), rim = true, clarity = clarity).apply {
+        fun previewBg(clarity: Int) = Glass(dp(1f), rim = true).apply {
             setColor(Palette.glassClear(clarity)); cornerRadius = dp(16f)
         }
         val preview = Kit.text(this, "Aa", 14f, Color.WHITE, Kit.FUNKY).apply {
