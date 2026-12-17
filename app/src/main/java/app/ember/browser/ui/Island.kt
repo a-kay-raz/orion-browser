@@ -391,8 +391,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         plus.contentDescription = "New tab"
         plus.setOnTouchListener { v, e ->
             when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN -> { v.spring(Spring.SCALE_X, 0.9f); v.spring(Spring.SCALE_Y, 0.9f) }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f) }
+                MotionEvent.ACTION_DOWN -> { val s = if (Palette.glass) 1.06f else 0.9f
+                    v.spring(Spring.SCALE_X, s, 340f, 0.72f); v.spring(Spring.SCALE_Y, s, 340f, 0.72f) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.spring(Spring.SCALE_X, 1f, 225f, 0.48f); v.spring(Spring.SCALE_Y, 1f, 225f, 0.48f) }
             }
             false
         }
@@ -455,12 +456,16 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         imeOptions = EditorInfo.IME_FLAG_NO_EXTRACT_UI
     }
 
-    /** Buttons squish slightly under the finger and spring back. */
+    /** Buttons squish under the finger; in Glass they swell like Netvio's viscoelastic
+     *  droplet (press spring 340/0.72, release recoil 225/0.48), capped below Netvio's
+     *  1.075/1.15 so the pill never covers the page text it floats over. */
     @SuppressLint("ClickableViewAccessibility")
     private val pressSpring = OnTouchListener { v, e ->
         when (e.actionMasked) {
-            MotionEvent.ACTION_DOWN -> { v.spring(Spring.SCALE_X, 0.94f); v.spring(Spring.SCALE_Y, 0.94f) }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f) }
+            MotionEvent.ACTION_DOWN -> { val s = if (Palette.glass) 1.05f else 0.94f
+                v.spring(Spring.SCALE_X, s, 340f, 0.72f); v.spring(Spring.SCALE_Y, s, 340f, 0.72f) }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                v.spring(Spring.SCALE_X, 1f, 225f, 0.48f); v.spring(Spring.SCALE_Y, 1f, 225f, 0.48f) }
         }
         false
     }
@@ -956,7 +961,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 sx = e.rawX; sy = e.rawY; moved = false; crossed = false
                 vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
                 main.postDelayed(longPress, 430)
-                card.spring(Spring.SCALE_X, 0.97f); card.spring(Spring.SCALE_Y, 0.97f)
+                val ps = if (Palette.glass) 1.02f else 0.97f
+                card.spring(Spring.SCALE_X, ps, 340f, 0.72f); card.spring(Spring.SCALE_Y, ps, 340f, 0.72f)
             }
             MotionEvent.ACTION_MOVE -> {
                 vt?.addMovement(e)
@@ -971,7 +977,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 main.removeCallbacks(longPress)
-                card.spring(Spring.SCALE_X, 1f); card.spring(Spring.SCALE_Y, 1f)
+                card.spring(Spring.SCALE_X, 1f, 225f, 0.48f); card.spring(Spring.SCALE_Y, 1f, 225f, 0.48f)
                 vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
                 val vx = vt?.xVelocity ?: 0f; val vy = vt?.yVelocity ?: 0f
                 vt?.recycle(); vt = null

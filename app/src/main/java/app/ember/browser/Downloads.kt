@@ -1,10 +1,12 @@
 package app.ember.browser
 
+import android.Manifest
 import android.app.Activity
 import android.app.DownloadManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
 import android.os.Environment
@@ -238,6 +240,12 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             ui.say("Allow storage access, then try again"); return
         }
         val type = typeOf(name, mime)
+        if (Build.VERSION.SDK_INT >= 33 &&
+            activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
+            !Prefs.askedDownloadNotifications) {
+            Prefs.askedDownloadNotifications = true
+            activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 13)
+        }
         // cookies only outside incognito, as before; hosts often refuse without UA/Referer
         val cookie = if (incognito) null else CookieManager.getInstance().getCookie(url)
         val j = FastDownloads.start(activity, url, name, type, ua, cookie, referer, incognito)

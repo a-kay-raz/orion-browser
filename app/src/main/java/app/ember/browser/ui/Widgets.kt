@@ -75,19 +75,20 @@ object Palette {
      * Clear material for surfaces floating over a page (island pill, bubble, plus):
      * Apple-Music-style see-through glass, so the page behind genuinely shows through
      * the tint (and refracted by the shared AGSL lens — see GlassLens). Clarity is
-     * how clear: 0.74 opaque at 0, ~0.45 at the default 50, 0.20 at 100. Stacked tab
+     * how clear: 0.52 opaque at 0, ~0.30 at the default 50 (Netvio glaze 0.24 + overlay), 0.16 at 100. Stacked tab
      * cards do NOT use this — they keep [glassCard]'s near-opaque band (overlap rule).
      */
-    fun clearAlphaFor(c: Int): Float { val f = c.coerceIn(0, 100) / 100f; return 0.74f - 0.64f * f + 0.10f * f * f }
-    fun glassClear(c: Int = clarity): Int { val v = tintChan(c, 8, 30); return argb(clearAlphaFor(c), v, v, v + 4) }
-    fun glassSolid(c: Int = clarity): Int { val v = tintChan(c, 4, 36); return argb(alphaFor(c), v, v, v + 3) }
+    fun clearAlphaFor(c: Int): Float { val f = c.coerceIn(0, 100) / 100f; return 0.52f - 0.52f * f + 0.16f * f * f }
+    // Netvio glaze colour (14161D blue-grey crystal), not neutral grey
+    fun glassClear(c: Int = clarity): Int = argb(clearAlphaFor(c), 20, 22, 29)
+    fun glassSolid(c: Int = clarity): Int = argb(alphaFor(c), 16, 18, 25)
     /** Expanded pill faces + sheets: clearer than cards, darker than the resting pill
-     *  (text fields and suggestion rows sit on it): 0.88 → 0.72 at 50 → 0.56. */
-    fun glassBig(c: Int = clarity): Int { val v = tintChan(c, 6, 36); return argb(0.88f - c.coerceIn(0, 100) / 100f * 0.32f, v, v, v + 4) }
-    fun glassCard(c: Int = clarity): Int { val v = tintChan(c, 10, 40); return argb(alphaFor(c), v, v, v + 5) }
+     *  (text fields and suggestion rows sit on it): 0.62 → 0.47 at 50 → 0.32 (Netvio sheet fill 0.42-0.50). */
+    fun glassBig(c: Int = clarity): Int = argb(0.62f - c.coerceIn(0, 100) / 100f * 0.30f, 18, 20, 27)
+    fun glassCard(c: Int = clarity): Int = argb(alphaFor(c), 18, 20, 27)
     fun glassIncog(c: Int = clarity) = argb(clearAlphaFor(c) + 0.10f, tintChan(c, 32, 72), tintChan(c, 23, 63), tintChan(c, 44, 124))
     /** The one glass edge: a thin uniform hairline, same at every clarity. */
-    const val EDGE = 0x40FFFFFF
+    const val EDGE = 0x33FFFFFF
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), r, g, b)
 
@@ -127,7 +128,7 @@ object Palette {
                 // tab card never lets the text behind it read through (overlap rule).
                 // No milky frost wash and no shine: clear tint + hairline edge only.
                 SOLID = glassClear(); BORDER = 0x33FFFFFF
-                RAISED = 0x14FFFFFF
+                RAISED = 0x24C4CEE2
                 INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD8D8DE.toInt()
                 WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFFFFFFF.toInt()
                 BRACKET = 0x59FFFFFF; light = false

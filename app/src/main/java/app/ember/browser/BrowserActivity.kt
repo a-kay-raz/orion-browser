@@ -2188,6 +2188,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      */
     private fun handleIntent(intent: Intent?, coldStart: Boolean = false): Boolean {
         intent ?: return false
+        // download-finished notification tap: open the file (installer for APKs)
+        val dlId = intent.getLongExtra("dl_open_id", -1)
+        if (dlId >= 0) {
+            intent.removeExtra("dl_open_id")
+            val job = synchronized(FastDownloads.jobs) { FastDownloads.jobs.firstOrNull { it.id == dlId } }
+            val uri = job?.uri
+            if (job != null && uri != null && job.state == FastDownloads.State.DONE)
+                Downloads.openFile(this, uri, job.name, job.mime) { say(it) }
+            else openInternal("downloads")
+            return true
+        }
         val target: String = when (intent.action) {
             Intent.ACTION_VIEW -> intent.dataString
             Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { UrlUtil.fromInput(it) }

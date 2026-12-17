@@ -344,6 +344,7 @@ object FastDownloads {
             publish(c, j, part)
             j.state = State.DONE; j.speed = 0.0
             part.delete(); saveMeta(c, j) // keep the card (and its Uri) across restarts
+            DownloadService.notifyFinished(c, j)
         } catch (e: Exception) {
             if (j.cancel || j.pause) return finish(c, j)
             j.state = State.FAILED
@@ -352,6 +353,7 @@ object FastDownloads {
                 else -> "Connection dropped, try again"
             }
             saveMeta(c, j) // keep partial: retry resumes
+            DownloadService.notifyFinished(c, j)
         }
         notifyUi(j); pump(c)
     }
@@ -728,6 +730,45 @@ class DownloadService : Service() {
                     (c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager).notify(ID, it)
                 }
             } else if (up) runCatching { c.stopService(Intent(c, DownloadService::class.java)) }
+        }
+
+        private const val DONE_CHANNEL = "downloads_done"
+
+        /**
+         * Completion/failure notification, separate from the foreground progress one
+         * (which pump()->refresh() removes the moment nothing is running — that was
+         * the bug: finishing just made the notification vanish). Own channel at
+         * default importance so it actually alerts; tap opens the file through
+         * BrowserActivity -> Downloads.openFile (installer for APKs included).
+         * Incognito names never show. Without POST_NOTIFICATIONS this silently
+         * does nothing, same as the progress notification.
+         */
+        fun notifyFinished(c: Context, j: FastDownloads.Job) {
+            runCatching {
+                val nm = c.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
+                if (Build.VERSION.SDK_INT >= 26 && nm.getNotificationChannel(DONE_CHANNEL) == null)
+                    nm.createNotificationChannel(
+                        NotificationChannel(DONE_CHANNEL, "Download finished", NotificationManager.IMPORTANCE_DEFAULT))
+                val done = j.state == FastDownloads.State.DONE
+                val tap = PendingIntent.getActivity(c, (j.id % 100_000).toInt() + 1000,
+                    Intent(c, BrowserActivity::class.java)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+                        .putExtra("dl_open_id", j.id),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                val n = Notification.Builder(c, DONE_CHANNEL)
+                    .setSmallIcon(R.drawable.ic_download)
+                    .setContentTitle(when {
+                        j.incognito -> if (done) "Download finished" else "Download failed"
+                        done -> j.name
+                        else -> j.name
+                    })
+                    .setContentText(if (done) "Download finished · tap to open"
+                        else j.error.ifBlank { "Download failed" })
+                    .setAutoCancel(true)
+                    .setContentIntent(tap)
+                    .build()
+                nm.notify((j.id % 100_000).toInt() + 1000, n)
+            }
         }
 
         private fun channel(c: Context) {

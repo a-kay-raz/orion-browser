@@ -194,6 +194,11 @@ object Prefs {
         get() = p.getBoolean("mediaPopup", true)
         set(v) = p.edit().putBoolean("mediaPopup", v).apply()
 
+    /** Asked once for the download notification permission (Android 13+), never nagged again. */
+    var askedDownloadNotifications: Boolean
+        get() = p.getBoolean("askedDownloadNotif", false)
+        set(v) = p.edit().putBoolean("askedDownloadNotif", v).apply()
+
     /** Asked once for the media notification permission (Android 13+), never nagged again. */
     var askedMediaNotifications: Boolean
         get() = p.getBoolean("askedMediaNotif", false)

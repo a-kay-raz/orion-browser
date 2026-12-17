@@ -36,7 +36,7 @@ class LensState {
     /** How much the sample is darkened under the tint (white page, white ink). */
     var dark = 0.88f
     /** Base warp in dp at clarity 50; the slider scales it. */
-    var strengthDp = 13f
+    var strengthDp = 16f
     /** Edge zone the warp fades over, dp; 0 = half the surface height (pill). */
     var edgeDp = 0f
 
@@ -102,12 +102,25 @@ class LensState {
                 float wave = sin((xy.x * 0.9 + xy.y * 1.7) * 0.055) * 0.22;
                 float2 off = (n + tang * wave) * t * strength;
                 float2 p = xy + off;
-                half4 c = image.eval(p) * 0.7
-                    + image.eval(p + float2(1.5, 0.0)) * 0.15
-                    + image.eval(p - float2(1.5, 0.0)) * 0.15;
-                half r = image.eval(p + off * 0.25).r;
-                half b = image.eval(p - off * 0.25).b;
-                return half4(half3(r, c.g, b) * dark, 1.0);
+                // Netvio optical blur (~11dp chrome): wide soft taps, centre stays clearest
+                float bl = 2.0 + t * 5.0;
+                half4 c = image.eval(p) * 0.40
+                    + image.eval(p + float2(bl, 0.0)) * 0.15
+                    + image.eval(p - float2(bl, 0.0)) * 0.15
+                    + image.eval(p + float2(0.0, bl)) * 0.15
+                    + image.eval(p - float2(0.0, bl)) * 0.15;
+                // dispersion 0.22 (Netvio chrome): R/B split along the warp
+                half r = image.eval(p + off * 0.22).r;
+                half b = image.eval(p - off * 0.22).b;
+                half3 col = half3(r, c.g, b);
+                // vibrancy: saturation 1.20, contrast 1.04 (Netvio backdrop matrix)
+                half lum = dot(col, half3(0.2126, 0.7152, 0.0722));
+                col = mix(half3(lum), col, 1.20);
+                col = (col - 0.5) * 1.04 + 0.5;
+                // overlay lift toward C4CEE2, kept faint (no shine), + depth: edges darken
+                col = mix(col, half3(0.77, 0.81, 0.89), 0.06);
+                col *= dark * (1.0 - 0.26 * t * t);
+                return half4(col, 1.0);
             }
         """
     }

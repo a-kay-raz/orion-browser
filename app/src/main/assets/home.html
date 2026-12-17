@@ -10,10 +10,10 @@ html[data-theme=white]{--bg:#F4F4F6;--card:#fff;--ink:#111113;--soft:#8E8E93;--l
 /* Glass: clear glass on pure black — plain clear tint, one hairline edge,
    no frost/blur and no shine. Clarity drives how clear only (mirrors
    Palette.glassClear in Widgets.kt; widgets float over the black home page). */
-html[data-theme=glass]{--bg:#000;--card:rgba(var(--cardrgb,13,13,17),var(--tint,.45));--ink:#fff;--soft:#D8D8DE;--line:rgba(255,255,255,.25);--raised:rgba(255,255,255,var(--raisedA,.07));--accent:#fff}
+html[data-theme=glass]{--bg:#000;--card:rgba(var(--cardrgb,20,22,29),var(--tint,.30));--ink:#fff;--soft:#D8D8DE;--line:rgba(255,255,255,.20);--raised:rgba(196,206,226,var(--raisedA,.14));--accent:#fff}
 html[data-theme=glass] body{background:#000}
 html[data-theme=glass] .w,html[data-theme=glass] .slide,html[data-theme=glass] #pull{
-  background:rgba(var(--cardrgb,13,13,17),var(--tint,.45));
+  background:rgba(var(--cardrgb,20,22,29),var(--tint,.30));
   border:1px solid rgba(255,255,255,.25);
   box-shadow:0 14px 34px #00000080}
 html[data-theme=glass] .slide.note{background:rgba(46,40,20,.92);color:#FFE9A8}
@@ -226,9 +226,9 @@ let D = {};
 function load(){ try{ D = JSON.parse(B ? B.data() : '{}') }catch(e){ D = {} }
   // Orion's theme (Black / White / Paper) wins over the phone's dark mode
   if(D.theme) document.documentElement.dataset.theme=D.theme;
-  if(D.theme==='glass'){ const c=(D.clarity??50)/100, v=Math.round(8+22*c*c), st=document.documentElement.style;
-    st.setProperty('--tint',(0.74-0.64*c+0.10*c*c).toFixed(3)); st.setProperty('--cardrgb',v+','+v+','+(v+4));
-    st.setProperty('--raisedA','0.07') } }
+  if(D.theme==='glass'){ const c=(D.clarity??50)/100, st=document.documentElement.style;
+    st.setProperty('--tint',(0.52-0.52*c+0.16*c*c).toFixed(3)); st.setProperty('--cardrgb','20,22,29');
+    st.setProperty('--raisedA','0.14') } }
 function isDark(){ return D.incognito || (D.theme ? (D.theme==='black'||D.theme==='glass') : matchMedia('(prefers-color-scheme: dark)').matches) }
 
 function phaseOfDay(h){ // [top, bottom, starAlpha]
