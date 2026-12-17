@@ -75,6 +75,7 @@ object Extensions {
 
     var onDocStartStorageChanged: ((String, Boolean) -> Unit)? = null
     var onOpenTabRequest: ((url: String, active: Boolean) -> Unit)? = null
+    var onStylusCompiled: ((extId: String) -> Unit)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -114,6 +115,7 @@ object Extensions {
         val requires: List<FetchedRef>,
         val resources: List<FetchedRef>,
         val warnings: List<String>,
+        val compiledCss: String? = null,
     )
 
     data class FetchedRef(val url: String, val bytes: ByteArray, val sha256: String, val name: String = "")
@@ -149,6 +151,7 @@ object Extensions {
     private val menus = ConcurrentHashMap<Long, MutableList<MenuCmd>>()
     /** Ephemeral per-process incognito extension storage (never written to SQLite, cleared when last incognito tab closes). */
     private val incogStorage = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+    private val compilingStylus = ConcurrentHashMap.newKeySet<String>()
 
     fun init(c: Context) {
         if (::appCtx.isInitialized) return
@@ -191,8 +194,25 @@ object Extensions {
      * Verifies optional `#sha256=` SRI fragments and flags hash changes on updates.
      */
     fun prepareInstall(rawText: String, sourceUrl: String? = null, isStyleHint: Boolean = false): InstallPreview {
-        val meta = ExtMeta.parse(rawText, fallbackName = guessName(sourceUrl), isStyleHint = isStyleHint)
+        var meta = ExtMeta.parse(rawText, fallbackName = guessName(sourceUrl), isStyleHint = isStyleHint)
         val warnings = ArrayList<String>(meta.warnings)
+        var compiledCss: String? = null
+        if (meta.kind == "userstyle" && meta.preprocessor == "stylus" && ::appCtx.isInitialized) {
+            compiledCss = runCatching { UserCss.compileStylusBlocking(appCtx, meta.body) }
+                .onFailure { warnings += "Stylus compile warning: ${it.message ?: "failed"}" }
+                .getOrNull()
+            if (compiledCss != null) {
+                val (mm, inc) = UserCss.extractMozDocRules(compiledCss)
+                if ((mm.isNotEmpty() || inc.isNotEmpty()) && (meta.includes.isEmpty() && meta.matches == listOf("*://*/*"))) {
+                    meta = meta.copy(
+                        matches = mm,
+                        includes = inc,
+                        warnings = meta.warnings.filterNot { it.startsWith("Runs on all websites") },
+                    )
+                    warnings.removeAll { it.startsWith("Runs on all websites") }
+                }
+            }
+        }
         val existing = findExisting(meta, sourceUrl)
         val prevReqHashes = existing?.requires?.associate { it.url to it.sha256 }.orEmpty()
         val prevResHashes = existing?.resources?.associate { it.url to it.sha256 }.orEmpty()
@@ -222,6 +242,7 @@ object Extensions {
             requires = fetchedReqs,
             resources = fetchedRes,
             warnings = warnings.distinct(),
+            compiledCss = compiledCss,
         )
     }
 
@@ -237,6 +258,7 @@ object Extensions {
         val entryName = if (m.kind == "userstyle") "style.user.css" else "script.user.js"
         try {
             File(stageDir, entryName).writeText(m.body)
+            preview.compiledCss?.let { File(stageDir, "compiled.css").writeText(it) }
 
             val pinnedReqs = preview.requires.mapIndexed { idx, r ->
                 val fname = "req_${idx}_${r.sha256.take(12)}.js"
@@ -797,7 +819,23 @@ object Extensions {
             if (rf.isFile) codeSb.append(rf.readText()).append("\n;\n")
         }
         if (ext.kind == "userstyle") {
-            codeSb.append(ExtMeta.sanitizeCssToJs(body))
+            val compiledFile = File(dir, "compiled.css")
+            val cssJs = when {
+                compiledFile.isFile -> ExtMeta.sanitizeCssToJs(compiledFile.readText())
+                UserCss.extractPreprocessor(
+                    Regex("==UserStyle==([\\s\\S]*?)==/UserStyle==").find(body)?.groupValues?.get(1).orEmpty(),
+                ) == "stylus" -> {
+                    scheduleStylusMigration(ext, dir, body)
+                    ""
+                }
+                else -> {
+                    val metaBlock = Regex("==UserStyle==([\\s\\S]*?)==/UserStyle==").find(body)?.groupValues?.get(1).orEmpty()
+                    val plain = UserCss.substituteUsoVars(UserCss.stripHeaderComment(body), UserCss.parseVars(metaBlock))
+                    ExtMeta.sanitizeCssToJs(plain)
+                }
+            }
+            if (cssJs.isEmpty()) return null
+            codeSb.append(cssJs)
         } else {
             codeSb.append(body)
         }
@@ -831,6 +869,20 @@ object Extensions {
             initTruncated = trunc,
             codeWithRequires = codeSb.toString(),
         )
+    }
+
+    private fun scheduleStylusMigration(ext: LoadedExt, dir: File, rawBody: String) {
+        val id = ext.row.id
+        if (!::appCtx.isInitialized || !compilingStylus.add(id)) return
+        rpcIo.execute {
+            try {
+                val css = runCatching { UserCss.compileStylusBlocking(appCtx, rawBody) }.getOrNull() ?: return@execute
+                File(dir, "compiled.css").writeText(css)
+                main.post { onStylusCompiled?.invoke(id) }
+            } finally {
+                compilingStylus.remove(id)
+            }
+        }
     }
 
     private fun parseRow(r: ExtRow, secret: String): LoadedExt {

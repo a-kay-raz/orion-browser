@@ -1,0 +1,392 @@
+package app.ember.browser.ext
+
+import android.annotation.SuppressLint
+import android.content.Context
+import android.os.Handler
+import android.os.Looper
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import org.json.JSONObject
+import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
+
+/**
+ * UserCSS (.user.css) helpers: @preprocessor / @var parsing, @-moz-document unwrapping
+ * and URL-rule extraction, USO variable substitution, and offscreen WebView Stylus compilation.
+ */
+object UserCss {
+
+    sealed class MozCond {
+        data class Domain(val host: String) : MozCond()
+        data class UrlPrefix(val prefix: String) : MozCond()
+        data class UrlExact(val url: String) : MozCond()
+        data class Regexp(val pattern: String) : MozCond()
+    }
+
+    data class CssSection(val conditions: List<MozCond>, val css: String)
+
+    fun extractPreprocessor(metaBlock: String): String {
+        for (line in metaBlock.lineSequence()) {
+            val m = Regex("^\\s*(?://|/\\*|\\*)?\\s*@preprocessor\\s+(\\S+)").find(line) ?: continue
+            return m.groupValues[1].trim().lowercase(Locale.US)
+        }
+        return "default"
+    }
+
+    /** Parse `==UserStyle==` `@var` default values (color, select, checkbox, range, text). */
+    fun parseVars(metaBlock: String): Map<String, String> {
+        val lines = metaBlock.lines()
+        val vars = LinkedHashMap<String, String>()
+        var i = 0
+        while (i < lines.size) {
+            val line = lines[i].trim()
+            val vm = Regex("^@var\\s+(\\S+)\\s+(\\S+)\\s+([\"'])([\\s\\S]*?)\\3\\s*([\\s\\S]*)$").find(line)
+            if (vm != null) {
+                val type = vm.groupValues[1].lowercase(Locale.US)
+                val name = vm.groupValues[2]
+                var rest = vm.groupValues[5].trim()
+                when {
+                    type == "select" && rest.endsWith("{") -> {
+                        val blockLines = ArrayList<String>()
+                        while (++i < lines.size && !lines[i].trim().startsWith("}")) {
+                            blockLines += lines[i]
+                        }
+                        var chosen: String? = null
+                        for (bl in blockLines) {
+                            val sm = Regex("([\"'])([\\s\\S]*?)\\1\\s*:\\s*([^,\\n}]+)").find(bl) ?: continue
+                            val label = sm.groupValues[2]
+                            val valClean = sm.groupValues[3].trim().trim('\'', '"').trim()
+                            if (chosen == null || '*' in label) {
+                                chosen = valClean
+                                if ('*' in label) break
+                            }
+                        }
+                        if (chosen != null) vars[name] = chosen
+                    }
+                    type == "range" && rest.startsWith("[") -> {
+                        val rm = Regex("\\[\\s*([^,\\]]+)").find(rest)
+                        val unitM = Regex(",\\s*([\"'])([^\"']*)\\1\\s*]$").find(rest)
+                        if (rm != null) {
+                            vars[name] = rm.groupValues[1].trim() + (unitM?.groupValues?.get(2) ?: "")
+                        }
+                    }
+                    type == "checkbox" -> {
+                        vars[name] = if (rest == "1" || rest.equals("true", ignoreCase = true)) "1" else "0"
+                    }
+                    type == "text" -> {
+                        vars[name] = unquoteCssString(rest)
+                    }
+                    else -> if (rest.isNotEmpty()) vars[name] = rest
+                }
+            }
+            i++
+        }
+        return vars
+    }
+
+    fun stripHeaderComment(raw: String): String =
+        raw.replace(Regex("/\\*[\\s\\S]*?==UserStyle==[\\s\\S]*?==/UserStyle==[\\s\\S]*?\\*/"), "")
+
+    fun substituteUsoVars(css: String, vars: Map<String, String>): String {
+        if (vars.isEmpty() || "/*[[" !in css) return css
+        return Regex("/\\*\\[\\[([A-Za-z0-9_.-]+)]]\\*/").replace(css) { m ->
+            vars[m.groupValues[1]] ?: m.value
+        }
+    }
+
+    fun stylusPreamble(vars: Map<String, String>): String = buildString {
+        for ((k, v) in vars) {
+            if (!Regex("^[A-Za-z_][A-Za-z0-9_-]*$").matches(k)) continue
+            val isLiteral = v.startsWith("#") ||
+                Regex("^-?\\d+(?:\\.\\d+)?(?:%|px|rem|em|vh|vw|deg|s|ms)?$").matches(v) ||
+                v.equals("true", true) || v.equals("false", true)
+            val rhs = if (isLiteral) v else ExtMeta.jsonQuote(v)
+            append(k).append(" = ").append(rhs).append('\n')
+        }
+    }
+
+    /** Extract `@match` / `@include` rules from all `@-moz-document` headers in CSS or compiled output. */
+    fun extractMozDocRules(css: String): Pair<List<String>, List<String>> {
+        val matches = LinkedHashSet<String>()
+        val includes = LinkedHashSet<String>()
+        for (sec in splitMozDocumentSections(css)) {
+            for (cond in sec.conditions) {
+                when (cond) {
+                    is MozCond.Domain -> matches += "*://*.${cond.host}/*"
+                    is MozCond.UrlPrefix -> matches += "${cond.prefix}*"
+                    is MozCond.UrlExact -> matches += cond.url
+                    is MozCond.Regexp -> includes += "/${cond.pattern}/"
+                }
+            }
+        }
+        return matches.toList() to includes.toList()
+    }
+
+    /**
+     * Split CSS cleanly into unconditional top-level chunks and `@-moz-document (...) { ... }` blocks,
+     * tracking balanced `{}` braces while skipping CSS strings and comments.
+     */
+    fun splitMozDocumentSections(css: String): List<CssSection> {
+        val out = ArrayList<CssSection>()
+        val plain = StringBuilder()
+        val n = css.length
+        var i = 0
+        var depth = 0
+
+        fun flushPlain() {
+            val s = plain.toString().trim()
+            if (s.isNotEmpty()) out += CssSection(emptyList(), s)
+            plain.setLength(0)
+        }
+
+        while (i < n) {
+            val ch = css[i]
+            if (ch == '/' && i + 1 < n && css[i + 1] == '*') {
+                val end = css.indexOf("*/", i + 2).let { if (it < 0) n else it + 2 }
+                plain.append(css, i, end)
+                i = end
+                continue
+            }
+            if (ch == '\'' || ch == '"') {
+                val end = scanQuoted(css, i)
+                plain.append(css, i, end)
+                i = end
+                continue
+            }
+            if (depth == 0 && ch == '@' && css.regionMatches(i, "@-moz-document", 0, 14, ignoreCase = true)) {
+                val condStart = i + 14
+                val bracePos = findTopLevelBrace(css, condStart)
+                if (bracePos > condStart) {
+                    flushPlain()
+                    val condStr = css.substring(condStart, bracePos)
+                    val conds = parseMozConditions(condStr)
+                    val bodyStart = bracePos + 1
+                    val bodyEnd = findMatchingBrace(css, bracePos)
+                    val inner = css.substring(bodyStart, bodyEnd).trim()
+                    if (inner.isNotEmpty()) {
+                        out += CssSection(conds, inner)
+                    }
+                    i = if (bodyEnd < n) bodyEnd + 1 else n
+                    continue
+                }
+            }
+            if (ch == '{') depth++
+            else if (ch == '}' && depth > 0) depth--
+            plain.append(ch)
+            i++
+        }
+        flushPlain()
+        return out
+    }
+
+    /** Turn CSS (with any `@-moz-document` blocks unwrapped) into JS calling `GM_addStyle(...)`. */
+    fun buildStyleJs(compiledOrPlainCss: String): String {
+        val sections = splitMozDocumentSections(compiledOrPlainCss)
+        if (sections.isEmpty()) return ""
+        if (sections.size == 1 && sections[0].conditions.isEmpty()) {
+            return "GM_addStyle(${ExtMeta.jsonQuote(sections[0].css)});"
+        }
+        val sb = StringBuilder(compiledOrPlainCss.length + 256)
+        sb.append("var _u=window.location.href,_h=window.location.hostname;\n")
+        for (sec in sections) {
+            if (sec.conditions.isEmpty()) {
+                sb.append("GM_addStyle(").append(ExtMeta.jsonQuote(sec.css)).append(");\n")
+            } else {
+                val expr = sec.conditions.joinToString("||") { condToJs(it) }
+                sb.append("if(").append(expr).append("){GM_addStyle(").append(ExtMeta.jsonQuote(sec.css)).append(");}\n")
+            }
+        }
+        return sb.toString()
+    }
+
+    /**
+     * Compile `@preprocessor stylus` UserCSS into pure CSS using Android WebView's V8 + `stylus-renderer.min.js`.
+     * Safe to invoke from any background thread; hops to the main looper to drive an ephemeral WebView.
+     */
+    @SuppressLint("SetJavaScriptEnabled")
+    fun compileStylusBlocking(ctx: Context, rawUserCss: String): String {
+        check(Looper.myLooper() != Looper.getMainLooper()) { "compileStylusBlocking must not run on main thread" }
+        val metaBlock = Regex("==UserStyle==([\\s\\S]*?)==/UserStyle==").find(rawUserCss)?.groupValues?.get(1).orEmpty()
+        val vars = parseVars(metaBlock)
+        val input = stylusPreamble(vars) + "\n" + stripHeaderComment(rawUserCss)
+        val rendererJs = ctx.assets.open("ext/stylus-renderer.min.js").bufferedReader().use { it.readText() }
+
+        val latch = CountDownLatch(1)
+        val resultRef = AtomicReference<Result<String>>(null)
+        val main = Handler(Looper.getMainLooper())
+        main.post {
+            var wv: WebView? = null
+            try {
+                wv = WebView(ctx.applicationContext).apply {
+                    settings.javaScriptEnabled = true
+                    settings.allowFileAccess = false
+                    settings.allowContentAccess = false
+                }
+                val html = "<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>"
+                wv.webViewClient = object : WebViewClient() {
+                    override fun onPageFinished(view: WebView, url: String) {
+                        val js = """
+                            (function(){
+                              try{
+                                $rendererJs
+                                var r=new StylusRenderer(${ExtMeta.jsonQuote(input)});
+                                return JSON.stringify({ok:true,css:r.render()});
+                              }catch(e){
+                                return JSON.stringify({ok:false,err:String((e&&e.message)||e)});
+                              }
+                            })();
+                        """.trimIndent()
+                        view.evaluateJavascript(js) { raw ->
+                            try {
+                                val unwrapped = unwrapEvalJson(raw)
+                                val o = JSONObject(unwrapped)
+                                if (o.optBoolean("ok")) {
+                                    resultRef.set(Result.success(o.getString("css")))
+                                } else {
+                                    resultRef.set(Result.failure(IllegalStateException("Stylus error: ${o.optString("err")}")))
+                                }
+                            } catch (t: Throwable) {
+                                resultRef.set(Result.failure(t))
+                            } finally {
+                                runCatching { view.destroy() }
+                                latch.countDown()
+                            }
+                        }
+                    }
+                }
+                wv.loadDataWithBaseURL("https://stylus.local/", html, "text/html", "utf-8", null)
+            } catch (t: Throwable) {
+                runCatching { wv?.destroy() }
+                resultRef.set(Result.failure(t))
+                latch.countDown()
+            }
+        }
+        if (!latch.await(12, TimeUnit.SECONDS)) {
+            throw IllegalStateException("Stylus compilation timed out")
+        }
+        return resultRef.get()?.getOrThrow() ?: throw IllegalStateException("Stylus compilation failed")
+    }
+
+    private fun unwrapEvalJson(raw: String?): String {
+        val s = raw?.trim() ?: return "{}"
+        return if (s.startsWith("\"")) org.json.JSONArray("[$s]").getString(0) else s
+    }
+
+    private fun condToJs(c: MozCond): String = when (c) {
+        is MozCond.Domain -> {
+            val hq = ExtMeta.jsonQuote(c.host.lowercase(Locale.US))
+            val dhq = ExtMeta.jsonQuote("." + c.host.lowercase(Locale.US))
+            "(_h===$hq||_h.endsWith($dhq))"
+        }
+        is MozCond.UrlPrefix -> "(_u.indexOf(${ExtMeta.jsonQuote(c.prefix)})===0)"
+        is MozCond.UrlExact -> "(_u===${ExtMeta.jsonQuote(c.url)})"
+        is MozCond.Regexp -> "(function(){try{return new RegExp(${ExtMeta.jsonQuote(c.pattern)}).test(_u)}catch(e){return false}})()"
+    }
+
+    private fun parseMozConditions(header: String): List<MozCond> {
+        val list = ArrayList<MozCond>()
+        val n = header.length
+        var i = 0
+        while (i < n) {
+            while (i < n && (header[i].isWhitespace() || header[i] == ',')) i++
+            if (i >= n) break
+            val open = header.indexOf('(', i)
+            if (open < 0) break
+            val fn = header.substring(i, open).trim().lowercase(Locale.US)
+            val close = findClosingParen(header, open)
+            val rawArg = header.substring(open + 1, close).trim()
+            val arg = unquoteCssString(rawArg)
+            if (arg.isNotEmpty()) {
+                when (fn) {
+                    "domain" -> list += MozCond.Domain(arg)
+                    "url-prefix" -> list += MozCond.UrlPrefix(arg)
+                    "url" -> list += MozCond.UrlExact(arg)
+                    "regexp" -> list += MozCond.Regexp(arg)
+                }
+            }
+            i = if (close < n) close + 1 else n
+        }
+        return list
+    }
+
+    private fun unquoteCssString(raw: String): String {
+        val t = raw.trim()
+        if (t.length >= 2 && ((t.first() == '\'' && t.last() == '\'') || (t.first() == '"' && t.last() == '"'))) {
+            val inner = t.substring(1, t.length - 1)
+            val sb = StringBuilder(inner.length)
+            var i = 0
+            while (i < inner.length) {
+                val c = inner[i]
+                if (c == '\\' && i + 1 < inner.length && (inner[i + 1] == '\\' || inner[i + 1] == '\'' || inner[i + 1] == '"')) {
+                    sb.append(inner[i + 1])
+                    i += 2
+                } else {
+                    sb.append(c)
+                    i++
+                }
+            }
+            return sb.toString()
+        }
+        return t
+    }
+
+    private fun scanQuoted(s: String, start: Int): Int {
+        val q = s[start]
+        var i = start + 1
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\\') { i += 2; continue }
+            if (c == q) return i + 1
+            i++
+        }
+        return s.length
+    }
+
+    private fun findClosingParen(s: String, open: Int): Int {
+        var i = open + 1
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\'' || c == '"') { i = scanQuoted(s, i); continue }
+            if (c == ')') return i
+            i++
+        }
+        return s.length
+    }
+
+    private fun findTopLevelBrace(s: String, from: Int): Int {
+        var i = from
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\'' || c == '"') { i = scanQuoted(s, i); continue }
+            if (c == '/' && i + 1 < s.length && s[i + 1] == '*') {
+                i = s.indexOf("*/", i + 2).let { if (it < 0) s.length else it + 2 }
+                continue
+            }
+            if (c == '{') return i
+            i++
+        }
+        return -1
+    }
+
+    private fun findMatchingBrace(s: String, open: Int): Int {
+        var depth = 1
+        var i = open + 1
+        while (i < s.length) {
+            val c = s[i]
+            if (c == '\'' || c == '"') { i = scanQuoted(s, i); continue }
+            if (c == '/' && i + 1 < s.length && s[i + 1] == '*') {
+                i = s.indexOf("*/", i + 2).let { if (it < 0) s.length else it + 2 }
+                continue
+            }
+            if (c == '{') depth++
+            else if (c == '}') {
+                depth--
+                if (depth == 0) return i
+            }
+            i++
+        }
+        return s.length
+    }
+}
