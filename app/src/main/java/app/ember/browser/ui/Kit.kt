@@ -14,8 +14,6 @@ import android.graphics.Typeface
 import android.graphics.drawable.ColorDrawable
 import android.graphics.drawable.GradientDrawable
 import android.os.Build
-import android.os.Handler
-import android.os.Looper
 import android.text.TextUtils
 import android.view.Gravity
 import android.view.MotionEvent
@@ -133,27 +131,22 @@ object Kit {
     @Suppress("UNUSED_PARAMETER")
     fun night(c: Context) = Palette.theme == Theme.BLACK || Palette.theme == Theme.GLASS
 
-    /** A card/panel surface: clear glass (dark tint, hairline edge) in Glass, flat otherwise. */
+    /** A card/panel surface: plain official grouped card in every theme. */
     fun surface(c: Context, col: Colors, radiusDp: Float): android.graphics.drawable.Drawable =
-        if (col.glass) Glass(c.dp(1f), rim = true).apply { setColor(col.card); cornerRadius = c.dp(radiusDp) }
-        else rounded(col.card, c.dp(radiusDp))
+        rounded(col.card, c.dp(radiusDp))
 
     /** Screen colours for Settings / lists / sheets (One UI: black + grouped dark cards, or grey + white cards).
-     *  [official] = the original upstream look even in Glass theme (Settings page only,
-     *  KING: every other surface is Kyant0 glass, Settings stays official). */
-    class Colors(c: Context, official: Boolean = false) {
+     *  Official upstream look in every theme, Glass included (KING: dialogs, menu
+     *  and every surface Settings-page jaisi; only the navigation pill is glass). */
+    class Colors(c: Context) {
         val dark = night(c)
         val paper = Palette.theme == Theme.PAPER
-        val glass = Palette.theme == Theme.GLASS && !official
-        // Glass groups/cards: fully opaque dark card material (Palette.glassCard),
-        // so nothing behind a group/card can ever show through it.
-        private val tint = if (glass) Palette.glassCard() else 0  // glass tint computed in Glass theme only
-        val bg = when { glass -> 0xFF000000.toInt(); dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
-        val card = when { glass -> tint; dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
-        val raised = when { glass -> Palette.RAISED; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
-        val ink = when { glass -> 0xFFFFFFFF.toInt(); dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
-        val soft = when { glass -> 0xFFD8D8DE.toInt(); dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
-        val line = when { glass -> 0x26FFFFFF; dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
+        val bg = when { dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
+        val card = when { dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
+        val raised = when { dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
+        val ink = when { dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
+        val soft = when { dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
+        val line = when { dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
         /** The screen's background: flat colour (pure black in Glass), or paper grain. */
         fun background(): android.graphics.drawable.Drawable =
             if (paper) Paper(bg) else android.graphics.drawable.ColorDrawable(bg)
@@ -329,11 +322,6 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     private val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
     private val footer = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
     private lateinit var panel: android.view.View
-    private val backdrop = KyantBackdrop(a)
-    private var sheetBg: GradientDrawable? = null
-    private val backdropRetry = Runnable { sampleBackdrop() }
-    private val mainHandler = Handler(Looper.getMainLooper())
-    private var closed = false
     private var closeCb: (() -> Unit)? = null
 
     init {
@@ -341,12 +329,10 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         val bottomPad = a.dp(24f).toInt()  // clear space below the last row / footer, above nav or keyboard
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
-            // Glass: Kyant0 blurred backdrop under a dark tint (sampled at show);
-            // until a sample lands, and on any fallback, the tint is opaque.
-            background = (if (col.glass) Glass(a.dp(1f), rim = true) else GradientDrawable()).apply {
-                setColor(if (col.glass) Palette.SOLID_BIG else col.card)
+            // Official plain surface (Settings-page card), every theme.
+            background = GradientDrawable().apply {
+                setColor(col.card)
                 val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
-                sheetBg = this
             }
             setPadding(sidePad, a.dp(10f).toInt(), sidePad, bottomPad)
         }
@@ -360,27 +346,17 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         val scroll = SheetScroll(a).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(body) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(10f).toInt() })
         root.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12f).toInt() })
-        // Backdrop layer behind the sheet body, moving with it as one panel.
-        val frame = android.widget.FrameLayout(a)
-        val sr = a.dp(Kit.R_SHEET)
-        backdrop.radii = floatArrayOf(sr, sr, 0f, 0f)
-        frame.addView(backdrop, android.widget.FrameLayout.LayoutParams(-1, -1))
-        frame.addView(root, android.widget.FrameLayout.LayoutParams(-1, -2))
-        d.setContentView(frame)
-        panel = frame
-        d.setOnDismissListener {
-            closed = true
-            backdrop.removeCallbacks(backdropRetry); backdrop.clear(); closeCb?.invoke()
-        }
+        d.setContentView(root)
+        panel = root
+        d.setOnDismissListener { closeCb?.invoke() }
         d.window?.apply {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
-            setDimAmount(if (col.glass) 0.35f else 0.45f)  // Glass: Kyant0 blur + tint carry it
+            setDimAmount(0.45f)
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            // No window blur-behind in Glass: the Kyant0 backdrop layer does the
-            // blur. Other themes keep their upstream blur-behind.
-            if (Build.VERSION.SDK_INT >= 31 && !col.glass) {
+            // Upstream blur-behind, every theme (official dialog effect).
+            if (Build.VERSION.SDK_INT >= 31) {
                 addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 attributes = attributes.apply { blurBehindRadius = a.dp(24f).toInt() }
             }
@@ -472,41 +448,9 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         footer.addView(btn(ok, true) { d.dismiss(); onOk() }, lp())
     }
 
-    /**
-     * Kyant0 backdrop for the sheet: PixelCopy the activity window region the
-     * sheet covers. The sheet lives in its own dialog window, so the activity
-     * capture is the page alone — no sheet in its own backdrop. (Drawing the
-     * decor into a software canvas returned a blank WebView; that was the
-     * v0.9.15.20 bug.)
-     */
-    private fun sampleBackdrop() {
-        if (!col.glass || !KyantGlass.supported || panel.width == 0 || panel.height == 0) return
-        val win = a.window ?: return
-        val decor = win.decorView
-        val dLoc = IntArray(2); decor.getLocationOnScreen(dLoc)
-        val pLoc = IntArray(2); panel.getLocationOnScreen(pLoc)
-        val rect = android.graphics.Rect(pLoc[0] - dLoc[0], pLoc[1] - dLoc[1],
-            pLoc[0] - dLoc[0] + panel.width, pLoc[1] - dLoc[1] + panel.height)
-        if (!rect.intersect(0, 0, decor.width, decor.height)) return
-        KyantGlass.captureWindow(win, rect, 0.4f, pLoc[0], pLoc[1], mainHandler) { sample ->
-            if (closed) { sample?.bmp?.recycle(); return@captureWindow }
-            val crop = sample?.crop(panel)
-            sample?.bmp?.recycle()
-            if (backdrop.setSample(crop)) {
-                // Tint over the blurred page; stronger than the pill so menu text
-                // stays readable and page text behind stays a blurred shape.
-                sheetBg?.setColor(KyantGlass.withAlpha(Palette.SOLID_BIG, KyantGlass.tintAlpha(Palette.clarity, 0.10f)))
-            }
-        }
-    }
-
     /** Springs up with a little overshoot, then its rows pop in one after another. */
     fun show() = apply {
         d.show()
-        if (col.glass) {
-            panel.post { sampleBackdrop() }
-            backdrop.postDelayed(backdropRetry, 450)  // again at rest, after the spring
-        }
         panel.translationY = a.dp(420f)
         panel.spring(Spring.TY, 0f, 320f, 0.72f)
         for (k in 0 until body.childCount) body.getChildAt(k).apply {

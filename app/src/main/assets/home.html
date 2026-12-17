@@ -7,17 +7,11 @@
 :root{--bg:#F2F2F4;--card:#fff;--ink:#1C1C1E;--soft:#8E8E93;--line:#0000000F;--raised:#0000000A;--accent:#2C2C2E}
 html[data-theme=black]{--bg:#000;--card:#1C1C1E;--ink:#F5F5F7;--soft:#98989F;--line:#FFFFFF14;--raised:#FFFFFF12}
 html[data-theme=white]{--bg:#F4F4F6;--card:#fff;--ink:#111113;--soft:#8E8E93;--line:#0000000F;--raised:#0000000A}
-/* Glass: clear liquid glass on pure black — fully opaque dark tint, soft drawn
-   reflection gradient, one hairline edge, no frost/blur and no shine. Nothing is
-   sampled from behind, so no text can bleed through at any clarity setting.
-   Clarity drives tint lightness + reflection strength only. */
-html[data-theme=glass]{--bg:#000;--card:rgb(var(--cardrgb,19,21,29));--ink:#fff;--soft:#D8D8DE;--line:rgba(255,255,255,.20);--raised:rgba(196,206,226,var(--raisedA,.14));--accent:#fff}
+/* Glass theme: home widgets official like Settings (same as Black); only
+   the navigation pill is glass. */
+html[data-theme=glass]{--bg:#000;--card:#1C1C1E;--ink:#F5F5F7;--soft:#98989F;--line:#FFFFFF14;--raised:#FFFFFF12;--accent:#fff}
 html[data-theme=glass] body{background:#000}
-html[data-theme=glass] .slide,html[data-theme=glass] #pull{
-  background:linear-gradient(180deg,rgba(196,206,226,var(--refl,.07)),rgba(196,206,226,0) 55%),rgb(var(--cardrgb,19,21,29));
-  border:1px solid rgba(255,255,255,.25);box-shadow:none}
 html[data-theme=glass] .slide.note{background:rgb(46,40,20);color:#FFE9A8}
-html[data-theme=glass] #ntools button{background:#ffffff1a}
 /* Paper: cream page with grain and a soft vignette, sepia ink */
 html[data-theme=paper]{--bg:#F1E6CC;--card:#FAF3E3;--ink:#111;--soft:#4A4238;--line:#5A41201F;--raised:#5A412012}
 html[data-theme=paper] body{background:
@@ -149,13 +143,7 @@ let D = {};
 function load(){ try{ D = JSON.parse(B ? B.data() : '{}') }catch(e){ D = {} }
   // Orion's theme (Black / White / Paper) wins over the phone's dark mode
   if(D.theme) document.documentElement.dataset.theme=D.theme;
-  const st=document.documentElement.style;
-  if(D.theme==='glass'){ const v=Math.max(0,Math.min(100,D.clarity??50)), c=v/100;
-    const ch=(lo,mid,hi)=>Math.round(v<=50?lo+(mid-lo)*v/50:mid+(hi-mid)*(v-50)/50);
-    const rgb=[ch(8,19,38),ch(9,21,43),ch(13,29,56)].join(',');
-    st.setProperty('--cardrgb',rgb); st.setProperty('--refl',(0.016+0.118*c).toFixed(3));
-    st.setProperty('--raisedA','0.14') }
-  else { st.removeProperty('--cardrgb'); st.removeProperty('--refl'); st.removeProperty('--raisedA') } }
+ }
 function isDark(){ return D.incognito || (D.theme ? (D.theme==='black'||D.theme==='glass') : matchMedia('(prefers-color-scheme: dark)').matches) }
 
 function phaseOfDay(h){ // [top, bottom, starAlpha]
@@ -261,7 +249,7 @@ function render(){
   load();
   document.documentElement.classList.toggle('incog',!!D.incognito);
   const W=(D.widgets||[]), F=D.incognito?[]:(D.favs||[]);
-  const key=JSON.stringify([W,F,(D.tabs||[])[0]&&D.tabs[0].id,D.theme,D.later,D.laterN,D.blocked,D.clarity,D.incognito]);
+  const key=JSON.stringify([W,F,(D.tabs||[])[0]&&D.tabs[0].id,D.theme,D.later,D.laterN,D.blocked,D.incognito]);
   // never rebuild under the note while it is being written: that would steal focus and the caret.
   // lastKey stays stale, so the first render after blur (setupNote calls render) rebuilds.
   const typing=document.activeElement&&document.activeElement.id==='ta';

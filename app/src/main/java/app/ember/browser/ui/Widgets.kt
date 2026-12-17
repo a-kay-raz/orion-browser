@@ -21,7 +21,7 @@ enum class Theme(val label: String, val sub: String) {
     BLACK("Black", "The pill on pure black"),
     WHITE("White", "Clean and bright"),
     PAPER("Paper", "Warm pages, like a book"),
-    GLASS("Glass", "Liquid glass panels"),
+    GLASS("Glass", "Glass pill on pure black"),
 }
 
 /**
@@ -54,9 +54,8 @@ object Palette {
     /** Base colour of the tab cards (their glow sits on it). */
     var CARD = 0xFF151517.toInt(); private set
 
-    /** Glass clarity 0..100 (Settings slider): higher = lighter tint, stronger
-     *  Kyant0 blur/lens and a clearer backdrop (see KyantGlass). Blur is always
-     *  strong enough that page text behind stays a blurred shape, never readable. */
+    /** Glass clarity 0..100 (Settings slider): navigation pill only — higher =
+     *  lighter tint, halka blur, clearer backdrop (see KyantGlass). */
     var clarity = 50; private set
     val glass get() = theme == Theme.GLASS
     /**
@@ -74,14 +73,12 @@ object Palette {
     }
     /**
      * Dark material for surfaces floating over a page (island pill, bubble, plus):
-     * the tint under the Kyant0 backdrop. Stacked tab cards keep [glassCard].
+     * the tint under the Kyant0 backdrop.
      */
     // Netvio glaze hue; lightness rises with clarity so the slider reads clearly
     fun glassClear(c: Int = clarity): Int = argb(1f, tintChan(c, 8, 19, 38), tintChan(c, 9, 21, 43), tintChan(c, 13, 29, 56))
-    /** Expanded pill faces + sheets + peek: the darkest band — menus and text
-     *  fields sit on it over the blurred backdrop. */
+    /** Expanded pill faces: the darkest band, over the blurred backdrop. */
     fun glassBig(c: Int = clarity): Int = argb(1f, tintChan(c, 9, 18, 34), tintChan(c, 10, 21, 38), tintChan(c, 14, 29, 50))
-    fun glassCard(c: Int = clarity): Int = argb(1f, tintChan(c, 11, 20, 30), tintChan(c, 12, 22, 33), tintChan(c, 16, 29, 44))
     fun glassIncog(c: Int = clarity) = argb(1f, tintChan(c, 24, 36, 54), tintChan(c, 16, 26, 44), tintChan(c, 34, 53, 90))
     /** The one glass edge: a thin uniform hairline, same at every clarity. */
     const val EDGE = 0x33FFFFFF
@@ -125,9 +122,9 @@ object Palette {
                 SOLID = glassClear(); BORDER = 0x33FFFFFF
                 RAISED = 0x24C4CEE2
                 INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD8D8DE.toInt()
-                WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFFFFFFF.toInt()
+                WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFF5F5F7.toInt()
                 BRACKET = 0x59FFFFFF; light = false
-                SOLID_BIG = glassBig(); CARD = glassCard()
+                SOLID_BIG = glassBig(); CARD = 0xFF151517.toInt()  // official card base, as Black
                 ACCENT = 0xFFFFFFFF.toInt()
                 SOLID_INCOG = glassIncog()
             }

@@ -59,7 +59,7 @@ object Prefs {
             .getOrDefault(Theme.BLACK)
         set(v) = p.edit().putString("theme", v.name).apply()
 
-    /** Glass theme clarity 0..100: higher = lighter opaque tint + stronger drawn reflection. */
+    /** Glass theme clarity 0..100: navigation pill only — higher = lighter tint, halka blur. */
     var glassClarity: Int
         get() = p.getInt("glassClarity", 50).coerceIn(0, 100)
         set(v) { p.edit().putInt("glassClarity", v.coerceIn(0, 100)).commit() }

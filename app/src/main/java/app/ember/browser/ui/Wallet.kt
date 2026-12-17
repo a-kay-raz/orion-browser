@@ -1,7 +1,6 @@
 package app.ember.browser.ui
 
 import android.annotation.SuppressLint
-import android.app.Activity
 import android.content.Context
 import android.graphics.Bitmap
 import android.graphics.Color
@@ -114,10 +113,6 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private val savedBtn = LinearLayout(ctx)
     private val savedIcon = Kit.icon(ctx, app.ember.browser.R.drawable.ic_bookmark, Palette.WALLET_INK, 17f)
     private val savedCount = Kit.text(ctx, "", 14f, Palette.WALLET_INK, Kit.FUNKY)
-    // Kyant0 blurred backdrop under the saved button + bottom pill (Glass only);
-    // stacked cards / saved rows stay drawn (overlap rule, nothing to blur behind).
-    private val savedBackdrop = KyantBackdrop(ctx)
-    private val pillBackdrop = KyantBackdrop(ctx)
     private val savedWrap = FrameLayout(ctx)
     private val pillWrap = FrameLayout(ctx)
     private val shelf = android.widget.ScrollView(ctx)
@@ -141,10 +136,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         subtitle.textSize = 13f; subtitle.setTextColor(Palette.SOFT); subtitle.typeface = Kit.MEDIUM
         texts.addView(title); texts.addView(subtitle, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(2f) })
         header.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        savedWrap.background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(19f) }
-            else GradientDrawable().apply { setColor(if (Palette.walletLight) 0x14000000 else 0x1AFFFFFF); cornerRadius = dp(19f) }
-        savedBackdrop.radii = floatArrayOf(dp(19f), dp(19f), dp(19f), dp(19f))
-        savedWrap.addView(savedBackdrop, LayoutParams(-1, -1))
+        savedWrap.background = GradientDrawable().apply { setColor(if (Palette.walletLight) 0x14000000 else 0x1AFFFFFF); cornerRadius = dp(19f) }
         savedBtn.apply {
             gravity = Gravity.CENTER; contentDescription = "Saved pages"
             setPadding(dpi(13f), 0, dpi(15f), 0)
@@ -176,13 +168,13 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val light = Palette.walletLight
         val pillInk = if (Palette.theme == Theme.WHITE) Color.WHITE else Palette.INK
         pillWrap.elevation = dp(8f)
-        pillWrap.background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(26f) }
-            else GradientDrawable().apply {
-                setColor(if (Palette.theme == Theme.WHITE) 0xFF111113.toInt() else Palette.SOLID); cornerRadius = dp(26f)
-                setStroke(1, if (light) 0 else 0x2EFFFFFF)
-            }
-        pillBackdrop.radii = floatArrayOf(dp(26f), dp(26f), dp(26f), dp(26f))
-        pillWrap.addView(pillBackdrop, LayoutParams(-1, -1))
+        pillWrap.background = GradientDrawable().apply {
+            // Official plain pill; Glass theme gets the Settings card colour
+            // (Palette.SOLID there is the navigation pill's glass tint).
+            setColor(when (Palette.theme) { Theme.WHITE -> 0xFF111113.toInt(); Theme.GLASS -> 0xFF17171A.toInt(); else -> Palette.SOLID })
+            cornerRadius = dp(26f)
+            setStroke(1, if (light) 0 else 0x2EFFFFFF)
+        }
         val pill = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dpi(6f), 0, dpi(6f), 0)
@@ -413,13 +405,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     // ================================================================== show / dismiss / modes
 
     fun show(list: List<CardInfo>, current: Long, savedPages: List<SavedInfo> = emptyList()) {
-        if (Palette.glass) {  // clarity may have moved since init baked these
-            savedWrap.background = Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(19f) }
-            pillWrap.background = Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(26f) }
-        }
         val gen = ++generation
         showing = true
-        sampleGlass()  // after the generation bump, so its guard matches this deck
         animate().cancel() // a dismiss still fading out must not hide this deck (its end-action is gen-guarded too)
         saved = savedPages; shelfOpen = false
         shelf.visibility = GONE; shelfList.removeAllViews(); shelf.isEnabled = true
@@ -468,29 +455,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     /** Back: from a focused card to the deck, otherwise close. */
     fun back() { when { shelfOpen -> closeShelf(); gathered != null -> ungather(); mode == Mode.FOCUS -> toList(); spread > 0f -> animateSpread(0f, topCard()); else -> dismiss() } }
 
-    /** Kyant0 sample for the saved button + bottom pill: the strip above each
-     *  (cards / deck behind them), once the deck has settled. Throttled one-shot,
-     *  never incognito (samplingAllowed), drawn glass on any miss. */
-    private fun sampleGlass() {
-        if (!Palette.glass || !KyantGlass.supported) return
-        val gen = generation
-        main.postDelayed({
-            val win = (context as? Activity)?.window ?: return@postDelayed
-            if (!showing || gen != generation) return@postDelayed
-            KyantGlass.captureAbove(win, pillWrap, main) { bmp ->
-                if (!showing || gen != generation) bmp?.recycle()
-                else if (pillBackdrop.setSample(bmp)) pillBackdrop.refreshAlpha()
-            }
-            if (savedWrap.isShown) KyantGlass.captureAbove(win, savedWrap, main) { bmp ->
-                if (!showing || gen != generation) bmp?.recycle()
-                else if (savedBackdrop.setSample(bmp)) savedBackdrop.refreshAlpha()
-            }
-        }, 650)
-    }
-
     fun dismiss(then: (() -> Unit)? = null) {
         if (!showing) return
-        savedBackdrop.clear(); pillBackdrop.clear()
         val gen = ++generation
         showing = false
         scroller.forceFinished(true)
@@ -533,7 +499,6 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         shelf.scrollTo(0, 0)
         shelf.visibility = VISIBLE
         updateTitles()
-        sampleGlass()  // shelf rows are behind the pill now
         // the pages are dealt out of the button, one after another
         shelf.post {
             val b = IntArray(2); savedBtn.getLocationOnScreen(b)
@@ -575,7 +540,6 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         area.animate().rotationX(0f).scaleX(1f).scaleY(1f).translationY(0f).alpha(1f)
             .setInterpolator(android.view.animation.OvershootInterpolator(0.8f)).setStartDelay(90).setDuration(420).start()
         updateTitles()
-        sampleGlass()
     }
 
     /** One saved page: site mark, title, address. Tap to open, swipe sideways to forget. */
@@ -583,9 +547,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val light = Palette.walletLight
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            // dark card material, not the clear pill tint: shelf rows stack (overlap rule)
-            background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.glassCard()); cornerRadius = dp(Kit.R_SAVED) }
-                else GradientDrawable().apply { setColor(if (light) Color.WHITE else 0xFF1C1C1E.toInt()); cornerRadius = dp(Kit.R_SAVED) }
+            background = GradientDrawable().apply { setColor(if (light) Color.WHITE else 0xFF1C1C1E.toInt()); cornerRadius = dp(Kit.R_SAVED) }
             clipRound(dp(Kit.R_SAVED))
             setPadding(dpi(14f), 0, dpi(16f), 0)
             elevation = dp(2f)
@@ -721,8 +683,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val hsv = FloatArray(3).also { Color.colorToHSV(c.color, it) }
         val base = if (hsv[1] > 0.3f && hsv[2] > 0.25f) c.color else CardArt.vivid(c.icon) ?: c.color
         card.background = CardArt(base, c.host.hashCode(), r, kind)
-        card.foreground = if (Palette.glass) Glass(dp(1f), rim = true).apply { cornerRadius = r }
-            else GradientDrawable().apply {
+        card.foreground = GradientDrawable().apply {
                 cornerRadius = r; setStroke(if (current) dpi(1.6f) else 1, if (current) (ink and 0x00FFFFFF) or 0xB3000000.toInt() else (ink and 0x00FFFFFF) or 0x1F000000)
             }
         card.clipToOutline = true

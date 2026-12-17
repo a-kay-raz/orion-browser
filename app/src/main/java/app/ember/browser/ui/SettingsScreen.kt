@@ -43,7 +43,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     /** Values may have changed while another tab was in front: rebuild from Prefs. */
     override fun onShow() {
-        if (::col.isInitialized) { c = Kit.Colors(this, official = true); build() }
+        if (::col.isInitialized) { c = Kit.Colors(this); build() }
         if (statusListener == null) {
             val l = { if (::col.isInitialized) build() }
             statusListener = l
@@ -57,7 +57,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     }
 
     override fun create() {
-        c = Kit.Colors(this, official = true)  // Settings page: official look, no glass surface
+        c = Kit.Colors(this)  // Settings page: official look
         val frame = FrameLayout(this).apply { background = c.background() }
         scroll = ScrollView(this).apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER }
         col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
@@ -236,7 +236,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                     Prefs.glassClarity = p; EmberApp.applyTheme(this@SettingsScreen)
                     host.screenClarityChanged()  // pill + home follow now, no recreate
                     // rebuild this screen (official surface, seekbar preview follows), scroll kept
-                    post { c = Kit.Colors(this@SettingsScreen, official = true); build() }
+                    post { c = Kit.Colors(this@SettingsScreen); build() }
                 }
             })
         }

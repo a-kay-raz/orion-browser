@@ -177,8 +177,7 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (w * 1.05f).toInt())
         val color = typeColor(i)
         v.background = CardArt(color, i.ext.hashCode(), dp(Kit.R_CARD))
-        v.foreground = if (c.glass) Glass(dp(1f), rim = true).apply { cornerRadius = dp(Kit.R_CARD) }
-            else rounded(0, dp(Kit.R_CARD)).apply { setStroke(1, 0x1FFFFFFF) }
+        v.foreground = rounded(0, dp(Kit.R_CARD)).apply { setStroke(1, 0x1FFFFFFF) }
         val cachedThumb = if (i.mime.startsWith("image/") && i.uri != null) thumbs[i.id] else null
         v.type.text = when {
             i.failed -> "Oops"

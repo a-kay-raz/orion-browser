@@ -213,9 +213,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     // Kyant0 blurred backdrop under the pill / bubble / plus (Glass theme only).
     // Pill family gets the light blur (behind UI visible); sheets stay strong.
-    private val cardBackdrop = KyantBackdrop(ctx).apply { light = true }
-    private val bubbleBackdrop = KyantBackdrop(ctx).apply { light = true }
-    private val plusBackdrop = KyantBackdrop(ctx).apply { light = true }
+    private val cardBackdrop = KyantBackdrop(ctx)
+    private val bubbleBackdrop = KyantBackdrop(ctx)
+    private val plusBackdrop = KyantBackdrop(ctx)
     private var backdropActive = false
     private var backdropBusy = false
     private val backdropTick = object : Runnable {

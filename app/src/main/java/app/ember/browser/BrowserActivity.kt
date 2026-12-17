@@ -1397,11 +1397,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val act = if (button == "Go back") "history.length>1?history.back():location.replace('about:blank')" else "location.replace(" + JSONObject.quote(url) + ")"
         val html = "<!doctype html><title>${android.text.Html.escapeHtml(word)} · ${android.text.Html.escapeHtml(host)}</title><meta name=viewport content='width=device-width,initial-scale=1'><style>" +
             "@font-face{font-family:U;src:url(fonts/Unbounded.ttf)}@font-face{font-family:I;src:url(fonts/Inter.ttf);font-weight:100 900}" +
-            "html,body{height:100%;margin:0;background:${if (c.glass) "#000" else hex(c.bg)};color:${hex(c.ink)};font-family:I,system-ui}" +
+            "html,body{height:100%;margin:0;background:${hex(c.bg)};color:${hex(c.ink)};font-family:I,system-ui}" +
             "body{display:flex;flex-direction:column;justify-content:center;padding:0 32px;box-sizing:border-box}" +
             "h1{font:800 54px/1 U;margin:0 0 14px;letter-spacing:-2px;background:linear-gradient(160deg,${hex(sky[0])},${hex(sky[1])});-webkit-background-clip:text;color:transparent}" +
             "p{margin:0 0 6px;font-size:17px;line-height:1.45}.h{color:${hex(c.soft)};font-size:14px;margin-bottom:28px}" +
-            "button{align-self:flex-start;font:700 15px U;border:${if (c.glass) "1px solid #FFFFFF40" else "0"};border-radius:999px;padding:14px 26px;background:${if (c.glass) "rgba(23,23,28,.92)" else hex(c.raised)};color:${hex(c.ink)}}</style>" +
+            "button{align-self:flex-start;font:700 15px U;border:0;border-radius:999px;padding:14px 26px;background:${hex(c.raised)};color:${hex(c.ink)}}</style>" +
             "<h1>${android.text.Html.escapeHtml(word)}</h1><p>${android.text.Html.escapeHtml(line)}</p><p class=h>${android.text.Html.escapeHtml(host)}</p><button onclick=\"${act.replace("&", "&amp;").replace("\"", "&quot;")}\">${android.text.Html.escapeHtml(button)}</button>"
         w.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", url)
     }
@@ -1713,7 +1713,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val o = JSONObject()
             o.put("incognito", t.incognito)
             o.put("theme", Palette.theme.name.lowercase())
-            o.put("clarity", if (Palette.glass) Prefs.glassClarity else 50)  // home glass tint is Glass-theme only
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
             // read-later is saved browsing, like favourites: never shown in incognito
             o.put("later", JSONArray(if (t.incognito) emptyList<JSONObject>() else Prefs.readLater.take(3).map { JSONObject().put("u", it.first).put("t", it.second) }))
@@ -2002,7 +2001,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
-            // Same Kyant0 sheet as every other dialog (was the one system AlertDialog).
+            // Same official sheet as every other dialog (was the one system AlertDialog).
             val c = Kit.Colors(this@BrowserActivity)
             fun field(hint: String, password: Boolean = false) = EditText(this@BrowserActivity).apply {
                 this.hint = hint; setSingleLine(); textSize = 15f
@@ -2567,17 +2566,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
     override fun screenThemeChanged() { saveTabs(); recreate() }
 
-    /** Glass clarity slider released: repaint pill + home in place (a full recreate
-     *  for one tint step flickered and reset the Settings scroll). Other internal
-     *  screens are dropped so they rebuild with the new tint when next shown. */
+    /** Glass clarity slider released: repaint the pill in place (a full recreate
+     *  for one tint step flickered and reset the Settings scroll). The slider
+     *  drives the navigation pill only; every other surface is official. */
     override fun screenClarityChanged() {
         themeVersion = Palette.version  // onResume must not recreate for this
         island.refreshGlass()
         updateIsland()
-        tabs.forEach { t ->
-            if (t !== current) t.screen = null
-            if (t.isHome) t.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
-        }
     }
 
     /** An Orion page's icon, as a bitmap for the pill and the tab cards. */
