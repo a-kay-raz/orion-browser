@@ -52,6 +52,10 @@ object Extensions {
 
     private const val ISOLATED_BRIDGE = "__osirisExt"
     private const val INCOGNITO_PROFILE = "incognito"
+    private val STORE_ORIGINS = setOf("https://greasyfork.org", "https://*.greasyfork.org", "https://sleazyfork.org", "https://*.sleazyfork.org")
+    // Lets Greasy Fork / Sleazy Fork skip their "install Tampermonkey first" modal on mobile.
+    // Registered ONLY on those store origins (never exposed to general websites).
+    private const val STORE_HELPER_JS = """(function(){try{var e=window.external=window.external||{};if(!e.Tampermonkey)e.Tampermonkey={isInstalled:function(n,ns,cb){if(typeof cb==='function')cb({installed:false});}};if(!e.FireMonkey)e.FireMonkey={};}catch(_){}})();"""
     private const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
     private const val MAX_RESOURCE_BYTES = 4 * 1024 * 1024
     private const val MAX_XHR_BYTES = 4 * 1024 * 1024
@@ -128,6 +132,7 @@ object Extensions {
     private class AttachedState(val tabId: Long, val incognito: Boolean) {
         val isoHandles = HashMap<String, ScriptHandler>()
         var pageHandle: ScriptHandler? = null
+        var storeHandle: ScriptHandler? = null
         val isolatedWorlds = HashMap<String, Pair<JavaScriptExecutionWorld, String>>()
         var pageBridgeBound = false
     }
@@ -332,13 +337,17 @@ object Extensions {
     fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
         synchronized(lock) {
             detachLocked(w, clearMenus = false)
-            val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
-            if (active.isEmpty()) return
-
-            val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
-            if (!webMsgOk) return
-
             val state = AttachedState(tab.id, tab.incognito)
+            if (docStartSupported) {
+                runCatching { state.storeHandle = WebViewCompat.addDocumentStartJavaScript(w, STORE_HELPER_JS, STORE_ORIGINS) }
+            }
+            val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
+            val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+            if (active.isEmpty() || !webMsgOk) {
+                if (state.storeHandle != null) attached[w] = state
+                return
+            }
+
             val useIso = isIsolatedWorldSupported()
             val isoExts = if (useIso) active.filter { !it.runsInPageWorld } else emptyList()
             val pageExts = if (useIso) active.filter { it.runsInPageWorld } else active
@@ -458,6 +467,8 @@ object Extensions {
         prev.isoHandles.clear()
         prev.pageHandle?.let { runCatching { it.remove() } }
         prev.pageHandle = null
+        prev.storeHandle?.let { runCatching { it.remove() } }
+        prev.storeHandle = null
         prev.isolatedWorlds.values.forEach { (world, name) ->
             runCatching { WebViewCompat.removeWebMessageListener(w, world, name) }
         }

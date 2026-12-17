@@ -834,6 +834,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 tab = t,
                 tabs = tabs,
                 onImportClick = { runCatching { @Suppress("DEPRECATION") startActivityForResult(app.ember.browser.ui.ExtUi.buildImportIntent(), REQ_EXT_IMPORT) } },
+                onOpenUrl = { url -> openTab(url, parent = t, incognito = t?.incognito == true) },
                 onChanged = { extId -> onExtensionsChanged(extId, fromSettings = false) },
             )
 

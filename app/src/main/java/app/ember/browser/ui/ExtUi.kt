@@ -20,12 +20,17 @@ object ExtUi {
         act: Activity,
         tabs: List<Tab>,
         onImportClick: () -> Unit,
+        onOpenUrl: (String) -> Unit,
         onChanged: (reloadExtId: String?) -> Unit,
+        siteHost: String? = null,
     ) {
         val list = Extensions.list()
-        val sub = if (list.isEmpty()) "Import a .user.js userscript or .user.css style" else "${list.count { it.row.enabled }} of ${list.size} active"
+        val sub = if (list.isEmpty()) "Browse script stores or import a .user.js / .user.css file" else "${list.count { it.row.enabled }} of ${list.size} active"
         val s = Sheet(act, "Extensions", sub)
-        s.option("Import script or style", "Pick a .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
+        s.option("Get extensions & scripts", "Greasy Fork · UserStyles.world · OpenUserJS", R.drawable.ic_globe) {
+            openStoreSheet(act, siteHost, onOpenUrl)
+        }
+        s.option("Import from device", "Pick a local .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
         for (ext in list) {
             val rules = when {
                 "*://*/*" in ext.matches || "<all_urls>" in ext.matches -> "All sites"
@@ -38,6 +43,27 @@ object ExtUi {
             s.option(ext.row.name, "$ver$rules · $st$inc", R.drawable.ic_extensions, selected = ext.row.enabled) {
                 openDetailSheet(act, ext, tabs, onChanged)
             }
+        }
+        s.show()
+    }
+
+    fun openStoreSheet(act: Activity, siteHost: String?, onOpenUrl: (String) -> Unit) {
+        val cleanHost = siteHost?.removePrefix("www.")?.removePrefix("m.")?.takeIf { it.isNotBlank() }
+        val sub = "Tap Install on any .user.js or .user.css script"
+        val s = Sheet(act, "Get extensions & scripts", sub)
+        if (cleanHost != null) {
+            s.option("Scripts for $cleanHost", "Greasy Fork · scripts matching this site", R.drawable.ic_search) {
+                onOpenUrl("https://greasyfork.org/scripts/by-site/${Uri.encode(cleanHost)}")
+            }
+        }
+        s.option("Greasy Fork", "Largest userscript library (.user.js)", R.drawable.ic_globe) {
+            onOpenUrl("https://greasyfork.org/scripts")
+        }
+        s.option("UserStyles.world", "Site themes & dark styles (.user.css)", R.drawable.ic_palette) {
+            onOpenUrl("https://userstyles.world/")
+        }
+        s.option("OpenUserJS", "Community userscripts (.user.js)", R.drawable.ic_extensions) {
+            onOpenUrl("https://openuserjs.org/")
         }
         s.show()
     }
@@ -80,6 +106,7 @@ object ExtUi {
         tab: Tab?,
         tabs: List<Tab>,
         onImportClick: () -> Unit,
+        onOpenUrl: (String) -> Unit,
         onChanged: (reloadExtId: String?) -> Unit,
     ) {
         val url = tab?.url ?: ""
@@ -91,7 +118,8 @@ object ExtUi {
             }
         } else emptyList()
 
-        val titleHost = tab?.host?.removePrefix("www.")?.takeIf { it.isNotBlank() } ?: "this page"
+        val siteHost = tab?.takeIf { url.startsWith("http") }?.host?.removePrefix("www.")?.removePrefix("m.")?.takeIf { it.isNotBlank() }
+        val titleHost = siteHost ?: "this page"
         val sub = when {
             cmds.isNotEmpty() -> "${cmds.size} page command(s)"
             matching.isNotEmpty() -> "${matching.count { it.row.enabled }} active on $titleHost"
@@ -109,9 +137,16 @@ object ExtUi {
                 onChanged(ext.row.id)
             }
         }
+        s.option(
+            if (siteHost != null) "Get scripts for $siteHost" else "Get extensions & scripts",
+            "Greasy Fork · UserStyles.world · OpenUserJS",
+            R.drawable.ic_globe,
+        ) {
+            openStoreSheet(act, siteHost, onOpenUrl)
+        }
         val total = Extensions.list().size
-        s.option("Manage extensions", if (total == 0) "Import .user.js or .user.css" else "$total installed", R.drawable.ic_settings) {
-            openManagerSheet(act, tabs, onImportClick, onChanged)
+        s.option("Manage extensions", if (total == 0) "Import file or view installed" else "$total installed", R.drawable.ic_settings) {
+            openManagerSheet(act, tabs, onImportClick, onOpenUrl, onChanged, siteHost)
         }
         s.show()
     }

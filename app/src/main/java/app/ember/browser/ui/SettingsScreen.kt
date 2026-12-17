@@ -143,6 +143,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             act = act,
             tabs = ba?.openTabsSnapshot().orEmpty(),
             onImportClick = { startActivityForResult(ExtUi.buildImportIntent(), 2) },
+            onOpenUrl = { url -> openUrl(url) },
             onChanged = { extId ->
                 build()
                 ba?.onExtensionsChanged(extId, fromSettings = true)
