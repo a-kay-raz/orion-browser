@@ -37,15 +37,21 @@ object Updater {
     fun installedVersion(c: Context): String =
         runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() ?: "0"
 
-    /** a > b for dotted versions ("0.10.0" > "0.9.1"). */
+    /** a > b for dotted versions ("0.10.0" > "0.9.1", release > prerelease). */
     fun isNewer(a: String, b: String): Boolean {
-        val x = a.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
-        val y = b.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 }
+        fun parse(v: String): Pair<List<Int>, String> {
+            val core = v.substringBefore('-').substringBefore('+')
+            val pre = v.substringAfter('-', "").substringBefore('+')
+            return core.split('.').map { it.filter(Char::isDigit).toIntOrNull() ?: 0 } to pre
+        }
+        val (x, preA) = parse(a)
+        val (y, preB) = parse(b)
         for (i in 0 until maxOf(x.size, y.size)) {
             val d = x.getOrElse(i) { 0 } - y.getOrElse(i) { 0 }
             if (d != 0) return d > 0
         }
-        return false
+        if (preA.isEmpty() != preB.isEmpty()) return preA.isEmpty()
+        return preA > preB
     }
 
     /** Latest release if it's newer than what's installed. Blocking: call off the main thread. */
@@ -147,17 +153,30 @@ object Updater {
 
 /** Runs about twice a day: notifies once per new version. */
 class UpdateJob : JobService() {
+    @Volatile private var worker: Thread? = null
+    @Volatile private var stopped = false
+
     override fun onStartJob(p: JobParameters): Boolean {
-        Thread {
-            val r = Updater.check(this)
-            if (r != null && r.version != Prefs.notifiedVersion && Prefs.updateNotify) {
-                Prefs.notifiedVersion = r.version
-                Updater.notify(this, r)
+        stopped = false
+        worker = Thread {
+            try {
+                val r = Updater.check(this)
+                if (!stopped && !Thread.currentThread().isInterrupted && r != null && r.version != Prefs.notifiedVersion && Prefs.updateNotify) {
+                    Prefs.notifiedVersion = r.version
+                    Updater.notify(this, r)
+                }
+            } finally {
+                worker = null
+                if (!stopped) jobFinished(p, false)
             }
-            jobFinished(p, false)
-        }.start()
+        }.apply { start() }
         return true
     }
 
-    override fun onStopJob(p: JobParameters) = true
+    override fun onStopJob(p: JobParameters): Boolean {
+        stopped = true
+        worker?.interrupt()
+        worker = null
+        return true
+    }
 }

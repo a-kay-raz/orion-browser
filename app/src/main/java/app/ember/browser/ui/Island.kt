@@ -98,6 +98,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var mediaOn = false
     private var downloadOn = false
     private var pendingAsk: ((Boolean) -> Unit)? = null
+    private var pendingCmd: Runnable? = null
     private var available = 0
     private var flashWidth = 0f
 
@@ -117,12 +118,18 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             addUpdateListener { phase = it.animatedValue as Float; invalidate() }
         }
         private val path = Path(); private val seg = Path(); private val pm = PathMeasure(); private val r = RectF()
+        private var pathW = 0; private var pathH = 0; private var pathR = -1f; private var pathLen = 0f
         private val paint = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
 
         init {
             background = bg
             clipToOutline = true
             elevation = c.dp(8f)
+        }
+
+        override fun onDetachedFromWindow() {
+            super.onDetachedFromWindow()
+            loader.cancel()
         }
 
         fun applySize() {
@@ -134,21 +141,25 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         override fun dispatchDraw(c: Canvas) {
             super.dispatchDraw(c)
-            if (!loading) return
-            val s = dp(2.5f)
+            if (!loading || face.big) return
+            val s = dp(2.2f)
+            val rad = bg.cornerRadius - s / 2
+            if (width != pathW || height != pathH || rad != pathR) {
+                pathW = width; pathH = height; pathR = rad
+                if (width <= 0 || height <= 0) { pathLen = 0f; return }
+                r.set(s / 2, s / 2, width - s / 2, height - s / 2)
+                path.reset(); path.addRoundRect(r, rad, rad, Path.Direction.CW)
+                pm.setPath(path, false)
+                pathLen = pm.length
+            }
+            if (pathLen <= 0f) return
             paint.strokeWidth = s
             paint.color = loaderColor()
-            r.set(s / 2, s / 2, width - s / 2, height - s / 2)
-            val rad = bg.cornerRadius - s / 2
-            path.reset(); path.addRoundRect(r, rad, rad, Path.Direction.CW)
-            pm.setPath(path, false)
-            val len = pm.length
-            if (len <= 0f) return
-            val segLen = len * 0.22f
-            val start = phase * len
+            val segLen = pathLen * 0.22f
+            val start = phase * pathLen
             seg.reset()
-            if (start + segLen <= len) pm.getSegment(start, start + segLen, seg, true)
-            else { pm.getSegment(start, len, seg, true); pm.getSegment(0f, start + segLen - len, seg, true) }
+            if (start + segLen <= pathLen) pm.getSegment(start, start + segLen, seg, true)
+            else { pm.getSegment(start, pathLen, seg, true); pm.getSegment(0f, start + segLen - pathLen, seg, true) }
             c.drawPath(seg, paint)
         }
 
@@ -198,29 +209,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         textSize = 13.5f; setTextColor(Palette.INK); setSingleLine(); includeFontPadding = false
         fade(); gravity = Gravity.CENTER; typeface = Kit.FUNKY; letterSpacing = 0.02f
     }
-    // The live slot on the right: usually a chunky back arrow; for a few seconds it morphs into
-    // whatever just happened (a download starting with its progress ring, then ✓), then back.
+    // Back navigation arrow on the right of the idle pill when history exists.
     private val navBack = icon(R.drawable.ic_nav_chevron, 19f).apply { rotation = 180f; scaleType = ImageView.ScaleType.FIT_CENTER }
-    private val slotRing = RingView(ctx).apply { glyph = "" }
-    private val slotIcon = icon(R.drawable.ic_download, 13f)
-    private val slotExtra = FrameLayout(ctx).apply {
-        addView(slotRing, FrameLayout.LayoutParams(dpi(26f), dpi(26f), Gravity.CENTER))
-        addView(slotIcon, FrameLayout.LayoutParams(dpi(13f), dpi(13f), Gravity.CENTER))
-        visibility = INVISIBLE
-    }
     private val navTile = FrameLayout(ctx).apply {
         addView(navBack, FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
-        addView(slotExtra, FrameLayout.LayoutParams(-1, -1))
     }
-    /** 0 = back arrow, 1 = downloading, 2 = download done. */
-    private var slot = 0
-    private val slotHome = Runnable { morphSlot(0) }
     /** Download progress: the whole idle pill fills from the left. */
     private val idleFill = FillView(ctx)
     private val idleFillOut = Runnable {
         idleFill.animate().alpha(0f).setDuration(500).withEndAction { idleFill.p = 0f; idleFill.alpha = 1f }.start()
     }
-    private var canBack = false; private var canFwd = false
+    private var canBack = false
     // mini
     // mini (while reading): the same One UI pill, just smaller — small wide tile + bold label
     private val miniFav = FavView(ctx, 20f, 6f, 10f, widthDp = 40f)
@@ -236,7 +235,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // media
     private val mediaThumb = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
     private val mediaTitle = label(14f, Palette.INK, true)
-    private val mediaSub = label(11f, Palette.SOFT, true)
     private val playIcon = icon(R.drawable.ic_pause, 18f)
     private val playBtn = FrameLayout(ctx).apply {
         background = rounded(Palette.RAISED, dp(15f))
@@ -348,11 +346,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addView(icon(res, sizeDp * 0.52f), FrameLayout.LayoutParams(dpi(sizeDp * 0.52f), dpi(sizeDp * 0.52f), Gravity.CENTER))
         layoutParams = LayoutParams(dpi(sizeDp), dpi(sizeDp))
         setOnTouchListener(pressSpring)
-    }
-
-    private fun roundButton(text: String, sizeDp: Float) = TextView(context).apply {
-        this.text = text; gravity = Gravity.CENTER; textSize = 14f; setTextColor(Palette.INK)
-        background = rounded(Palette.RAISED, dp(sizeDp / 2)); layoutParams = LayoutParams(dpi(sizeDp), dpi(sizeDp))
     }
 
     private fun pillButton(text: String, primary: Boolean) = TextView(context).apply {
@@ -614,12 +607,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     private var cardColor = 0
+    private var tintAnim: ValueAnimator? = null
     private fun tintCard() {
         val to = if (incognito) Palette.SOLID_INCOG else if (face.big) Palette.SOLID_BIG else Palette.SOLID
         if (to == cardColor) return
         val from = if (cardColor == 0) to else cardColor
         cardColor = to
-        ValueAnimator.ofArgb(from, to).apply {
+        tintAnim?.cancel()
+        tintAnim = ValueAnimator.ofArgb(from, to).apply {
             duration = 220
             addUpdateListener { card.bg.setColor(it.animatedValue as Int) }
             start()
@@ -933,7 +928,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 if (navTile.visibility == VISIBLE) {
                     val nl = IntArray(2); navTile.getLocationOnScreen(nl)
                     if (e.rawX >= nl[0] - dp(6f)) {
-                        when { slot != 0 -> { slotBounce(); host.islandDownloadTap() }; canBack -> navTap(-1) }
+                        if (canBack) navTap(-1)
                         return
                     }
                 }
@@ -966,8 +961,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun colorsFor(incog: Boolean) =
         if (incog && Palette.light) intArrayOf(0xFFF5F5F7.toInt(), 0xFFB4ACC6.toInt(), 0x24FFFFFF)
         else intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED)
-
-    fun softFor(incog: Boolean) = colorsFor(incog)[1]
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {
@@ -1013,15 +1006,16 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         miniFill.color = if (Palette.light && !incog) 0x14000000 else 0x29FFFFFF; dlFill.color = glow
         idleFill.color = loaderColor().let { c -> Color.argb(0x8C, Color.red(c), Color.green(c), Color.blue(c)) }
         dlTile.setIcon(loaderColor(), if (dlDone) R.drawable.ic_check else R.drawable.ic_download)
-        bubbleRing.color = loaderColor(); slotRing.color = loaderColor()
+        bubbleRing.color = loaderColor()
         card.invalidate()
     }
 
     fun setLoading(on: Boolean) { card.loading = on }
 
-    /** Page loading: a light wash of the site's colour fills the pill left to right (downloads win). */
+    /** Page loading: early stall traces the pill border; once bytes flow it fills left to right (downloads win). */
     fun setProgress(p: Int) {
-        if (downloadOn) return
+        if (downloadOn) { card.loading = false; return }
+        card.loading = p in 1..20
         if (p in 1..99) {
             main.removeCallbacks(idleFillOut)
             if (idleFill.p == 0f) { idleFill.animate().cancel(); idleFill.alpha = 0.45f }
@@ -1037,10 +1031,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     /** The back arrow shows whenever there is somewhere to go back to (forward lives in quick actions). */
-    fun setNav(back: Boolean, fwd: Boolean) {
+    fun setNav(back: Boolean, @Suppress("UNUSED_PARAMETER") fwd: Boolean) {
         val wasB = canBack
-        canBack = back; canFwd = fwd
-        navTile.visibility = if (back || slot != 0) VISIBLE else GONE
+        canBack = back
+        navTile.visibility = if (back) VISIBLE else GONE
         fitTitle()
         // an arrow that just became usable pops in
         if (back && !wasB) navBack.spring(Spring.SCALE_X, 1f, from = 0.4f, damping = 0.45f).also { navBack.spring(Spring.SCALE_Y, 1f, from = 0.4f, damping = 0.45f) }
@@ -1056,31 +1050,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val lp = idleText.layoutParams as? FrameLayout.LayoutParams ?: return
         val r = dpi(textR())
         if (lp.rightMargin != r) { lp.rightMargin = r; idleText.layoutParams = lp; if (face == Face.IDLE) resize() }
-    }
-
-    /** Morph the slot: the old icon shrinks and spins away, the new one pops in with an overshoot. */
-    private fun morphSlot(to: Int) {
-        if (to == slot) return
-        val from = slot
-        slot = to
-        if (to == 0 && !canBack) { navTile.visibility = GONE; slotExtra.visibility = INVISIBLE; fitTitle(); return }
-        navTile.visibility = VISIBLE; fitTitle()
-        if (to != 0) slotIcon.setImageResource(if (to == 2) R.drawable.ic_check else R.drawable.ic_download)
-        val outV = if (to == 0) slotExtra else if (from == 0) navBack else null
-        val inV = if (to == 0) navBack else slotExtra
-        outV?.animate()?.cancel()
-        outV?.animate()?.scaleX(0.2f)?.scaleY(0.2f)?.alpha(0f)?.setDuration(150)
-            ?.withEndAction { outV.visibility = INVISIBLE; outV.scaleX = 1f; outV.scaleY = 1f }?.start()
-        inV.animate().cancel()
-        inV.visibility = VISIBLE; inV.alpha = 0f; inV.scaleX = 0.2f; inV.scaleY = 0.2f
-        inV.animate().scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(if (outV != null) 90 else 0).setDuration(380)
-            .setInterpolator(android.view.animation.OvershootInterpolator(2.6f)).start()
-        if (to != 0 && from == 0) Haptics.tick(card)
-    }
-
-    private fun slotBounce() {
-        navTile.spring(Spring.SCALE_X, 1f, from = 0.8f, damping = 0.35f)
-        navTile.spring(Spring.SCALE_Y, 1f, from = 0.8f, damping = 0.35f)
     }
 
     /** Funky tap: the arrow darts the way it points and springs back, the tile squishes. */
@@ -1108,16 +1077,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     val isReading get() = readingMini
 
-    fun setReadProgress(p: Float, minutesLeft: Int) {
+    fun setReadProgress(p: Float) {
         miniFill.animateTo(p.coerceIn(0f, 1f))
-
     }
 
-    fun setMedia(title: String?, sub: String, playing: Boolean, color: Int, letter: String, icon: Bitmap?, art: Bitmap? = null) {
+    fun setMedia(title: String?, playing: Boolean, color: Int, letter: String, icon: Bitmap?, art: Bitmap? = null) {
         val was = mediaOn
         mediaOn = title != null
         if (title != null) {
-            mediaTitle.text = title; mediaSub.text = sub
+            mediaTitle.text = title
             playIcon.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
             mediaThumb.set(color, letter, icon); mediaThumb.setArt(art)
         }
@@ -1129,6 +1097,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     fun setDownload(name: String?, progress: Float, sub: String, done: Boolean) {
         val was = downloadOn
         downloadOn = name != null
+        if (downloadOn) card.loading = false
         // the pill itself fills up with the site's colour as the file comes in, then fades away
         if (name != null) {
             main.removeCallbacks(idleFillOut)
@@ -1283,12 +1252,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val row = actionGrid.getChildAt(rr) as LinearLayout
             for (c in 0 until row.childCount) {
                 val v = row.getChildAt(c)
-                val glyph = v.tag as? ImageView
+                val pair = v.tag as? Pair<*, *>
+                val glyph = pair?.first as? ImageView
+                val res = pair?.second as? Int
                 val delay = 40L + i * 28L
                 v.alpha = 0f; v.translationY = dp(16f); v.scaleX = 0.6f; v.scaleY = 0.6f; v.rotation = -8f
                 v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).rotation(0f).setStartDelay(delay).setDuration(420)
                     .setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
-                val res = list.getOrNull(i)?.icon
                 if (glyph != null && res != null) main.postDelayed({ if (face == Face.ACTIONS) alive(glyph, res) }, delay + 260)
                 i++
             }
@@ -1359,13 +1329,23 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             text = a.label; gravity = Gravity.CENTER; setSingleLine(); ellipsize = TextUtils.TruncateAt.END
             setPadding(dpi(2f), 0, dpi(2f), 0)
         }, LayoutParams(-1, -2).apply { topMargin = dpi(7f) })
-        tag = glyph
+        tag = glyph to a.icon
         setOnTouchListener(pressSpring)
         setOnClickListener {
+            if (pendingCmd != null || face != Face.ACTIONS) return@setOnClickListener
             Haptics.tap(it); alive(glyph, a.icon)
             // let the icon do its thing for a beat before the action happens
-            main.postDelayed({ host.islandCommand(a.id) }, 170)
+            val r = Runnable { pendingCmd = null; host.islandCommand(a.id) }
+            pendingCmd = r
+            main.postDelayed(r, 170)
         }
+    }
+
+    override fun onDetachedFromWindow() {
+        super.onDetachedFromWindow()
+        pendingCmd = null
+        main.removeCallbacksAndMessages(null)
+        tintAnim?.cancel()
     }
 
     /**
@@ -1463,8 +1443,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         imm.hideSoftInputFromWindow(windowToken, 0)
         addressInput.clearFocus(); findInput.clearFocus()
     }
-
-    fun refreshSize() = resize()
 
     companion object {
         /** Width of the pill's tile (One UI 9.5: a rounded square, a little wider than tall). */

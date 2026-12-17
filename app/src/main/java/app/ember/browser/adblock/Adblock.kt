@@ -64,11 +64,12 @@ object Adblock {
     @Volatile var status: String = "Starting…"
         private set
     val ready get() = handle != 0L
-    private val listeners = mutableListOf<() -> Unit>()
+    private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     /** Called (main thread) after a new engine is in use, e.g. to refresh injected scriptlets. */
     @Volatile var onEngineChanged: (() -> Unit)? = null
 
-    fun onStatusChange(l: () -> Unit) { listeners += l }
+    fun onStatusChange(l: () -> Unit) { listeners.addIfAbsent(l) }
+    fun offStatusChange(l: () -> Unit) { listeners.remove(l) }
     private fun setStatus(s: String) {
         status = s
         Log.i(TAG, s)
@@ -122,8 +123,14 @@ object Adblock {
         texts.clear()
         val ms = (System.nanoTime() - t) / 1_000_000
         runCatching {
-            dir.listFiles { f -> f.name.endsWith(".dat") }?.forEach { it.delete() }
-            File(dir, "engine-v$ENGINE_FORMAT.dat").writeBytes(AdblockNative.serialize(h))
+            val bytes = AdblockNative.serialize(h)
+            if (bytes != null && bytes.isNotEmpty()) {
+                val target = File(dir, "engine-v$ENGINE_FORMAT.dat")
+                val tmp = File(dir, "engine-v$ENGINE_FORMAT.dat.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) { target.writeBytes(bytes); tmp.delete() }
+                dir.listFiles { f -> f.name.endsWith(".dat") && f.name != target.name }?.forEach { it.delete() }
+            }
         }
         addResources(h)
         swap(h)
@@ -161,7 +168,10 @@ object Adblock {
     /** An `!#include`d sub-list from the parent's folder, cached for offline rebuilds. */
     private fun include(name: String, parentUrl: String): String? {
         if (name.contains('/') || name.contains("..")) return null // shortcut: uBO only includes siblings; widen if a list nests folders
-        val cache = File(dir, "inc-$name")
+        val scope = java.security.MessageDigest.getInstance("SHA-256").digest(parentUrl.substringBeforeLast('/').toByteArray())
+            .take(6).joinToString("") { "%02x".format(it) }
+        val clean = name.replace(Regex("[^A-Za-z0-9._-]"), "_")
+        val cache = File(dir, "inc-$scope-$clean")
         val txt = runCatching {
             val c = URL(parentUrl.substringBeforeLast('/') + "/" + name).openConnection() as HttpURLConnection
             try {
@@ -199,7 +209,8 @@ object Adblock {
         val source = pageUrl?.takeIf { it.startsWith("http") } ?: url
         if (Prefs.isAdblockDisabledFor(Uri.parse(source).host)) return null
         val type = requestType(req)
-        val r = lock.read { if (handle != 0L) AdblockNative.check(handle, url, source, type) else null } ?: return null
+        val method = req.method?.takeIf { it.isNotBlank() } ?: "GET"
+        val r = lock.read { if (handle != 0L) AdblockNative.check(handle, url, source, type, method) else null } ?: return null
         if (r.startsWith("data:")) dataResponse(r)?.let { return it }
         // A failed-looking reply, as uBO gives; harmless stand-ins only where a rule asks ($redirect, above).
         return WebResourceResponse("text/plain", "utf-8", 200, "OK", CORS, ByteArrayInputStream(EMPTY))
@@ -217,10 +228,20 @@ object Adblock {
             200, "OK", CORS, ByteArrayInputStream(bytes))
     }.getOrNull()
 
-    /** WebView doesn't report resource types, so infer them from headers and file extension. */
+    /** WebView doesn't report resource types, so infer them from Sec-Fetch-Dest, Accept, and file extension. */
     private fun requestType(req: WebResourceRequest): String {
         val h = req.requestHeaders
-        val accept = (h["Accept"] ?: h["accept"] ?: "").lowercase()
+        val dest = h.entries.firstOrNull { it.key.equals("Sec-Fetch-Dest", true) }?.value?.lowercase()
+        when (dest) {
+            "script", "worker", "sharedworker", "serviceworker" -> return "script"
+            "style" -> return "stylesheet"
+            "image" -> return "image"
+            "font" -> return "font"
+            "audio", "video", "track" -> return "media"
+            "iframe", "frame" -> return "sub_frame"
+            "object", "embed" -> return "object"
+        }
+        val accept = (h.entries.firstOrNull { it.key.equals("Accept", true) }?.value ?: "").lowercase()
         val path = (req.url.path ?: "").lowercase()
         val ext = path.substringAfterLast('.', "")
         return when {
@@ -230,7 +251,7 @@ object Adblock {
             ext in FONT -> "font"
             ext in MEDIA || accept.startsWith("video/") || accept.startsWith("audio/") -> "media"
             accept.startsWith("text/html") -> "sub_frame"
-            h.containsKey("X-Requested-With") -> "xmlhttprequest"
+            h.keys.any { it.equals("X-Requested-With", true) } -> "xmlhttprequest"
             else -> "other"
         }
     }
@@ -260,7 +281,7 @@ object Adblock {
     fun scriptletsFor(origin: String): String {
         if (!Prefs.adblockEnabled || handle == 0L) return ""
         if (Prefs.isAdblockDisabledFor(Uri.parse(origin).host)) return ""
-        val json = lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, "$origin/") else "{}" }
+        val json = lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, "$origin/") ?: "{}" else "{}" }
         return runCatching { JSONObject(json).optString("script") }.getOrDefault("")
     }
 
@@ -275,7 +296,7 @@ object Adblock {
         fun cosmetic(url: String): String {
             if (!Prefs.adblockEnabled || handle == 0L) return "{}"
             if (Prefs.isAdblockDisabledFor(runCatching { Uri.parse(url).host }.getOrNull())) return "{}"
-            val json = lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, url) else "{}" }
+            val json = lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, url) ?: "{}" else "{}" }
             // The app already injects this site's scriptlets itself (strict CSP).
             val origin = originOf(url)
             if (docStart && origin != null && isCspOrigin(origin)) {
@@ -293,7 +314,7 @@ object Adblock {
         fun generic(classesJson: String, idsJson: String, exceptionsJson: String): String {
             if (!Prefs.adblockEnabled || handle == 0L) return "[]"
             val c = jsonArray(classesJson); val i = jsonArray(idsJson); val e = jsonArray(exceptionsJson)
-            return lock.read { if (handle != 0L) AdblockNative.hiddenClassIdSelectors(handle, c, i, e) else "[]" }
+            return lock.read { if (handle != 0L) AdblockNative.hiddenClassIdSelectors(handle, c, i, e) ?: "[]" else "[]" }
         }
 
         private fun jsonArray(s: String): Array<String> = runCatching {

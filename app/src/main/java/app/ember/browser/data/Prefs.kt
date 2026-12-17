@@ -84,7 +84,6 @@ object Prefs {
         }.getOrDefault(emptyList())
         set(v) = p.edit().putString("favs", org.json.JSONArray(v.map { org.json.JSONObject().put("u", it.first).put("t", it.second) }).toString()).apply()
     private fun hostOf(u: String) = runCatching { android.net.Uri.parse(u).host?.removePrefix("www.") }.getOrNull() ?: u
-    fun isFav(url: String) = favs.any { hostOf(it.first) == hostOf(url) }
     /** Pin or unpin a site (one tile per site). Returns false when the home is already full. */
     fun setFav(url: String, title: String, on: Boolean): Boolean {
         val now = favs.filter { hostOf(it.first) != hostOf(url) }
@@ -152,9 +151,24 @@ object Prefs {
         get() = p.getBoolean("hideCookies", true)
         set(v) = p.edit().putBoolean("hideCookies", v).apply()
 
-    /** Sites whose CSP refused the scriptlet <script>: the app injects scriptlets there itself. */
-    val cspOrigins: Set<String> get() = p.getStringSet("cspOrigins", emptySet())!!
-    fun addCspOrigin(o: String) { if (o !in cspOrigins) p.edit().putStringSet("cspOrigins", HashSet(cspOrigins) + o).apply() }
+    /** Sites whose CSP refused the scriptlet <script>: the app injects scriptlets there itself (LRU-capped). */
+    private const val MAX_CSP_ORIGINS = 64
+    val cspOrigins: Set<String>
+        @Synchronized get() {
+            val raw = p.getString("cspOriginsLru", null) ?: return p.getStringSet("cspOrigins", emptySet())?.toSet() ?: emptySet()
+            return runCatching {
+                val a = org.json.JSONArray(raw)
+                LinkedHashSet<String>(a.length()).apply { for (i in 0 until a.length()) add(a.getString(i)) }
+            }.getOrDefault(emptySet())
+        }
+
+    @Synchronized fun addCspOrigin(o: String) {
+        val list = ArrayList(cspOrigins)
+        list.remove(o)
+        list.add(o)
+        while (list.size > MAX_CSP_ORIGINS) list.removeAt(0)
+        p.edit().putString("cspOriginsLru", org.json.JSONArray(list).toString()).remove("cspOrigins").apply()
+    }
 
     /** Darken light pages when the phone is in dark mode. */
     var darkPages: Boolean

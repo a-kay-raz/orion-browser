@@ -4,7 +4,7 @@
 // check whether anything under the finger is scrolled.
 // Also finds page buttons fixed along the bottom (nav bars, "Add to cart") so the island can
 // move up above them (__emberScroll.bar).
-(function(){var last=null;
+(function(){if(window.top!==window)return;var last=null;
 function send(v){if(v!==last){last=v;try{__emberScroll.top(v)}catch(_){}}}
 function topOf(n){if((window.scrollY||0)>0)return false;while(n&&n.nodeType===1){if(n.scrollTop>0)return false;n=n.parentElement}
 var s=document.scrollingElement;return !(s&&s.scrollTop>0)}

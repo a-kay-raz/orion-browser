@@ -34,16 +34,22 @@ object Db {
         if (!url.startsWith("http")) return
         val now = System.currentTimeMillis()
         val db = h.writableDatabase
-        val cv = ContentValues().apply {
-            put("title", title ?: url); put("last", now)
-            if (setParent) { if (parent != null && parent != url) put("parent", parent) else putNull("parent") }
-        }
-        val n = db.update("history", cv, "url=?", arrayOf(url))
-        if (n == 0) {
-            cv.put("url", url); cv.put("visits", 1)
-            db.insert("history", null, cv)
-        } else {
-            db.execSQL("UPDATE history SET visits=visits+1 WHERE url=?", arrayOf(url))
+        db.beginTransaction()
+        try {
+            val cv = ContentValues().apply {
+                put("title", title ?: url); put("last", now)
+                if (setParent) { if (parent != null && parent != url) put("parent", parent) else putNull("parent") }
+            }
+            val n = db.update("history", cv, "url=?", arrayOf(url))
+            if (n == 0) {
+                cv.put("url", url); cv.put("visits", 1)
+                db.insert("history", null, cv)
+            } else {
+                db.execSQL("UPDATE history SET visits=visits+1 WHERE url=?", arrayOf(url))
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
     }
 
@@ -51,9 +57,11 @@ object Db {
         h.writableDatabase.update("history", ContentValues().apply { put("title", title) }, "url=?", arrayOf(url))
     }
 
+    private fun likeArg(s: String) = "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
+
     fun history(filter: String = "", limit: Int = 500): List<Entry> = query(
-        "SELECT id,url,title,last,parent FROM history WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY last DESC LIMIT $limit",
-        "%$filter%",
+        "SELECT id,url,title,last,parent FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $limit",
+        likeArg(filter),
     )
 
     fun deleteHistory(id: Long) = h.writableDatabase.delete("history", "id=?", arrayOf(id.toString()))
@@ -61,8 +69,8 @@ object Db {
 
     // ---------- bookmarks ----------
     fun bookmarks(filter: String = ""): List<Entry> = query(
-        "SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY title COLLATE NOCASE",
-        "%$filter%",
+        "SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY title COLLATE NOCASE",
+        likeArg(filter),
     )
 
     fun isBookmarked(url: String): Boolean =
@@ -80,19 +88,13 @@ object Db {
     fun renameBookmark(id: Long, title: String, url: String) =
         h.writableDatabase.update("bookmarks", ContentValues().apply { put("title", title); put("url", url) }, "id=?", arrayOf(id.toString()))
 
-    /** Most visited sites (one per host) for the home screen. */
-    fun topSites(limit: Int = 8): List<Entry> =
-        query("SELECT id,url,title,last FROM history WHERE url LIKE ?1 ORDER BY visits DESC, last DESC LIMIT 200", "http%")
-            .distinctBy { runCatching { android.net.Uri.parse(it.url).host?.removePrefix("www.") }.getOrNull() ?: it.url }
-            .take(limit)
-
     /** Suggestions for the address bar: bookmarks first, then most visited history. */
     fun suggest(q: String, limit: Int = 5): List<Entry> {
         if (q.isBlank()) return emptyList()
-        val like = "%$q%"
-        val b = query("SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 OR title LIKE ?1 LIMIT $limit", like)
+        val like = likeArg(q)
+        val b = query("SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' LIMIT $limit", like)
         val hh = query(
-            "SELECT id,url,title,last FROM history WHERE url LIKE ?1 OR title LIKE ?1 ORDER BY visits DESC, last DESC LIMIT $limit",
+            "SELECT id,url,title,last FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY visits DESC, last DESC LIMIT $limit",
             like,
         )
         return (b + hh).distinctBy { it.url }.take(limit)
@@ -112,10 +114,17 @@ object Db {
     fun importBookmarksHtml(html: String): Int {
         val re = Regex("<A[^>]*HREF=\"([^\"]+)\"[^>]*>(.*?)</A>", RegexOption.IGNORE_CASE)
         var n = 0
-        for (m in re.findAll(html)) {
-            val url = unesc(m.groupValues[1])
-            if (!url.startsWith("http") || isBookmarked(url)) continue
-            addBookmark(url, unesc(m.groupValues[2]).ifBlank { url }); n++
+        val db = h.writableDatabase
+        db.beginTransaction()
+        try {
+            for (m in re.findAll(html)) {
+                val url = unesc(m.groupValues[1])
+                if (!url.startsWith("http") || isBookmarked(url)) continue
+                addBookmark(url, unesc(m.groupValues[2]).ifBlank { url }); n++
+            }
+            db.setTransactionSuccessful()
+        } finally {
+            db.endTransaction()
         }
         return n
     }

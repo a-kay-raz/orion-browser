@@ -14,14 +14,17 @@ import java.util.concurrent.Executors
 /** Search engine logos: fetched once from the engine's own site, cached in filesDir/engines. */
 object EngineIcons {
     private val cache = HashMap<SearchEngine, Bitmap?>()
-    private val pending = HashSet<SearchEngine>()
+    private val pending = HashMap<SearchEngine, MutableList<() -> Unit>>()
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
     /** Cached logo, or null (and [ready] is called once it arrives). */
     fun get(ctx: Context, e: SearchEngine, ready: () -> Unit): Bitmap? {
-        if (cache.containsKey(e)) return cache[e]
-        if (e.icon.isEmpty() || !pending.add(e)) return null
+        cache[e]?.let { return it }
+        if (e.icon.isEmpty()) return null
+        val waiters = pending[e]
+        if (waiters != null) { waiters += ready; return null }
+        pending[e] = mutableListOf(ready)
         val f = File(ctx.filesDir, "engines/${e.name}.png")
         io.execute {
             var bmp = if (f.exists()) BitmapFactory.decodeFile(f.path) else null
@@ -34,7 +37,11 @@ object EngineIcons {
                     f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
                 }
             }.getOrNull()
-            main.post { cache[e] = bmp; pending.remove(e); if (bmp != null) ready() }
+            main.post {
+                if (bmp != null) cache[e] = bmp
+                val list = pending.remove(e).orEmpty()
+                if (bmp != null) list.forEach { it() }
+            }
         }
         return null
     }

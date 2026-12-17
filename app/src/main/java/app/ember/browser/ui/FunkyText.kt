@@ -30,7 +30,7 @@ class FunkyText(ctx: Context) : TextView(ctx) {
     fun show(text: CharSequence) {
         if (text.toString() == shown.toString()) return
         shown = text
-        anim?.cancel(); writing = false
+        removeCallbacks(writeRun); anim?.cancel(); writing = false
         setText(text)
         if (text.isEmpty() || !isAttachedToWindow) return
         if (turn++ % 2 == 0 || Build.VERSION.SDK_INT < 28) write() else wave(text)
@@ -48,22 +48,25 @@ class FunkyText(ctx: Context) : TextView(ctx) {
     private val pen = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND; strokeJoin = Paint.Join.ROUND }
     private var ox = 0f; private var oy = 0f
 
+    private val writeRun = Runnable {
+        if (!isAttachedToWindow || !writing || width == 0) { writing = false; invalidate(); return@Runnable }
+        if ((layout?.lineCount ?: 1) > 1) { writing = false; invalidate(); if (Build.VERSION.SDK_INT >= 28) wave(shown); return@Runnable }
+        buildOutline()
+        if (total <= 0f) { writing = false; invalidate(); return@Runnable }
+        anim = ValueAnimator.ofFloat(0f, 1f).apply {
+            duration = 1000L + 50L * shown.length.coerceAtMost(20); interpolator = PathInterpolator(0.35f, 0f, 0.25f, 1f)
+            addUpdateListener { progress = it.animatedValue as Float; invalidate() }
+            addListener(object : AnimatorListenerAdapter() {
+                override fun onAnimationEnd(a: Animator) { writing = false; invalidate() }
+            })
+            start()
+        }
+    }
+
     private fun write() {
         writing = true; progress = 0f; invalidate()   // hide the plain text until the pen starts
-        post {
-            if (width == 0) { writing = false; invalidate(); return@post }
-            if ((layout?.lineCount ?: 1) > 1) { writing = false; invalidate(); if (Build.VERSION.SDK_INT >= 28) wave(shown); return@post }
-            buildOutline()
-            if (total <= 0f) { writing = false; invalidate(); return@post }
-            anim = ValueAnimator.ofFloat(0f, 1f).apply {
-                duration = 1000L + 50L * shown.length.coerceAtMost(20); interpolator = PathInterpolator(0.35f, 0f, 0.25f, 1f)
-                addUpdateListener { progress = it.animatedValue as Float; invalidate() }
-                addListener(object : AnimatorListenerAdapter() {
-                    override fun onAnimationEnd(a: Animator) { writing = false; invalidate() }
-                })
-                start()
-            }
-        }
+        removeCallbacks(writeRun)
+        post(writeRun)
     }
 
     /** The title's glyph outlines, placed where TextView draws them, split into separate strokes. */
@@ -155,6 +158,6 @@ class FunkyText(ctx: Context) : TextView(ctx) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
-        anim?.cancel(); writing = false
+        removeCallbacks(writeRun); anim?.cancel(); writing = false
     }
 }
