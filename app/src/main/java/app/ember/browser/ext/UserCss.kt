@@ -4,12 +4,18 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.view.ViewGroup
+import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import org.json.JSONObject
+import java.io.ByteArrayInputStream
 import java.util.Locale
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 /**
@@ -215,58 +221,90 @@ object UserCss {
 
         val latch = CountDownLatch(1)
         val resultRef = AtomicReference<Result<String>>(null)
+        val webViewRef = AtomicReference<WebView?>(null)
+        val dispatched = AtomicBoolean(false)
+        val cancelled = AtomicBoolean(false)
         val main = Handler(Looper.getMainLooper())
-        main.post {
-            var wv: WebView? = null
-            try {
-                wv = WebView(ctx.applicationContext).apply {
-                    settings.javaScriptEnabled = true
-                    settings.allowFileAccess = false
-                    settings.allowContentAccess = false
-                }
-                val html = "<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>"
-                wv.webViewClient = object : WebViewClient() {
-                    override fun onPageFinished(view: WebView, url: String) {
-                        val js = """
-                            (function(){
-                              try{
-                                $rendererJs
-                                var r=new StylusRenderer(${ExtMeta.jsonQuote(input)});
-                                return JSON.stringify({ok:true,css:r.render()});
-                              }catch(e){
-                                return JSON.stringify({ok:false,err:String((e&&e.message)||e)});
-                              }
-                            })();
-                        """.trimIndent()
-                        view.evaluateJavascript(js) { raw ->
-                            try {
-                                val unwrapped = unwrapEvalJson(raw)
-                                val o = JSONObject(unwrapped)
-                                if (o.optBoolean("ok")) {
-                                    resultRef.set(Result.success(o.getString("css")))
-                                } else {
-                                    resultRef.set(Result.failure(IllegalStateException("Stylus error: ${o.optString("err")}")))
+        try {
+            main.post {
+                if (cancelled.get()) return@post
+                try {
+                    val wv = WebView(ctx.applicationContext).apply {
+                        settings.javaScriptEnabled = true
+                        settings.allowFileAccess = false
+                        settings.allowContentAccess = false
+                    }
+                    if (!webViewRef.compareAndSet(null, wv) || cancelled.get()) {
+                        webViewRef.compareAndSet(wv, null)
+                        runCatching { wv.destroy() }
+                        return@post
+                    }
+                    val html = "<!doctype html><html><head><meta charset='utf-8'></head><body></body></html>"
+                    wv.webViewClient = object : WebViewClient() {
+                        override fun shouldInterceptRequest(view: WebView, request: WebResourceRequest): WebResourceResponse =
+                            WebResourceResponse("text/plain", "utf-8", 403, "Forbidden", emptyMap(), ByteArrayInputStream(ByteArray(0)))
+
+                        override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                            resultRef.compareAndSet(null, Result.failure(IllegalStateException("Stylus renderer crashed")))
+                            webViewRef.compareAndSet(view, null)
+                            (view.parent as? ViewGroup)?.removeView(view)
+                            runCatching { view.destroy() }
+                            latch.countDown()
+                            return true
+                        }
+
+                        override fun onPageFinished(view: WebView, url: String) {
+                            if (!dispatched.compareAndSet(false, true)) return
+                            val js = """
+                                (function(){
+                                  try{
+                                    $rendererJs
+                                    var r=new StylusRenderer(${ExtMeta.jsonQuote(input)});
+                                    return JSON.stringify({ok:true,css:r.render()});
+                                  }catch(e){
+                                    return JSON.stringify({ok:false,err:String((e&&e.message)||e)});
+                                  }
+                                })();
+                            """.trimIndent()
+                            view.evaluateJavascript(js) { raw ->
+                                try {
+                                    val unwrapped = unwrapEvalJson(raw)
+                                    val o = JSONObject(unwrapped)
+                                    if (o.optBoolean("ok")) {
+                                        resultRef.compareAndSet(null, Result.success(o.getString("css")))
+                                    } else {
+                                        resultRef.compareAndSet(null, Result.failure(IllegalStateException("Stylus error: ${o.optString("err")}")))
+                                    }
+                                } catch (t: Throwable) {
+                                    resultRef.compareAndSet(null, Result.failure(t))
+                                } finally {
+                                    latch.countDown()
                                 }
-                            } catch (t: Throwable) {
-                                resultRef.set(Result.failure(t))
-                            } finally {
-                                runCatching { view.destroy() }
-                                latch.countDown()
                             }
                         }
                     }
+                    wv.loadDataWithBaseURL("https://stylus.local/", html, "text/html", "utf-8", null)
+                } catch (t: Throwable) {
+                    resultRef.compareAndSet(null, Result.failure(t))
+                    latch.countDown()
                 }
-                wv.loadDataWithBaseURL("https://stylus.local/", html, "text/html", "utf-8", null)
-            } catch (t: Throwable) {
-                runCatching { wv?.destroy() }
-                resultRef.set(Result.failure(t))
-                latch.countDown()
+            }
+            if (!latch.await(12, TimeUnit.SECONDS)) {
+                throw IllegalStateException("Stylus compilation timed out")
+            }
+            return resultRef.get()?.getOrThrow() ?: throw IllegalStateException("Stylus compilation failed")
+        } finally {
+            cancelled.set(true)
+            main.post {
+                webViewRef.getAndSet(null)?.let { wv ->
+                    runCatching {
+                        (wv.parent as? ViewGroup)?.removeView(wv)
+                        wv.stopLoading()
+                        wv.destroy()
+                    }
+                }
             }
         }
-        if (!latch.await(12, TimeUnit.SECONDS)) {
-            throw IllegalStateException("Stylus compilation timed out")
-        }
-        return resultRef.get()?.getOrThrow() ?: throw IllegalStateException("Stylus compilation failed")
     }
 
     private fun unwrapEvalJson(raw: String?): String {
