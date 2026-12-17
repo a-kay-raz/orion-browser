@@ -311,7 +311,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onPause() {
         super.onPause()
         current?.let { captureThumb(it) }
-        saveTabs()
+        saveTabs(sync = true)
         val blocked = sessionBlocked.getAndSet(0); if (blocked > 0) Prefs.totalBlocked += blocked
         CookieManager.getInstance().flush()
     }
@@ -1009,7 +1009,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val idx = parent?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
         if (idx != null) tabs.add(idx + 1, t) else tabs.add(t)
         if (!load) ensureWebView(t, loadUrl = false)
-        if (select) select(t) else island.flash("Opened in background")
+        if (select) select(t) else { island.flash("Opened in background"); saveTabs() }
         return t
     }
 
@@ -1028,6 +1028,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         current = t
         t.lastUsed = System.currentTimeMillis()
+        saveTabs()
         if (t.internal != null) { showScreen(t); return }
         val w = ensureWebView(t, loadUrl = true)
         if (w.parent !== webContainer) {
@@ -1106,7 +1107,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (current === t) {
             current = null
             select(tabs.firstOrNull { it.id == t.parentId } ?: tabs[min(idx, tabs.size - 1)])
-        } else updateIsland()
+        } else { updateIsland(); saveTabs() }
     }
 
     /** A popup tab matched the filter lists: close it and go back to the page that opened it. */
@@ -1121,12 +1122,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
-    private fun saveTabs() {
-        if (!Prefs.restoreTabs) { Prefs.savedTabs = ""; return }
+    private fun saveTabs(sync: Boolean = false) {
+        if (!Prefs.restoreTabs) { if (sync) Prefs.commitSavedTabs("") else Prefs.savedTabs = ""; return }
         val arr = JSONArray()
         val keep = tabs.filter { !it.incognito }
         keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed).put("key", it.key).put("pinned", it.pinned)) }
-        Prefs.savedTabs = JSONObject().put("tabs", arr).put("current", keep.indexOf(current)).toString()
+        val json = JSONObject().put("tabs", arr).put("current", keep.indexOf(current)).toString()
+        if (sync) Prefs.commitSavedTabs(json) else Prefs.savedTabs = json
     }
 
     private fun restoreTabs(select: Boolean) {
@@ -1915,6 +1917,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t === current) view.post { updateNav() }
             val changed = url != t.url
             t.url = url; t.pageUrl = url
+            if (changed && !t.incognito) saveTabs()
             // Single-page sites (YouTube…) change videos without a new page load: refresh the tile.
             if (changed && !t.incognito) {
                 val yt = videoThumb(url)

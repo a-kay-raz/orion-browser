@@ -104,9 +104,10 @@ object Prefs {
         return true
     }
 
-    /** Start on the home screen when Orion is opened fresh (tabs are still kept). */
+    /** Start on the home screen when Orion is opened fresh (tabs are still kept).
+     *  Default off: a restart returns to the tab that was current when the app was left. */
     var homeOnStart: Boolean
-        get() = p.getBoolean("homeOnStart", true)
+        get() = p.getBoolean("homeOnStart", false)
         set(v) = p.edit().putBoolean("homeOnStart", v).apply()
 
     /** The version whose "What's new" was last shown ("" = never: a fresh install skips it). */
@@ -131,6 +132,10 @@ object Prefs {
     var savedTabs: String
         get() = p.getString("tabs", "") ?: ""
         set(v) = p.edit().putString("tabs", v).apply()
+
+    /** Synchronous saved-tabs write for onPause: a swipe-kill from recents must not
+     *  lose the session to a still-queued apply(). */
+    fun commitSavedTabs(v: String) { p.edit().putString("tabs", v).commit() }
 
     var listsUpdatedAt: Long
         get() = p.getLong("listsUpdatedAt", 0)
