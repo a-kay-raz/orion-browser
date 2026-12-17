@@ -182,8 +182,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         PageScripts.load(this)
         docStartScripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         Adblock.onEngineChanged = { refreshScriptlets() }
-        app.ember.browser.ext.Extensions.onDocStartStorageChanged = { extId ->
-            runOnUiThread { app.ember.browser.ext.Extensions.refreshStorageScripts(extId, tabs, docStartScripts) }
+        app.ember.browser.ext.Extensions.onDocStartStorageChanged = { extId, incognito ->
+            runOnUiThread { app.ember.browser.ext.Extensions.refreshStorageScripts(extId, incognito, tabs, docStartScripts) }
         }
         app.ember.browser.ext.Extensions.onOpenTabRequest = { url, active ->
             openTab(url, parent = current, incognito = current?.incognito == true, select = active)
@@ -1120,7 +1120,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         t.webView = null; t.saved = null
         if (!keepThumb) Thumbs.delete(this, t.key)
         t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); sc.onDestroy() }; t.screen = null
-        if (t.incognito && tabs.none { it.incognito }) main.postDelayed({ deleteIncognitoProfile() }, 500)
+        if (t.incognito && tabs.none { it.incognito }) {
+            app.ember.browser.ext.Extensions.clearIncognitoStorage()
+            main.postDelayed({ deleteIncognitoProfile() }, 500)
+        }
         if (!selectNext) return
         if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null); return }
         if (current === t) {
@@ -1479,6 +1482,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun deleteIncognitoProfile() {
+        app.ember.browser.ext.Extensions.clearIncognitoStorage()
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
         if (tabs.any { it.incognito }) return
         runCatching {

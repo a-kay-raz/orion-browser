@@ -242,10 +242,25 @@ object Db {
 
     fun extSet(extId: String, entries: Map<String, String>) {
         if (entries.isEmpty()) return
+        for ((k, v) in entries) app.ember.browser.ext.ExtMeta.validateKeyValueQuota(k, v)
         val db = h.writableDatabase
         db.beginTransaction()
         try {
+            var total = db.rawQuery(
+                "SELECT COALESCE(SUM(LENGTH(CAST(k AS BLOB))+LENGTH(CAST(v AS BLOB))),0) FROM ext_storage WHERE ext_id=?",
+                arrayOf(extId),
+            ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
             for ((k, v) in entries) {
+                val oldSize = db.rawQuery(
+                    "SELECT COALESCE(LENGTH(CAST(k AS BLOB))+LENGTH(CAST(v AS BLOB)),0) FROM ext_storage WHERE ext_id=? AND k=?",
+                    arrayOf(extId, k),
+                ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
+                val newSize = k.toByteArray(Charsets.UTF_8).size.toLong() + v.toByteArray(Charsets.UTF_8).size.toLong()
+                val nextTotal = total - oldSize + newSize
+                if (nextTotal > app.ember.browser.ext.ExtMeta.EXT_MAX_TOTAL_BYTES) {
+                    throw IllegalArgumentException("Extension storage quota (5 MB) exceeded")
+                }
+                total = nextTotal
                 val cv = ContentValues().apply { put("ext_id", extId); put("k", k); put("v", v) }
                 db.insertWithOnConflict("ext_storage", null, cv, SQLiteDatabase.CONFLICT_REPLACE)
             }
