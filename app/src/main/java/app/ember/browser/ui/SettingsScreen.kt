@@ -209,9 +209,9 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val value = Kit.text(this, "${Prefs.glassClarity}%", 13f, c.soft)
         texts.addView(value, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(3f) })
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        // preview pill: its dark frost follows the slider live (safe band, see Palette)
+        // preview pill: its smoked tint follows the slider live (safe band, see Palette)
         fun previewBg(clarity: Int) = Glass(dp(1f), rim = true).apply {
-            setColor(Color.argb(((0.97f - clarity / 100f * 0.09f) * 255).toInt(), 16, 16, 20)); cornerRadius = dp(16f)
+            setColor(Color.argb(((0.97f - clarity / 100f * 0.09f) * 255).toInt(), 15, 15, 18)); cornerRadius = dp(16f)
         }
         val preview = Kit.text(this, "Aa", 14f, Color.WHITE, Kit.FUNKY).apply {
             gravity = Gravity.CENTER; background = previewBg(Prefs.glassClarity)

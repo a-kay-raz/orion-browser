@@ -169,7 +169,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     /** The pill's effective background is light (white/paper theme): ink must be black.
-     *  Incognito on a light theme stays dark, and Glass is dark frost on any page. */
+     *  Incognito on a light theme stays dark, and Glass is smoked clear tint on any page. */
     private val pillLight get() = Palette.light && !incognito
 
     private fun loaderColor(): Int {
@@ -870,7 +870,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             p2x + cos(a2 + pi / 2) * h1, p2y + sin(a2 + pi / 2) * h1, p2x, p2y)
         rimPaint.strokeWidth = dp(1f)
         if (Palette.RIM) rimPaint.shader = android.graphics.LinearGradient(0f, cy - r1, 0f, cy + r1,
-            intArrayOf(0xB8FFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+            intArrayOf(0xD9FFFFFF.toInt(), 0x59FFFFFF, 0x1AFFFFFF, 0x40FFFFFF), floatArrayOf(0f, 0.3f, 0.75f, 1f),
             android.graphics.Shader.TileMode.CLAMP)
         else { rimPaint.shader = null; rimPaint.color = Palette.BORDER }
         if (stretch < 0.85f) c.drawPath(edge, rimPaint)
@@ -992,7 +992,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     // Island text/field colours: ink, soft, raised, accent, on-accent. Two things flip them:
     // incognito (dark even in the white theme). Glass needs no page-dependent flip: its
-    // dark frost is near-opaque, so white ink reads on any page behind it. Every view
+    // the smoked tint is near-opaque, so white ink reads on any page behind it. Every view
     // built with the old colours is switched over by matching exact colour values.
     private var cols = intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED, Palette.ACCENT, Palette.ON_ACCENT)
     val ink get() = cols[0]
@@ -1011,7 +1011,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /**
      * The page behind the pill (computed background, read on page finish). Kept as the
-     * call site's hook: Glass is dark frost now (~88-97% opaque near-black), so the pill
+     * call site's hook: Glass is smoked tint now (~88-97% opaque near-black), so the pill
      * and its white ink read the same on light and dark pages and no flip is needed.
      */
     fun setPageBg(@Suppress("UNUSED_PARAMETER") c: Int?) {}
@@ -1027,7 +1027,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         for (r in arrayOf(slotRing, bubbleRing)) { r.ink = ink; r.trackColor = raised }
-        // dark frost always takes the bright rim, whatever page is behind it
+        // smoked glass always takes the bright specular rim, whatever page is behind it
         card.bg.darkRim = false; addrBg.darkRim = false
         (bubble.background as? Glass)?.darkRim = false
         (plus.background as? Glass)?.darkRim = false
@@ -1036,7 +1036,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         refreshProgressColor()  // wash follows the ink flip, no stale colour on light pages
     }
 
-    /** Pill fill: the palette surface as-is (Glass dark frost needs no page-dependent boost). */
+    /** Pill fill: the palette surface as-is (smoked tint needs no page-dependent boost). */
     private fun pillFill(big: Boolean = false): Int =
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 

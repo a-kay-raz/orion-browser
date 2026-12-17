@@ -131,7 +131,7 @@ object Kit {
     @Suppress("UNUSED_PARAMETER")
     fun night(c: Context) = Palette.theme == Theme.BLACK || Palette.theme == Theme.GLASS
 
-    /** A card/panel surface: frosted glass (rim + sheen) in the Glass theme, flat otherwise. */
+    /** A card/panel surface: liquid glass (smoked tint, specular edge) in Glass, flat otherwise. */
     fun surface(c: Context, col: Colors, radiusDp: Float): android.graphics.drawable.Drawable =
         if (col.glass) Glass(c.dp(1f), rim = true).apply { setColor(col.card); cornerRadius = c.dp(radiusDp) }
         else rounded(col.card, c.dp(radiusDp))
@@ -141,12 +141,13 @@ object Kit {
         val dark = night(c)
         val paper = Palette.theme == Theme.PAPER
         val glass = Palette.theme == Theme.GLASS
-        // Glass: dark frost on pure black (near-black, ~88-97% opaque by clarity), so a
-        // group/card over other content never lets the text behind it read through.
-        private val frost = Color.argb((Palette.panelAlpha * 255).toInt(), 24, 24, 28)
+        // Glass: smoked clear tint on pure black (near-black, ~88-97% opaque by
+        // clarity), so a group/card over other content never lets the text behind
+        // it read through. The material edge is drawn by the Glass drawable.
+        private val tint = Color.argb((Palette.panelAlpha * 255).toInt(), 23, 23, 28)
         val bg = when { glass -> 0xFF000000.toInt(); dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
-        val card = when { glass -> frost; dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
-        val raised = when { glass -> 0x24FFFFFF; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
+        val card = when { glass -> tint; dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
+        val raised = when { glass -> 0x1AFFFFFF; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
         val ink = when { glass -> 0xFFFFFFFF.toInt(); dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
         val soft = when { glass -> 0xFFD8D8DE.toInt(); dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
         val line = when { glass -> 0x33FFFFFF; dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
@@ -331,7 +332,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         val bottomPad = a.dp(24f).toInt()  // clear space below the last row / footer, above nav or keyboard
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
-            // Glass: frosted translucent sheet over the window blur-behind (real backdrop blur)
+            // Glass: smoked clear sheet, dark tint + dim only (blur-behind is frost)
             background = (if (col.glass) Glass(a.dp(1f), rim = true) else GradientDrawable()).apply {
                 setColor(if (col.glass) Palette.SOLID_BIG else col.card)
                 val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
@@ -354,9 +355,11 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
-            setDimAmount(if (col.glass) 0.55f else 0.45f)  // Glass sheets sit on black + blur-behind
+            setDimAmount(if (col.glass) 0.55f else 0.45f)  // Glass: dim does the separation, no blur
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-            if (Build.VERSION.SDK_INT >= 31) {
+            // No blur-behind in Glass: blurred backdrop is the frosted look. The dark
+            // clear tint + dim carry it. Other themes keep their backdrop blur.
+            if (Build.VERSION.SDK_INT >= 31 && !col.glass) {
                 addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
                 attributes = attributes.apply { blurBehindRadius = a.dp(24f).toInt() }
             }

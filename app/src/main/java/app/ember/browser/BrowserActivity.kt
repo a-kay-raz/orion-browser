@@ -438,7 +438,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setEngine(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo)
         island.engineOnIdle = t.isHome
         island.setHomeKey(if (t.isHome) t.id else -1L)
-        // page background hook (dark-frost glass needs no ink flip; kept for the call site)
+        // page background hook (smoked glass needs no ink flip; kept for the call site)
         island.setPageBg(when {
             t.isHome || t.internal != null -> if (Palette.glass) Color.BLACK else null
             Prefs.darkPages -> Color.BLACK
@@ -1375,7 +1375,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "body{display:flex;flex-direction:column;justify-content:center;padding:0 32px;box-sizing:border-box}" +
             "h1{font:800 54px/1 U;margin:0 0 14px;letter-spacing:-2px;background:linear-gradient(160deg,${hex(sky[0])},${hex(sky[1])});-webkit-background-clip:text;color:transparent}" +
             "p{margin:0 0 6px;font-size:17px;line-height:1.45}.h{color:${hex(c.soft)};font-size:14px;margin-bottom:28px}" +
-            "button{align-self:flex-start;font:700 15px U;border:${if (c.glass) "1px solid #FFFFFF40" else "0"};border-radius:999px;padding:14px 26px;background:${if (c.glass) "#FFFFFF1A" else hex(c.raised)};color:${hex(c.ink)}}</style>" +
+            "button{align-self:flex-start;font:700 15px U;border:${if (c.glass) "1px solid #FFFFFF40" else "0"};border-radius:999px;padding:14px 26px;background:${if (c.glass) "rgba(23,23,28,.92)" else hex(c.raised)};color:${hex(c.ink)}}</style>" +
             "<h1>${android.text.Html.escapeHtml(word)}</h1><p>${android.text.Html.escapeHtml(line)}</p><p class=h>${android.text.Html.escapeHtml(host)}</p><button onclick=\"${act.replace("&", "&amp;").replace("\"", "&quot;")}\">${android.text.Html.escapeHtml(button)}</button>"
         w.loadDataWithBaseURL("file:///android_asset/", html, "text/html", "utf-8", url)
     }
