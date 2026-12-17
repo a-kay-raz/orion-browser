@@ -209,9 +209,9 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val value = Kit.text(this, "${Prefs.glassClarity}%", 13f, c.soft)
         texts.addView(value, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(3f) })
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        // preview pill: its clear frost follows the slider live, over the black behind it
+        // preview pill: its dark frost follows the slider live (safe band, see Palette)
         fun previewBg(clarity: Int) = Glass(dp(1f), rim = true).apply {
-            setColor(Color.argb(((0.42f - clarity / 100f * 0.28f) * 255).toInt(), 255, 255, 255)); cornerRadius = dp(16f)
+            setColor(Color.argb(((0.97f - clarity / 100f * 0.09f) * 255).toInt(), 16, 16, 20)); cornerRadius = dp(16f)
         }
         val preview = Kit.text(this, "Aa", 14f, Color.WHITE, Kit.FUNKY).apply {
             gravity = Gravity.CENTER; background = previewBg(Prefs.glassClarity)
@@ -243,7 +243,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         Theme.values().forEach { t ->
             val sw = when (t) {
                 Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt()
-                Theme.PAPER -> 0xFFE9D8B4.toInt(); Theme.GLASS -> 0x66FFFFFF
+                Theme.PAPER -> 0xFFE9D8B4.toInt(); Theme.GLASS -> 0xE61A1A1E.toInt()
             }
             s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme) {
                 if (t != Prefs.theme) { Prefs.theme = t; EmberApp.applyTheme(this); host.screenThemeChanged() }

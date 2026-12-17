@@ -141,11 +141,12 @@ object Kit {
         val dark = night(c)
         val paper = Palette.theme == Theme.PAPER
         val glass = Palette.theme == Theme.GLASS
-        // Glass: clear white frost on pure black; clarity sets how see-through the frost is.
-        private val frost = Color.argb(((0.20f - Palette.clarity / 100f * 0.12f) * 255).toInt(), 255, 255, 255)
+        // Glass: dark frost on pure black (near-black, ~88-97% opaque by clarity), so a
+        // group/card over other content never lets the text behind it read through.
+        private val frost = Color.argb((Palette.panelAlpha * 255).toInt(), 24, 24, 28)
         val bg = when { glass -> 0xFF000000.toInt(); dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
         val card = when { glass -> frost; dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
-        val raised = when { glass -> 0x1AFFFFFF; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
+        val raised = when { glass -> 0x24FFFFFF; dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
         val ink = when { glass -> 0xFFFFFFFF.toInt(); dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
         val soft = when { glass -> 0xFFD8D8DE.toInt(); dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
         val line = when { glass -> 0x33FFFFFF; dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }

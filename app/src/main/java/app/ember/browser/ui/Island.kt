@@ -168,9 +168,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
-    /** The pill's effective background is light (white/paper theme, or clear glass over a
-     *  light page): ink must be black. Incognito on a light theme stays dark. */
-    private val pillLight get() = (Palette.light && !incognito) || (Palette.glass && pageLight)
+    /** The pill's effective background is light (white/paper theme): ink must be black.
+     *  Incognito on a light theme stays dark, and Glass is dark frost on any page. */
+    private val pillLight get() = Palette.light && !incognito
 
     private fun loaderColor(): Int {
         val c = siteColor
@@ -870,8 +870,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             p2x + cos(a2 + pi / 2) * h1, p2y + sin(a2 + pi / 2) * h1, p2x, p2y)
         rimPaint.strokeWidth = dp(1f)
         if (Palette.RIM) rimPaint.shader = android.graphics.LinearGradient(0f, cy - r1, 0f, cy + r1,
-            if (pageLight) intArrayOf(0x66000000, 0x33000000, 0x14000000, 0x00000000)
-            else intArrayOf(0xB8FFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
+            intArrayOf(0xB8FFFFFF.toInt(), 0x47FFFFFF, 0x14FFFFFF, 0x00FFFFFF), floatArrayOf(0f, 0.3f, 0.6f, 0.85f),
             android.graphics.Shader.TileMode.CLAMP)
         else { rimPaint.shader = null; rimPaint.color = Palette.BORDER }
         if (stretch < 0.85f) c.drawPath(edge, rimPaint)
@@ -992,9 +991,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     // Island text/field colours: ink, soft, raised, accent, on-accent. Two things flip them:
-    // incognito (dark even in the white theme) and clear glass over a light page (black ink,
-    // else white text vanishes on a white site). Every view built with the old colours is
-    // switched over by matching exact colour values.
+    // incognito (dark even in the white theme). Glass needs no page-dependent flip: its
+    // dark frost is near-opaque, so white ink reads on any page behind it. Every view
+    // built with the old colours is switched over by matching exact colour values.
     private var cols = intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED, Palette.ACCENT, Palette.ON_ACCENT)
     val ink get() = cols[0]
     val soft get() = cols[1]
@@ -1002,12 +1001,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     val accent get() = cols[3]
     val onAccent get() = cols[4]
 
-    /** Clear glass over a light page: black ink. Set from the page background (setPageBg). */
-    private var pageLight = false
-
     private fun colorsFor(incog: Boolean) = when {
-        Palette.glass && pageLight ->
-            intArrayOf(0xFF111113.toInt(), 0xFF3F3F46.toInt(), 0x1A000000, 0xFF111113.toInt(), 0xFFFFFFFF.toInt())
         incog && Palette.light ->
             intArrayOf(0xFFF5F5F7.toInt(), 0xFFB4ACC6.toInt(), 0x24FFFFFF, Palette.ACCENT, Palette.ON_ACCENT)
         else -> intArrayOf(Palette.INK, Palette.SOFT, Palette.RAISED, Palette.ACCENT, Palette.ON_ACCENT)
@@ -1016,22 +1010,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     fun softFor(incog: Boolean) = colorsFor(incog)[1]
 
     /**
-     * The page behind the pill (computed background, read on page finish; null = unknown).
-     * Only Glass cares: its frost is mostly transparent, so a light page needs black ink and
-     * a stronger frost; a dark page keeps white ink. Flips only when the page colour changes,
-     * never per frame. Unknown (first load) assumes a light page — the WebView default —
-     * with the stronger frost guaranteeing contrast either way until the real colour lands.
+     * The page behind the pill (computed background, read on page finish). Kept as the
+     * call site's hook: Glass is dark frost now (~88-97% opaque near-black), so the pill
+     * and its white ink read the same on light and dark pages and no flip is needed.
      */
-    fun setPageBg(c: Int?) {
-        if (!Palette.glass) { if (pageLight) { pageLight = false; applyColors() }; return }
-        val a = Palette.panelAlpha
-        val eff = if (c == null) 1.0 else a + (1 - a) * Kit.luminance(c)  // white frost over the page
-        val light = eff > 0.6
-        if (light == pageLight) return
-        pageLight = light
-        applyColors()
-        tintCard()
-    }
+    fun setPageBg(@Suppress("UNUSED_PARAMETER") c: Int?) {}
 
     /** Push the current colour set onto every pill surface. */
     private fun applyColors() {
@@ -1044,22 +1027,18 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         for (r in arrayOf(slotRing, bubbleRing)) { r.ink = ink; r.trackColor = raised }
-        val darkRim = Palette.glass && pageLight
-        card.bg.darkRim = darkRim; addrBg.darkRim = darkRim
-        (bubble.background as? Glass)?.darkRim = darkRim
-        (plus.background as? Glass)?.darkRim = darkRim
-        brL.darkInk = darkRim; brR.darkInk = darkRim
+        // dark frost always takes the bright rim, whatever page is behind it
+        card.bg.darkRim = false; addrBg.darkRim = false
+        (bubble.background as? Glass)?.darkRim = false
+        (plus.background as? Glass)?.darkRim = false
+        brL.darkInk = false; brR.darkInk = false
         miniFill.color = if (pillLight) 0x14000000 else 0x29FFFFFF
         refreshProgressColor()  // wash follows the ink flip, no stale colour on light pages
     }
 
-    /** Pill fill: on a light page the clear frost gets stronger so black ink always reads. */
-    private fun pillFill(big: Boolean = false): Int {
-        val base = if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
-        if (!Palette.glass || !pageLight) return base
-        val a = (Color.alpha(base) / 255f + 0.35f).coerceAtMost(0.85f)
-        return Color.argb((a * 255).toInt(), Color.red(base), Color.green(base), Color.blue(base))
-    }
+    /** Pill fill: the palette surface as-is (Glass dark frost needs no page-dependent boost). */
+    private fun pillFill(big: Boolean = false): Int =
+        if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {

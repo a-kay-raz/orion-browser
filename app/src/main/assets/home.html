@@ -7,14 +7,14 @@
 :root{--bg:#F2F2F4;--card:#fff;--ink:#1C1C1E;--soft:#8E8E93;--line:#0000000F;--raised:#0000000A;--accent:#2C2C2E}
 html[data-theme=black]{--bg:#000;--card:#1C1C1E;--ink:#F5F5F7;--soft:#98989F;--line:#FFFFFF14;--raised:#FFFFFF12}
 html[data-theme=white]{--bg:#F4F4F6;--card:#fff;--ink:#111113;--soft:#8E8E93;--line:#0000000F;--raised:#0000000A}
-/* Glass: clear frosted cards on pure black, clarity sets the frost */
-html[data-theme=glass]{--bg:#000;--card:rgba(255,255,255,var(--frost,.14));--ink:#fff;--soft:#D8D8DE;--line:#FFFFFF33;--raised:#FFFFFF1A;--accent:#fff}
+/* Glass: dark frosted cards on pure black, clarity sets the frost (safe band) */
+html[data-theme=glass]{--bg:#000;--card:rgba(24,24,28,var(--frost,.92));--ink:#fff;--soft:#D8D8DE;--line:#FFFFFF33;--raised:#FFFFFF1A;--accent:#fff}
 html[data-theme=glass] body{background:#000}
 html[data-theme=glass] .w,html[data-theme=glass] .slide,html[data-theme=glass] #pull{
   backdrop-filter:blur(18px) saturate(1.4);-webkit-backdrop-filter:blur(18px) saturate(1.4);
   border:1px solid #FFFFFF40;
   box-shadow:inset 0 1px 0 #FFFFFF73,inset 0 0 0 1px #FFFFFF14,0 10px 30px #00000066}
-html[data-theme=glass] .slide.note{background:rgba(255,233,168,.14);color:#FFE9A8}
+html[data-theme=glass] .slide.note{background:rgba(46,40,20,.92);color:#FFE9A8}
 html[data-theme=glass] #ntools button{background:#ffffff1a}
 /* Paper: cream page with grain and a soft vignette, sepia ink */
 html[data-theme=paper]{--bg:#F1E6CC;--card:#FAF3E3;--ink:#111;--soft:#4A4238;--line:#5A41201F;--raised:#5A412012}
@@ -224,7 +224,7 @@ let D = {};
 function load(){ try{ D = JSON.parse(B ? B.data() : '{}') }catch(e){ D = {} }
   // Orion's theme (Black / White / Paper) wins over the phone's dark mode
   if(D.theme) document.documentElement.dataset.theme=D.theme;
-  if(D.theme==='glass') document.documentElement.style.setProperty('--frost',(0.20-(D.clarity??50)/100*0.12).toFixed(3)) }
+  if(D.theme==='glass') document.documentElement.style.setProperty('--frost',(0.97-(D.clarity??50)/100*0.09).toFixed(3)) }
 function isDark(){ return D.incognito || (D.theme ? (D.theme==='black'||D.theme==='glass') : matchMedia('(prefers-color-scheme: dark)').matches) }
 
 function phaseOfDay(h){ // [top, bottom, starAlpha]

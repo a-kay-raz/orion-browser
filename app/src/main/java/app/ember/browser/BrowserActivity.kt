@@ -293,7 +293,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         } }
         refreshScriptlets()
         applyFullscreen()
-        updateIsland()  // dark-pages toggle flips the glass pill's ink too
+        updateIsland()
     }
 
     /** Android is short of memory: put every tab but the one on screen (and playing media) to sleep. */
@@ -438,8 +438,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setEngine(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo)
         island.engineOnIdle = t.isHome
         island.setHomeKey(if (t.isHome) t.id else -1L)
-        // glass pill ink flips from what's behind it: home/internal sit on black (glass),
-        // dark pages are pure black, web pages report their background on load
+        // page background hook (dark-frost glass needs no ink flip; kept for the call site)
         island.setPageBg(when {
             t.isHome || t.internal != null -> if (Palette.glass) Color.BLACK else null
             Prefs.darkPages -> Color.BLACK
@@ -1504,8 +1503,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Reads theme-color, page background and word count once a page has loaded. */
     private fun readPageInfo(t: Tab, w: WebView) {
-        // bg: computed body/html background (walking up past transparent layers) — the glass
-        // pill flips its ink black/white from it. Read once per load, never on scroll.
+        // bg: computed body/html background (walking up past transparent layers), reported
+        // to the island. Read once per load, never on scroll.
         val js = "(function(){var m=document.querySelector('meta[name=\"theme-color\"]');" +
             "function bg(e){while(e){var c=getComputedStyle(e).backgroundColor;var n=c.match(/[\\d.]+/g);" +
             "if(n&&(n.length<4||+n[3]>0.5))return c;e=e.parentElement}return ''}" +

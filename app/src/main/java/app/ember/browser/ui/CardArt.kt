@@ -22,16 +22,23 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
 
     private val c1: Int; private val c2: Int; private val c3: Int
     init {
+        // Glass cards are dark frost: the site hue stays, its lightness drops, so a bright
+        // green/pink wash never lights the card up (or the one stacked behind it).
+        fun darkTint(c: Int, f: Float): Int {
+            if (!Palette.glass) return c
+            val hsv = FloatArray(3); Color.colorToHSV(c, hsv); hsv[2] *= f
+            return Color.HSVToColor(hsv)
+        }
         when (kind) {
-            Kind.HOME -> { c1 = 0xFF3B4BD8.toInt(); c2 = 0xFF8E5CF0.toInt(); c3 = 0xFF120F2E.toInt() }
-            Kind.INCOGNITO -> { c1 = 0xFF4A3A7A.toInt(); c2 = 0xFF2A1F4A.toInt(); c3 = 0xFF0B0814.toInt() }
+            Kind.HOME -> { c1 = darkTint(0xFF3B4BD8.toInt(), 0.55f); c2 = darkTint(0xFF8E5CF0.toInt(), 0.5f); c3 = 0xFF120F2E.toInt() }
+            Kind.INCOGNITO -> { c1 = darkTint(0xFF4A3A7A.toInt(), 0.7f); c2 = darkTint(0xFF2A1F4A.toInt(), 0.8f); c3 = 0xFF0B0814.toInt() }
             Kind.SITE -> {
                 val hsv = FloatArray(3); Color.colorToHSV(base, hsv)
                 // greys (no real hue) get a cool slate instead of a dead grey
                 if (hsv[1] < 0.15f) { hsv[0] = 225f; hsv[1] = 0.25f }
                 hsv[1] = hsv[1].coerceIn(0.45f, 0.9f)
-                c1 = Color.HSVToColor(floatArrayOf((hsv[0] - 14f + 360f) % 360f, hsv[1], 0.95f))
-                c2 = Color.HSVToColor(floatArrayOf((hsv[0] + 38f) % 360f, (hsv[1] * 0.95f), 0.78f))
+                c1 = darkTint(Color.HSVToColor(floatArrayOf((hsv[0] - 14f + 360f) % 360f, hsv[1], 0.95f)), 0.55f)
+                c2 = darkTint(Color.HSVToColor(floatArrayOf((hsv[0] + 38f) % 360f, (hsv[1] * 0.95f), 0.78f)), 0.5f)
                 c3 = Color.HSVToColor(floatArrayOf((hsv[0] + 70f) % 360f, hsv[1], 0.32f))
             }
         }
@@ -55,9 +62,13 @@ class CardArt(base: Int, private val seed: Int, private val radius: Float, priva
         if (w <= 0f || h <= 0f) return
         if (w != sw || h != sh) {
             sw = w; sh = h
+            // Glass: a quieter bloom on the dark card; other themes keep the bright wash.
+            val g1 = if (Palette.glass) 0x59000000 else 0x8C000000.toInt()
+            val g1b = if (Palette.glass) 0x1A000000 else 0x26000000
+            val g2 = if (Palette.glass) 0x1F000000 else 0x33000000
             glow1 = RadialGradient(w * 0.05f, 0f, w * 0.95f,
-                intArrayOf((c1 and 0x00FFFFFF) or 0x8C000000.toInt(), (c1 and 0x00FFFFFF) or 0x26000000, 0x00000000), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
-            glow2 = RadialGradient(w, h, w * 0.7f, intArrayOf((c2 and 0x00FFFFFF) or 0x33000000, 0x00000000), null, Shader.TileMode.CLAMP)
+                intArrayOf((c1 and 0x00FFFFFF) or g1, (c1 and 0x00FFFFFF) or g1b, 0x00000000), floatArrayOf(0f, 0.45f, 1f), Shader.TileMode.CLAMP)
+            glow2 = RadialGradient(w, h, w * 0.7f, intArrayOf((c2 and 0x00FFFFFF) or g2, 0x00000000), null, Shader.TileMode.CLAMP)
         }
         r.set(0f, 0f, w, h)
         c.save()

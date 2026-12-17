@@ -58,8 +58,13 @@ object Palette {
     /** Glass clarity 0..100 (Settings slider): higher = clearer, more see-through panels. */
     var clarity = 50; private set
     val glass get() = theme == Theme.GLASS
-    /** Clear-frost tint opacity for the current clarity: 0.42 down to 0.14 (default 0.28). */
-    val panelAlpha get() = 0.42f - clarity.coerceIn(0, 100) / 100f * 0.28f
+    /**
+     * Dark-frost opacity for the current clarity: 0.97 down to 0.88 (default ~0.93).
+     * The slider's whole range stays in this safe band: even at its clearest a stacked
+     * card is ~88% opaque near-black, so the text of the card behind it never reads
+     * through (the old clear white frost at 0.14-0.42 turned the tab deck into mush).
+     */
+    val panelAlpha get() = 0.97f - clarity.coerceIn(0, 100) / 100f * 0.09f
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), r, g, b)
 
@@ -93,17 +98,19 @@ object Palette {
                 SOLID_BIG = 0xFFF1E6CC.toInt(); CARD = 0xFFF7EEDA.toInt(); ACCENT = 0xFF111111.toInt()
             }
             Theme.GLASS -> {
-                // Clear frosted glass on pure black: mostly transparent white tint so the
-                // page/black shows through, bright rim + sheen (Glass drawable), white ink.
-                // Clarity sets how clear the frost is.
+                // Dark frosted glass on pure black: near-black panels, almost opaque, so a
+                // card stacked on another card (tab deck, sheets, pill over a page) never
+                // lets the text behind it show through. The glass read comes from the
+                // bright rim + sheen (Glass drawable) and the slight translucency at the
+                // edges; clarity only moves opacity inside the safe band (panelAlpha).
                 val a = panelAlpha
-                SOLID = argb(a, 255, 255, 255); BORDER = 0x59FFFFFF; RAISED = 0x1FFFFFFF
+                SOLID = argb(a, 16, 16, 20); BORDER = 0x59FFFFFF; RAISED = 0x24FFFFFF
                 INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD8D8DE.toInt()
                 WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFFFFFFF.toInt()
                 BRACKET = 0xA6FFFFFF.toInt(); light = false
-                SOLID_BIG = argb(a + 0.06f, 255, 255, 255); CARD = argb(a, 255, 255, 255)
+                SOLID_BIG = argb(a + 0.02f, 20, 20, 24); CARD = argb(a, 22, 22, 27)
                 ACCENT = 0xFFFFFFFF.toInt()
-                SOLID_INCOG = argb(a, 196, 178, 255)
+                SOLID_INCOG = argb(a, 42, 33, 64)
             }
         }
         RIM = t == Theme.GLASS
