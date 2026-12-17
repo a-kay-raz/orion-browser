@@ -6,11 +6,13 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import androidx.webkit.JavaScriptExecutionWorld
 import androidx.webkit.JavaScriptReplyProxy
+import androidx.webkit.ProfileStore
 import androidx.webkit.ScriptHandler
 import androidx.webkit.WebViewCompat
 import androidx.webkit.WebViewFeature
@@ -22,16 +24,22 @@ import org.json.JSONObject
 import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
+import java.io.IOException
 import java.net.HttpURLConnection
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.net.URL
+import java.nio.ByteBuffer
 import java.security.SecureRandom
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -43,8 +51,10 @@ import javax.net.ssl.SSLSocketFactory
 object Extensions {
 
     private const val ISOLATED_BRIDGE = "__osirisExt"
+    private const val INCOGNITO_PROFILE = "incognito"
     private const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
     private const val MAX_RESOURCE_BYTES = 4 * 1024 * 1024
+    private const val MAX_XHR_BYTES = 4 * 1024 * 1024
     private const val MAX_PROXIES_PER_TAB_EXT = 32
     private const val MAX_REDIRECTS = 5
 
@@ -109,6 +119,8 @@ object Extensions {
         val extId: String,
         val frameKey: String,
         val isTop: Boolean,
+        val pageUrl: String,
+        val sourceOrigin: String,
         val proxy: JavaScriptReplyProxy,
     )
 
@@ -515,27 +527,31 @@ object Extensions {
         }
         if (!ext.row.enabled || (incognito && !ext.row.incognito)) return@WebMessageListener
 
-        val pageUrl = args.optString("url").takeIf { it.isNotEmpty() } ?: "$sourceOrigin/"
+        val frameKey = "$tabId:${replyProxy.hashCode()}"
+        val extProxies = proxies.getOrPut(ext.row.id) { ConcurrentHashMap() }
+        val existingLp = extProxies[frameKey]
+        val argsUrl = args.optString("url").takeIf { it.isNotEmpty() }
         val originStr = sourceOrigin.toString()
-        if (originStr != "null" && originStr.startsWith("http")) {
-            val checkUrl = if (pageUrl.startsWith(originStr)) pageUrl else "$originStr/"
-            if (!ExtMeta.matchesUrl(checkUrl, ext.matches, ext.includes, ext.excludes, ext.excludeMatches)) {
-                replyErr(replyProxy, callId, "Origin not permitted")
-                return@WebMessageListener
-            }
+        if (!ExtMeta.isRpcOriginPermitted(
+                op = op, originStr = originStr, argsUrl = argsUrl,
+                storedPageUrl = existingLp?.pageUrl, storedOrigin = existingLp?.sourceOrigin,
+                matches = ext.matches, includes = ext.includes, excludes = ext.excludes, excludeMatches = ext.excludeMatches,
+            )
+        ) {
+            replyErr(replyProxy, callId, "Origin not permitted")
+            return@WebMessageListener
         }
 
-        val frameKey = "$tabId:${replyProxy.hashCode()}"
         when (op) {
             "hello" -> {
                 val isTop = isMainFrame && args.optBoolean("isTop", isMainFrame)
-                val extProxies = proxies.getOrPut(ext.row.id) { ConcurrentHashMap() }
                 if (isTop) extProxies.entries.removeIf { it.value.tabId == tabId }
                 val perTabCount = extProxies.values.count { it.tabId == tabId }
                 if (perTabCount >= MAX_PROXIES_PER_TAB_EXT) {
                     extProxies.entries.firstOrNull { it.value.tabId == tabId }?.let { extProxies.remove(it.key) }
                 }
-                extProxies[frameKey] = LiveProxy(tabId, ext.row.id, frameKey, isTop, replyProxy)
+                val verifiedPageUrl = argsUrl?.takeIf { ExtMeta.sameOrigin(originStr, it) } ?: "$originStr/"
+                extProxies[frameKey] = LiveProxy(tabId, ext.row.id, frameKey, isTop, verifiedPageUrl, originStr, replyProxy)
                 if (isTop) menus[tabId]?.let { list -> synchronized(list) { list.removeAll { it.extId == ext.row.id } } }
 
                 if (args.optBoolean("wantSnap", false)) {
@@ -624,10 +640,28 @@ object Extensions {
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Grant missing")
 
-            "http.fetch" -> {
-                // Commit 3 wires hardened GM_xmlhttpRequest here.
-                replyErr(replyProxy, callId, "GM_xmlhttpRequest enabled in Commit 3")
-            }
+            "http.fetch" -> if (hasAnyGrant(ext, "GM_xmlhttpRequest", "GM.xmlHttpRequest")) {
+                val targetUrl = args.optString("url")
+                val method = args.optString("method", "GET").uppercase(Locale.US)
+                val reqHeaders = args.optJSONObject("headers")
+                val bodyStr = if (args.has("data") && !args.isNull("data")) args.optString("data") else null
+                val respType = args.optString("responseType", "").lowercase(Locale.US)
+                val anonymous = args.optBoolean("anonymous", false)
+                val timeoutMs = args.optInt("timeout", 15_000).let { if (it <= 0) 15_000 else it.coerceIn(1_000, 30_000) }
+                val verifiedPageUrl = existingLp?.pageUrl ?: argsUrl ?: "$originStr/"
+                rpcIo.execute {
+                    runCatching {
+                        executeXhr(
+                            ext = ext, pageUrl = verifiedPageUrl, incognito = incognito,
+                            url = targetUrl, method = method, reqHeaders = reqHeaders,
+                            bodyData = bodyStr, responseType = respType, anonymous = anonymous,
+                            timeoutMs = timeoutMs, replyProxy = replyProxy, callId = callId,
+                        )
+                    }.onFailure { err ->
+                        replyErr(replyProxy, callId, err.message ?: "Request failed")
+                    }
+                }
+            } else replyErr(replyProxy, callId, "Grant missing")
 
             else -> replyErr(replyProxy, callId, "Unknown op")
         }
@@ -757,9 +791,70 @@ object Extensions {
         return loadedList.firstOrNull { it.row.name == meta.name && it.namespace == meta.namespace }
     }
 
+    private fun resolveVerifiedIps(host: String): List<InetAddress> {
+        val addrs = InetAddress.getAllByName(host)
+        if (addrs.isEmpty() || addrs.any { ExtMeta.isBlockedIp(it.address) }) {
+            throw SecurityException("Blocked private or invalid IP for $host")
+        }
+        return addrs.sortedBy { if (it is Inet4Address) 0 else 1 }
+    }
+
+    private fun formatIpForUrl(ip: InetAddress): String {
+        val raw = ip.hostAddress?.substringBefore('%') ?: ""
+        return if (ip is Inet6Address) "[$raw]" else raw
+    }
+
+    private fun openPinnedConnection(
+        u: URL,
+        pinned: InetAddress,
+        connectTimeoutMs: Int,
+        readTimeoutMs: Int,
+    ): HttpURLConnection {
+        val scheme = u.protocol.lowercase(Locale.US)
+        val conn = if (scheme == "https") {
+            (u.openConnection() as HttpsURLConnection).apply {
+                sslSocketFactory = PinnedIpSslFactory(HttpsURLConnection.getDefaultSSLSocketFactory(), pinned, connectTimeoutMs)
+            }
+        } else {
+            val port = if (u.port > 0) u.port else u.defaultPort
+            val direct = URL("http", formatIpForUrl(pinned), port, u.file)
+            (direct.openConnection() as HttpURLConnection).apply {
+                setRequestProperty("Host", u.authority)
+            }
+        }
+        conn.instanceFollowRedirects = false
+        conn.connectTimeout = connectTimeoutMs
+        conn.readTimeout = readTimeoutMs
+        return conn
+    }
+
+    private fun readBounded(inp: java.io.InputStream?, maxBytes: Int): ByteArray {
+        if (inp == null) return ByteArray(0)
+        return inp.use { stream ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = stream.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) throw SecurityException("Payload exceeds limit ($maxBytes bytes)")
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        }
+    }
+
+    /** Fetch a remote `.user.js`/`.user.css` script safely over HTTPS for one-tap install preview. */
+    fun fetchInstallText(url: String): Pair<String, Boolean> {
+        val bytes = fetchVerifiedHttps(url, MAX_SCRIPT_BYTES, expectedSha256 = null)
+        val pathStyle = url.substringBefore('?').substringBefore('#').endsWith(".user.css", ignoreCase = true)
+        return bytes.toString(Charsets.UTF_8) to pathStyle
+    }
+
     /**
-     * HTTPS-only fetcher with manual redirect checks, DNS resolution pinned to verified public IPs,
-     * size/time caps, and optional SHA-256 verification.
+     * HTTPS-only fetcher with manual redirect checks, DNS resolution pinned to verified public IPs
+     * (IPv4-preferred with fallback across verified addresses), size/time caps, and optional SHA-256 verification.
      */
     fun fetchVerifiedHttps(url: String, maxBytes: Int, expectedSha256: String? = null): ByteArray {
         var curUrl = url
@@ -769,51 +864,187 @@ object Extensions {
                 throw SecurityException("Only HTTPS URLs are permitted: $curUrl")
             }
             val host = u.host ?: throw SecurityException("Missing host")
-            val addrs = InetAddress.getAllByName(host)
-            if (addrs.isEmpty() || addrs.any { ExtMeta.isBlockedIp(it.address) }) {
-                throw SecurityException("Blocked private or invalid IP for $host")
-            }
-            val pinned = addrs[0]
-            val conn = (u.openConnection() as HttpsURLConnection).apply {
-                instanceFollowRedirects = false
-                connectTimeout = 10_000
-                readTimeout = 15_000
-                sslSocketFactory = PinnedIpSslFactory(HttpsURLConnection.getDefaultSSLSocketFactory(), pinned)
-                setRequestProperty("User-Agent", "OSIRIS-Extensions")
-            }
-            try {
-                val code = conn.responseCode
-                if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Empty redirect")
-                    curUrl = URL(u, loc).toString()
-                    continue
-                }
-                if (code !in 200..299) throw IllegalStateException("HTTP $code for $curUrl")
-                val declared = conn.contentLengthLong
-                if (declared > maxBytes) throw SecurityException("Payload exceeds limit ($maxBytes bytes)")
-                val bytes = conn.inputStream.use { inp ->
-                    val out = java.io.ByteArrayOutputStream()
-                    val buf = ByteArray(16 * 1024)
-                    var total = 0
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n < 0) break
-                        total += n
-                        if (total > maxBytes) throw SecurityException("Payload exceeds limit ($maxBytes bytes)")
-                        out.write(buf, 0, n)
+            val candidates = resolveVerifiedIps(host)
+            var lastIo: IOException? = null
+            var nextRedirect: String? = null
+            for (pinned in candidates) {
+                val conn = openPinnedConnection(u, pinned, connectTimeoutMs = 10_000, readTimeoutMs = 15_000)
+                conn.setRequestProperty("User-Agent", "OSIRIS-Extensions")
+                try {
+                    val code = conn.responseCode
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Empty redirect")
+                        nextRedirect = URL(u, loc).toString()
+                        break
                     }
-                    out.toByteArray()
+                    if (code !in 200..299) throw IllegalStateException("HTTP $code for $curUrl")
+                    val declared = conn.contentLengthLong
+                    if (declared > maxBytes) throw SecurityException("Payload exceeds limit ($maxBytes bytes)")
+                    val bytes = readBounded(conn.inputStream, maxBytes)
+                    if (expectedSha256 != null) {
+                        val got = ExtMeta.sha256Hex(bytes)
+                        if (!got.equals(expectedSha256, ignoreCase = true)) {
+                            throw SecurityException("SHA-256 mismatch for $url")
+                        }
+                    }
+                    return bytes
+                } catch (e: IOException) {
+                    lastIo = e
+                } finally {
+                    conn.disconnect()
                 }
-                if (expectedSha256 != null) {
-                    val got = ExtMeta.sha256Hex(bytes)
-                    if (!got.equals(expectedSha256, ignoreCase = true)) {
-                        throw SecurityException("SHA-256 mismatch for $url")
+            }
+            if (nextRedirect != null) {
+                curUrl = nextRedirect
+                continue
+            }
+            throw (lastIo ?: IOException("Connection failed for $host"))
+        }
+        throw IllegalStateException("Too many redirects for $url")
+    }
+
+    private fun cookieManagerFor(incognito: Boolean): CookieManager? {
+        if (!incognito) return runCatching { CookieManager.getInstance() }.getOrNull()
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return null
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            return runCatching { ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+        }
+        var cm: CookieManager? = null
+        val latch = CountDownLatch(1)
+        main.post {
+            cm = runCatching { ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+            latch.countDown()
+        }
+        latch.await(1500, TimeUnit.MILLISECONDS)
+        return cm
+    }
+
+    /**
+     * Hardened GM_xmlhttpRequest execution:
+     * enforces `@connect` and public IP rules on every manual redirect hop, connects directly to pinned
+     * DNS IPs (IPv4-first fallback), binds only the tab profile's CookieManager, and streams binary
+     * responses via ArrayBuffer when supported.
+     */
+    private fun executeXhr(
+        ext: LoadedExt,
+        pageUrl: String,
+        incognito: Boolean,
+        url: String,
+        method: String,
+        reqHeaders: JSONObject?,
+        bodyData: String?,
+        responseType: String,
+        anonymous: Boolean,
+        timeoutMs: Int,
+        replyProxy: JavaScriptReplyProxy,
+        callId: Long,
+    ) {
+        if (method !in setOf("GET", "POST", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS")) {
+            throw SecurityException("Unsupported HTTP method: $method")
+        }
+        val cm = if (anonymous) null else cookieManagerFor(incognito)
+        var curUrl = url
+        var curMethod = method
+        var curBody = bodyData
+
+        for (hop in 0..MAX_REDIRECTS) {
+            if (!ExtMeta.isConnectAllowed(curUrl, pageUrl, ext.connects)) {
+                throw SecurityException("@connect denied for $curUrl")
+            }
+            val u = URL(curUrl)
+            val host = u.host ?: throw SecurityException("Missing host")
+            val candidates = resolveVerifiedIps(host)
+            var lastIo: IOException? = null
+            var redirectTarget: String? = null
+
+            for (pinned in candidates) {
+                val conn = openPinnedConnection(u, pinned, connectTimeoutMs = timeoutMs.coerceAtMost(10_000), readTimeoutMs = timeoutMs)
+                conn.requestMethod = curMethod
+                var hasCustomCookie = false
+                if (reqHeaders != null) {
+                    val keys = reqHeaders.keys()
+                    while (keys.hasNext()) {
+                        val hk = keys.next()
+                        val lk = hk.lowercase(Locale.US)
+                        if (lk in setOf("host", "connection", "content-length", "transfer-encoding")) continue
+                        if (lk == "cookie") hasCustomCookie = true
+                        conn.setRequestProperty(hk, reqHeaders.optString(hk, ""))
                     }
                 }
-                return bytes
-            } finally {
-                conn.disconnect()
+                if (cm != null && !hasCustomCookie) {
+                    cm.getCookie(curUrl)?.takeIf { it.isNotEmpty() }?.let { conn.setRequestProperty("Cookie", it) }
+                }
+                if (curBody != null && curMethod in setOf("POST", "PUT", "PATCH", "DELETE")) {
+                    val outBytes = curBody.toByteArray(Charsets.UTF_8)
+                    conn.doOutput = true
+                    conn.setFixedLengthStreamingMode(outBytes.size)
+                    conn.outputStream.use { it.write(outBytes) }
+                }
+
+                try {
+                    val code = conn.responseCode
+                    if (cm != null) {
+                        for ((hn, hvals) in conn.headerFields) {
+                            if (hn.equals("Set-Cookie", ignoreCase = true) && hvals != null) {
+                                for (sc in hvals) cm.setCookie(curUrl, sc)
+                            }
+                        }
+                    }
+                    if (code in 300..399) {
+                        val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Empty redirect")
+                        redirectTarget = URL(u, loc).toString()
+                        if (code in 301..303 && curMethod == "POST") {
+                            curMethod = "GET"; curBody = null
+                        }
+                        break
+                    }
+
+                    val declared = conn.contentLengthLong
+                    if (declared > MAX_XHR_BYTES) throw SecurityException("Response exceeds 4 MB limit")
+                    val stream = if (curMethod == "HEAD") null else (runCatching { conn.inputStream }.getOrNull() ?: conn.errorStream)
+                    val bytes = readBounded(stream, MAX_XHR_BYTES)
+                    val statusText = conn.responseMessage ?: ""
+                    val rawHdrs = buildString {
+                        for ((hn, hvals) in conn.headerFields) {
+                            if (hn == null || hvals == null) continue
+                            for (v in hvals) append(hn).append(": ").append(v).append("\r\n")
+                        }
+                    }
+                    val metaRes = JSONObject()
+                        .put("status", code)
+                        .put("statusText", statusText)
+                        .put("responseHeaders", rawHdrs)
+                        .put("finalUrl", curUrl)
+
+                    val isBin = responseType == "arraybuffer" || responseType == "blob"
+                    if (isBin && WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_ARRAY_BUFFER)) {
+                        val envelope = JSONObject().put("replyId", callId).put("res", metaRes).toString().toByteArray(Charsets.UTF_8)
+                        val packet = ByteBuffer.allocate(4 + envelope.size + bytes.size)
+                            .putInt(envelope.size)
+                            .put(envelope)
+                            .put(bytes)
+                            .array()
+                        main.post { runCatching { replyProxy.postMessage(packet) } }
+                    } else if (isBin) {
+                        metaRes.put("_b64", android.util.Base64.encodeToString(bytes, android.util.Base64.NO_WRAP))
+                        replyOk(replyProxy, callId, metaRes)
+                    } else {
+                        metaRes.put("responseText", bytes.toString(Charsets.UTF_8))
+                        replyOk(replyProxy, callId, metaRes)
+                    }
+                    return
+                } catch (e: IOException) {
+                    lastIo = e
+                } finally {
+                    conn.disconnect()
+                }
             }
+
+            if (redirectTarget != null) {
+                curUrl = redirectTarget
+                continue
+            }
+            throw (lastIo ?: IOException("Connection failed for $host"))
         }
         throw IllegalStateException("Too many redirects for $url")
     }
@@ -822,13 +1053,14 @@ object Extensions {
     private class PinnedIpSslFactory(
         private val base: SSLSocketFactory,
         private val pinnedIp: InetAddress,
+        private val connectTimeoutMs: Int = 10_000,
     ) : SSLSocketFactory() {
         override fun getDefaultCipherSuites(): Array<String> = base.defaultCipherSuites
         override fun getSupportedCipherSuites(): Array<String> = base.supportedCipherSuites
         override fun createSocket(): Socket = object : Socket() {
             override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
                 val port = (endpoint as? InetSocketAddress)?.port ?: 443
-                super.connect(InetSocketAddress(pinnedIp, port), timeout)
+                super.connect(InetSocketAddress(pinnedIp, port), if (timeout > 0) timeout else connectTimeoutMs)
             }
         }
         override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket =
@@ -841,7 +1073,7 @@ object Extensions {
 
         private fun connectPinned(host: String, port: Int): Socket {
             val raw = Socket()
-            raw.connect(InetSocketAddress(pinnedIp, port), 10_000)
+            raw.connect(InetSocketAddress(pinnedIp, port), connectTimeoutMs)
             return (base.createSocket(raw, host, port, true) as SSLSocket)
         }
     }
