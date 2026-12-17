@@ -15,6 +15,8 @@ interface ScreenHost {
     fun screenForResult(s: Screen, i: Intent, req: Int)
     /** Colours / pill style changed: the browser rebuilds itself. */
     fun screenThemeChanged()
+    /** Glass clarity only: surfaces repaint in place, no rebuild. */
+    fun screenClarityChanged()
 }
 
 /**

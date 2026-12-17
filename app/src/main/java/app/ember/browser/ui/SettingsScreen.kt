@@ -43,7 +43,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     /** Values may have changed while another tab was in front: rebuild from Prefs. */
     override fun onShow() {
-        if (::col.isInitialized) build()
+        if (::col.isInitialized) { c = Kit.Colors(this); build() }
         if (statusListener == null) {
             val l = { if (::col.isInitialized) build() }
             statusListener = l
@@ -193,33 +193,38 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     // ------------------------------------------------------------------ pickers (bottom sheets)
 
-    /** Glass clarity slider (Glass theme only, like Ardia): live preview, applies on release. */
+    /** Glass clarity slider (Glass theme only): live preview, applies live on release. */
     private fun clarityRow() {
         val g = group!!
         if (g.childCount > 0) g.addView(View(this).apply { setBackgroundColor(c.line) },
             LinearLayout.LayoutParams(-1, 1).apply { marginStart = dpi(72f); marginEnd = dpi(18f) })
         val r = LinearLayout(this).apply {
-            gravity = Gravity.CENTER_VERTICAL; minimumHeight = dpi(60f)
-            setPadding(dpi(16f), dpi(6f), dpi(14f), dpi(6f))
+            orientation = LinearLayout.VERTICAL
+            setPadding(dpi(16f), dpi(10f), dpi(14f), dpi(4f))
         }
-        r.addView(Kit.tile(this, R.drawable.ic_palette, c.raised, 30f, 8f, c.ink), LinearLayout.LayoutParams(dpi(40f), dpi(30f)))
+        val head = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+        head.addView(Kit.tile(this, R.drawable.ic_palette, c.raised, 30f, 8f, c.ink), LinearLayout.LayoutParams(dpi(40f), dpi(30f)))
         val texts = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), 0, dpi(8f), 0) }
         texts.addView(Kit.text(this, "Glass clarity", 16.5f, c.ink, Kit.MEDIUM))
         val value = Kit.text(this, "${Prefs.glassClarity}%", 13f, c.soft)
         texts.addView(value, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(3f) })
-        r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        // preview pill: dark tint follows the slider live (see Palette)
+        head.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+        // preview pill: dark tint + reflection follow the slider live (see Palette)
         fun previewBg(clarity: Int) = Glass(dp(1f), rim = true, clarity = clarity).apply {
             setColor(Palette.glassClear(clarity)); cornerRadius = dp(16f)
         }
         val preview = Kit.text(this, "Aa", 14f, Color.WHITE, Kit.FUNKY).apply {
             gravity = Gravity.CENTER; background = previewBg(Prefs.glassClarity)
         }
-        r.addView(preview, LinearLayout.LayoutParams(dpi(54f), dpi(32f)).apply { marginEnd = dpi(10f) })
+        head.addView(preview, LinearLayout.LayoutParams(dpi(54f), dpi(32f)))
+        r.addView(head, LinearLayout.LayoutParams(-1, -2))
         val seek = android.widget.SeekBar(this).apply {
             max = 100; progress = Prefs.glassClarity
+            contentDescription = "Glass clarity"
             progressTintList = android.content.res.ColorStateList.valueOf(Kit.sky()[1])
+            progressBackgroundTintList = android.content.res.ColorStateList.valueOf(0x33FFFFFF)
             thumbTintList = android.content.res.ColorStateList.valueOf(Color.WHITE)
+            setPadding(dpi(10f), 0, dpi(10f), 0)  // thumb never clips at 0 / 100
             setOnSeekBarChangeListener(object : android.widget.SeekBar.OnSeekBarChangeListener {
                 override fun onProgressChanged(sb: android.widget.SeekBar?, p: Int, fromUser: Boolean) {
                     if (!fromUser) return
@@ -228,11 +233,15 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 override fun onStartTrackingTouch(sb: android.widget.SeekBar?) {}
                 override fun onStopTrackingTouch(sb: android.widget.SeekBar?) {
                     val p = sb?.progress ?: return
-                    if (p != Prefs.glassClarity) { Prefs.glassClarity = p; EmberApp.applyTheme(this@SettingsScreen); host.screenThemeChanged() }
+                    if (p == Prefs.glassClarity) return
+                    Prefs.glassClarity = p; EmberApp.applyTheme(this@SettingsScreen)
+                    host.screenClarityChanged()  // pill + home follow now, no recreate
+                    // rebuild this screen with the new group tint, scroll kept (build does)
+                    post { c = Kit.Colors(this@SettingsScreen); build() }
                 }
             })
         }
-        r.addView(seek, LinearLayout.LayoutParams(dpi(110f), -2))
+        r.addView(seek, LinearLayout.LayoutParams(-1, dpi(48f)).apply { marginStart = dpi(46f) })
         g.addView(r)
     }
 

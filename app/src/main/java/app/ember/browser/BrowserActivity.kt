@@ -2533,6 +2533,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
     override fun screenThemeChanged() { saveTabs(); recreate() }
 
+    /** Glass clarity slider released: repaint pill + home in place (a full recreate
+     *  for one tint step flickered and reset the Settings scroll). Other internal
+     *  screens are dropped so they rebuild with the new tint when next shown. */
+    override fun screenClarityChanged() {
+        themeVersion = Palette.version  // onResume must not recreate for this
+        island.refreshGlass()
+        updateIsland()
+        tabs.forEach { t ->
+            if (t !== current) t.screen = null
+            if (t.isHome) t.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
+        }
+    }
+
     /** An Orion page's icon, as a bitmap for the pill and the tab cards. */
     private val internalIcons = HashMap<String, Bitmap>()
     private fun internalIcon(name: String): Bitmap = internalIcons.getOrPut(name) {

@@ -59,10 +59,10 @@ object Prefs {
             .getOrDefault(Theme.BLACK)
         set(v) = p.edit().putString("theme", v.name).apply()
 
-    /** Glass theme clarity 0..100: higher = lighter tint + stronger lens warp, safe band only. */
+    /** Glass theme clarity 0..100: higher = lighter opaque tint + stronger drawn reflection. */
     var glassClarity: Int
         get() = p.getInt("glassClarity", 50).coerceIn(0, 100)
-        set(v) = p.edit().putInt("glassClarity", v.coerceIn(0, 100)).apply()
+        set(v) { p.edit().putInt("glassClarity", v.coerceIn(0, 100)).commit() }
 
     /** How often each quick action was used, so favourites come first. */
     fun cmdUses(id: String) = p.getInt("cmd_$id", 0)

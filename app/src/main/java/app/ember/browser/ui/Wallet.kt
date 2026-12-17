@@ -399,6 +399,10 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     // ================================================================== show / dismiss / modes
 
     fun show(list: List<CardInfo>, current: Long, savedPages: List<SavedInfo> = emptyList()) {
+        if (Palette.glass) {  // clarity may have moved since init baked these
+            savedBtn.background = Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(19f) }
+            bottom.getChildAt(0)?.background = Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(26f) }
+        }
         val gen = ++generation
         showing = true
         animate().cancel() // a dismiss still fading out must not hide this deck (its end-action is gen-guarded too)

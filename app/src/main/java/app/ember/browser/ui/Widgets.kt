@@ -66,8 +66,11 @@ object Palette {
      * strength (Glass drawable) only. The edge is a fixed hairline at every
      * setting, never a bright band. 0 = darkest smoked glass; 100 = lightest.
      */
-    private fun tintChan(c: Int, lo: Int, hi: Int): Int {
-        val f = c.coerceIn(0, 100) / 100f; return (lo + (hi - lo) * f * f).toInt()
+    // Piecewise linear through the 50 look: the old f*f curve made the whole
+    // lower half of the slider nearly invisible (0 vs 50 differed by ~5/255).
+    private fun tintChan(c: Int, lo: Int, mid: Int, hi: Int): Int {
+        val v = c.coerceIn(0, 100)
+        return if (v <= 50) lo + (mid - lo) * v / 50 else mid + (hi - mid) * (v - 50) / 50
     }
     /**
      * Dark material for surfaces floating over a page (island pill, bubble, plus):
@@ -75,12 +78,12 @@ object Palette {
      * clarity, on any page. Stacked tab cards keep [glassCard]'s darker band.
      */
     // Netvio glaze hue; lightness rises with clarity so the slider reads clearly
-    fun glassClear(c: Int = clarity): Int = argb(1f, tintChan(c, 14, 34), tintChan(c, 16, 38), tintChan(c, 22, 50))
+    fun glassClear(c: Int = clarity): Int = argb(1f, tintChan(c, 8, 19, 38), tintChan(c, 9, 21, 43), tintChan(c, 13, 29, 56))
     /** Expanded pill faces + sheets + peek: the darkest band — menus and text
      *  fields sit on it; fully opaque, page text behind is gone entirely. */
-    fun glassBig(c: Int = clarity): Int = argb(1f, tintChan(c, 15, 30), tintChan(c, 17, 34), tintChan(c, 24, 44))
-    fun glassCard(c: Int = clarity): Int = argb(1f, tintChan(c, 18, 26), tintChan(c, 20, 29), tintChan(c, 27, 38))
-    fun glassIncog(c: Int = clarity) = argb(1f, tintChan(c, 32, 48), tintChan(c, 23, 38), tintChan(c, 44, 80))
+    fun glassBig(c: Int = clarity): Int = argb(1f, tintChan(c, 9, 18, 34), tintChan(c, 10, 21, 38), tintChan(c, 14, 29, 50))
+    fun glassCard(c: Int = clarity): Int = argb(1f, tintChan(c, 11, 20, 30), tintChan(c, 12, 22, 33), tintChan(c, 16, 29, 44))
+    fun glassIncog(c: Int = clarity) = argb(1f, tintChan(c, 24, 36, 54), tintChan(c, 16, 26, 44), tintChan(c, 34, 53, 90))
     /** The one glass edge: a thin uniform hairline, same at every clarity. */
     const val EDGE = 0x33FFFFFF
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
@@ -178,7 +181,10 @@ fun View.clipRound(radiusPx: Float) {
  * page. Light styles get a hairline border instead.
  */
 class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, private val border: Int = Palette.BORDER,
-            private val clarity: Int = Palette.clarity) : GradientDrawable() {
+            clarity: Int = Palette.clarity) : GradientDrawable() {
+    /** Slider value this surface was drawn for; live surfaces update it in place. */
+    var clarity: Int = clarity
+        set(v) { if (field != v) { field = v; invalidateSelf() } }
     private val edge = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
         style = android.graphics.Paint.Style.STROKE; strokeWidth = rimPx
     }
@@ -210,9 +216,9 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
             }
         }
         // Drawn reflection: a soft cool gradient from the top, gone by mid-height.
-        // Strength follows the clarity slider in a safe band (alpha 8..30 of 255) —
-        // a liquid sheen of colour, never a glare band, never sampled page content.
-        val top = (8 + 22 * clarity.coerceIn(0, 100) / 100f).toInt()
+        // Strength follows the clarity slider in a safe band (alpha 4..34 of 255,
+        // 19 at the default 50) — a liquid sheen, never a glare band, never sampled.
+        val top = (4 + 30 * clarity.coerceIn(0, 100) / 100f).toInt()
         refl.shader = android.graphics.LinearGradient(0f, rf.top, 0f, rf.top + rf.height() * 0.55f,
             intArrayOf(Color.argb(top, 196, 206, 226), Color.argb(top / 3, 196, 206, 226), 0),
             floatArrayOf(0f, 0.45f, 1f), android.graphics.Shader.TileMode.CLAMP)

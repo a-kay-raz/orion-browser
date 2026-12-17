@@ -1099,6 +1099,18 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         card.invalidate()
     }
 
+    /** Glass clarity changed: every live Glass surface takes the new reflection
+     *  strength; fills are recoloured by setSite/tintCard via updateIsland. */
+    fun refreshGlass() {
+        if (!Palette.glass) return
+        fun walk(v: View) {
+            (v.background as? Glass)?.clarity = Palette.clarity
+            if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
+        }
+        walk(this)  // card, bubble, plus and the address field all live under the island
+        card.invalidate(); bubble.invalidate(); plus.invalidate()
+    }
+
     fun setLoading(on: Boolean) { card.loading = on }
 
     /** Page loading: a light wash of the site's colour fills the pill left to right (downloads win). */
