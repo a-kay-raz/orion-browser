@@ -542,7 +542,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val light = Palette.walletLight
         val row = LinearLayout(context).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.SOLID); cornerRadius = dp(Kit.R_SAVED) }
+            // dark card material, not the clear pill tint: shelf rows stack (overlap rule)
+            background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.glassCard()); cornerRadius = dp(Kit.R_SAVED) }
                 else GradientDrawable().apply { setColor(if (light) Color.WHITE else 0xFF1C1C1E.toInt()); cornerRadius = dp(Kit.R_SAVED) }
             clipRound(dp(Kit.R_SAVED))
             setPadding(dpi(14f), 0, dpi(16f), 0)

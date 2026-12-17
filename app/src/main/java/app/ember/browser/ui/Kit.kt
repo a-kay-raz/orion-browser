@@ -141,9 +141,9 @@ object Kit {
         val dark = night(c)
         val paper = Palette.theme == Theme.PAPER
         val glass = Palette.theme == Theme.GLASS
-        // Glass: smoked clear tint on pure black; clarity drives its lightness and
-        // opacity (Palette.glassCard, 90-98% opaque), so a group/card over other
-        // content never lets the text behind it read through.
+        // Glass groups/cards: dark card material (Palette.glassCard, 90-98% opaque),
+        // so a group/card over other content never lets the text behind it read
+        // through. Only floating surfaces (pill, sheets) use the clear tint.
         private val tint = Palette.glassCard()
         val bg = when { glass -> 0xFF000000.toInt(); dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
         val card = when { glass -> tint; dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
@@ -355,7 +355,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
-            setDimAmount(if (col.glass) 0.55f else 0.45f)  // Glass: dim does the separation, no blur
+            setDimAmount(if (col.glass) 0.35f else 0.45f)  // Glass: light dim, the clear sheet shows the page through it
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             // No blur-behind in Glass: blurred backdrop is the frosted look. The dark
             // clear tint + dim carry it. Other themes keep their backdrop blur.

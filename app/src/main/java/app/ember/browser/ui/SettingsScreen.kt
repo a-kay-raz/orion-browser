@@ -211,7 +211,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         r.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         // preview pill: tint lightness + rim follow the slider live (see Palette)
         fun previewBg(clarity: Int) = Glass(dp(1f), rim = true, clarity = clarity).apply {
-            setColor(Palette.glassSolid(clarity)); cornerRadius = dp(16f)
+            setColor(Palette.glassClear(clarity)); cornerRadius = dp(16f)
         }
         val preview = Kit.text(this, "Aa", 14f, Color.WHITE, Kit.FUNKY).apply {
             gravity = Gravity.CENTER; background = previewBg(Prefs.glassClarity)
@@ -243,7 +243,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         Theme.values().forEach { t ->
             val sw = when (t) {
                 Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt()
-                Theme.PAPER -> 0xFFE9D8B4.toInt(); Theme.GLASS -> Palette.glassSolid(Prefs.glassClarity)
+                Theme.PAPER -> 0xFFE9D8B4.toInt(); Theme.GLASS -> Palette.glassClear(Prefs.glassClarity)
             }
             s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme) {
                 if (t != Prefs.theme) { Prefs.theme = t; EmberApp.applyTheme(this); host.screenThemeChanged() }

@@ -129,6 +129,51 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             elevation = c.dp(8f)
         }
 
+        /**
+         * Backdrop lens (Glass only): a throttled sample of the page behind the pill,
+         * drawn under the clear tint with an AGSL shader that warps the sample near
+         * the edges — the wavy refraction in the reference screenshot. Null (capture
+         * failed / big face / other theme) just means clear tint over the live page:
+         * still see-through, never blank, never a crash.
+         */
+        var backdrop: Bitmap? = null
+        private val lensPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private var lensShader: android.graphics.Shader? = null
+        private val lensPath = Path(); private val lensRect = RectF()
+
+        override fun draw(c: Canvas) {
+            val bmp = backdrop
+            if (bmp != null && !bmp.isRecycled && Palette.glass && width > 0 && height > 0) {
+                lensRect.set(0f, 0f, width.toFloat(), height.toFloat())
+                lensPath.reset()
+                val r = bg.cornerRadius.coerceAtMost(height / 2f)
+                lensPath.addRoundRect(lensRect, r, r, Path.Direction.CW)
+                c.save(); c.clipPath(lensPath)
+                runCatching {
+                    if (android.os.Build.VERSION.SDK_INT >= 33) {
+                        val sh = (lensShader as? android.graphics.RuntimeShader) ?: android.graphics.RuntimeShader(LENS_AGSL).also { lensShader = it }
+                        val bs = android.graphics.BitmapShader(bmp, android.graphics.Shader.TileMode.CLAMP, android.graphics.Shader.TileMode.CLAMP)
+                        bs.setLocalMatrix(android.graphics.Matrix().apply {
+                            setScale(width.toFloat() / bmp.width, height.toFloat() / bmp.height)
+                        })
+                        sh.setInputShader("image", bs)
+                        sh.setFloatUniform("size", width.toFloat(), height.toFloat())
+                        sh.setFloatUniform("strength", dp(9f) * (0.45f + Palette.clarity / 100f))
+                        sh.setFloatUniform("dark", 0.88f)
+                        lensPaint.shader = sh; lensPaint.colorFilter = null
+                        c.drawRect(lensRect, lensPaint)
+                    } else {
+                        // Pre-13: the same sample, undistorted and slightly darkened.
+                        lensPaint.shader = null
+                        lensPaint.colorFilter = android.graphics.LightingColorFilter(0xE0E0E0, 0)
+                        c.drawBitmap(bmp, null, lensRect, lensPaint)
+                    }
+                }.onFailure { backdrop = null }
+                c.restore()
+            }
+            super.draw(c)
+        }
+
         fun applySize() {
             val lp = layoutParams ?: return
             lp.width = curW.toInt(); lp.height = curH.toInt()
@@ -200,6 +245,77 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     val card = Card(ctx)
+
+    /** The page container behind the pill, for the Glass backdrop lens sample. */
+    private var backdropView: View? = null
+    private var backdropBmp: Bitmap? = null
+    private var backdropBroken = false
+    fun setBackdropView(v: View) { backdropView = v; scheduleBackdrop(60) }
+
+    private val backdropTick = object : Runnable {
+        override fun run() {
+            captureBackdrop()
+            // Throttled, never per-frame: the sample only has to keep up with a
+            // resting pill; while scrolling it trails by under a second.
+            if (isAttachedToWindow) main.postDelayed(this, if (Palette.glass) 650 else 2000)
+        }
+    }
+    private fun scheduleBackdrop(delayMs: Long) {
+        main.removeCallbacks(backdropTick); main.postDelayed(backdropTick, delayMs)
+    }
+
+    override fun onAttachedToWindow() { super.onAttachedToWindow(); scheduleBackdrop(120) }
+    override fun onDetachedFromWindow() {
+        main.removeCallbacks(backdropTick)
+        card.backdrop = null; backdropBmp?.recycle(); backdropBmp = null
+        super.onDetachedFromWindow()
+    }
+
+    /**
+     * Sample just the pill's own rectangle of the page (at a third of the size) by
+     * drawing the page container into a small bitmap, clipped and translated so only
+     * that strip rasterises. Drawing a WebView into a software canvas can come back
+     * blank on some builds (video surfaces especially), so the sample is validated:
+     * an all-transparent capture is discarded and the pill keeps its clear tint over
+     * the live page. Any failure disables sampling for the session — fallback, not
+     * a crash or a blank pill.
+     */
+    private fun captureBackdrop() {
+        val src = backdropView ?: return
+        if (backdropBroken || !Palette.glass || face.big || !isShown || card.width == 0 || card.height == 0) {
+            if (card.backdrop != null) { card.backdrop = null; card.invalidate() }
+            return
+        }
+        runCatching {
+            val bw = (card.width / 3).coerceAtLeast(1); val bh = (card.height / 3).coerceAtLeast(1)
+            var bmp = backdropBmp
+            if (bmp == null || bmp.isRecycled || bmp.width != bw || bmp.height != bh) {
+                bmp?.recycle()
+                bmp = Bitmap.createBitmap(bw, bh, Bitmap.Config.ARGB_8888)
+                backdropBmp = bmp
+            }
+            bmp.eraseColor(Color.TRANSPARENT)
+            val cl = IntArray(2); val sl = IntArray(2)
+            card.getLocationInWindow(cl); src.getLocationInWindow(sl)
+            val canvas = Canvas(bmp)
+            canvas.scale(bw.toFloat() / card.width, bh.toFloat() / card.height)
+            canvas.translate(-(cl[0] - sl[0]).toFloat(), -(cl[1] - sl[1]).toFloat())
+            src.draw(canvas)
+            // Validate: a blank capture (all transparent) is no sample at all.
+            var opaque = false
+            var y = 0
+            while (y < bh && !opaque) {
+                var x = 0
+                while (x < bw) { if (Color.alpha(bmp.getPixel(x, y)) > 8) { opaque = true; break }; x += 4 }
+                y += 2
+            }
+            card.backdrop = if (opaque) bmp else null
+            card.invalidate()
+        }.onFailure {
+            backdropBroken = true; card.backdrop = null; card.invalidate()
+        }
+    }
+
     private val brL = BracketView(ctx, true)
     private val brR = BracketView(ctx, false)
     private val bubbleRing = RingView(ctx)
@@ -240,6 +356,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         visibility = INVISIBLE
     }
     private val navTile = FrameLayout(ctx).apply {
+        // The selected-item glass bubble of the reference bar, around the back arrow.
+        if (Palette.glass) background = Glass(ctx.dp(1f), rim = true).apply {
+            setColor(Palette.RAISED); cornerRadius = ctx.dp(TILE_H / 2)
+        }
         addView(navBack, FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
         addView(slotExtra, FrameLayout.LayoutParams(-1, -1))
     }
@@ -270,7 +390,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val mediaSub = label(11f, Palette.SOFT, true)
     private val playIcon = icon(R.drawable.ic_pause, 18f)
     private val playBtn = FrameLayout(ctx).apply {
-        background = rounded(Palette.RAISED, dp(15f))
+        background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.RAISED); cornerRadius = dp(15f) }
+            else rounded(Palette.RAISED, dp(15f))
         addView(playIcon, FrameLayout.LayoutParams(dpi(15f), dpi(15f), Gravity.CENTER))
         layoutParams = LayoutParams(dpi(30f), dpi(30f))
     }
@@ -1011,8 +1132,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /**
      * The page behind the pill (computed background, read on page finish). Kept as the
-     * call site's hook: Glass is smoked tint now (~88-97% opaque near-black), so the pill
-     * and its white ink read the same on light and dark pages and no flip is needed.
+     * call site's hook: Glass is a clear dark tint over the page, white ink reads on
+     * both light and dark pages through it, so no flip is needed.
      */
     fun setPageBg(@Suppress("UNUSED_PARAMETER") c: Int?) {}
 
@@ -1027,7 +1148,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
         for (r in arrayOf(slotRing, bubbleRing)) { r.ink = ink; r.trackColor = raised }
-        // smoked glass always takes the bright specular rim, whatever page is behind it
+        // clear glass always takes the bright specular rim, whatever page is behind it
         card.bg.darkRim = false; addrBg.darkRim = false
         (bubble.background as? Glass)?.darkRim = false
         (plus.background as? Glass)?.darkRim = false
@@ -1036,7 +1157,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         refreshProgressColor()  // wash follows the ink flip, no stale colour on light pages
     }
 
-    /** Pill fill: the palette surface as-is (smoked tint needs no page-dependent boost). */
+    /** Pill fill: clear tint at rest, darker glassBig while expanded (face.big). */
     private fun pillFill(big: Boolean = false): Int =
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 
@@ -1544,6 +1665,27 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         const val TILE_W = 60f
         /** Title's left edge: past the logo tile plus a breath. */
         const val TEXT_L = 5f + TILE_W + 10f
+        /** Edge refraction for the backdrop lens: sample offset grows toward the rim. */
+        const val LENS_AGSL = """
+            uniform shader image;
+            uniform float2 size;
+            uniform float strength;
+            uniform float dark;
+            half4 main(float2 xy) {
+                float e = min(min(xy.x, size.x - xy.x), min(xy.y, size.y - xy.y));
+                float t = 1.0 - clamp(e / (size.y * 0.42), 0.0, 1.0);
+                t = t * t;
+                float2 dir = xy - size * 0.5;
+                float2 off = dir / max(length(dir), 1.0) * t * strength;
+                float2 p = xy + off;
+                half4 c = image.eval(p) * 0.5
+                    + image.eval(p + float2(2.0, 0.0)) * 0.25
+                    + image.eval(p - float2(2.0, 0.0)) * 0.25;
+                half r = image.eval(p + off * 0.18).r;
+                half b = image.eval(p - off * 0.18).b;
+                return half4(half3(r, c.g, b) * dark, 1.0);
+            }
+        """
     }
 
 }

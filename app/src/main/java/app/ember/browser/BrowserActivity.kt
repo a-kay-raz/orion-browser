@@ -169,6 +169,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         fullscreen = findViewById(R.id.fullscreen)
 
         island = Island(this, this)
+        island.setBackdropView(webContainer)  // Glass pill refracts the page behind it
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         wallet = Wallet(this, this)
         wallet.elevation = resources.displayMetrics.density * 14
