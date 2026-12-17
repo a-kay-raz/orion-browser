@@ -93,8 +93,12 @@ class Peek(
     fun show() {
         Haptics.open(this)
         scrim.animate().alpha(1f).setDuration(220).start()
+        // Hidden until the post below parks it: otherwise the card flashed
+        // one frame at its final position before jumping down to spring up.
+        card.alpha = 0f
         card.post {
             card.translationY = card.height * 0.55f; card.scaleX = 0.9f; card.scaleY = 0.9f
+            card.alpha = 1f
             card.spring(Spring.TY, 0f, Spring.SOFT, 0.8f)
             card.spring(Spring.SCALE_X, 1f, Spring.SOFT, 0.8f); card.spring(Spring.SCALE_Y, 1f, Spring.SOFT, 0.8f)
         }

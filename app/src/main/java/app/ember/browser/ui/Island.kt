@@ -1156,7 +1156,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         walk(this)  // card, bubble, plus and the address field all live under the island
         cardBackdrop.applyClarity(); bubbleBackdrop.applyClarity(); plusBackdrop.applyClarity()
-        cardBackdrop.alpha = backdropAlpha(); bubbleBackdrop.alpha = backdropAlpha(); plusBackdrop.alpha = backdropAlpha()
+        cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = backdropAlpha(); plusBackdrop.targetAlpha = backdropAlpha()
         card.invalidate(); bubble.invalidate(); plus.invalidate()
     }
 
@@ -1205,10 +1205,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val pr = dp(PILL_H / 2)
             bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
             plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+            // Strength first, so a first frame fades to the right alpha.
+            // Hidden bubble/plus keep their last frame: clearing them made
+            // the backdrop pop back in when they reappeared.
+            cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = backdropAlpha(); plusBackdrop.targetAlpha = backdropAlpha()
             backdropActive = cardBackdrop.setSample(sample, card)
-            bubbleBackdrop.setSample(if (bubble.isShown) sample else null, bubble)
-            plusBackdrop.setSample(if (plus.isShown && plus.alpha > 0.5f) sample else null, plus)
-            cardBackdrop.alpha = backdropAlpha(); bubbleBackdrop.alpha = backdropAlpha(); plusBackdrop.alpha = backdropAlpha()
+            if (bubble.isShown) bubbleBackdrop.setSample(sample, bubble)
+            if (plus.isShown && plus.alpha > 0.5f) plusBackdrop.setSample(sample, plus)
             KyantGlass.release(sample)
             if (backdropDirty) {
                 backdropDirty = false
@@ -1224,7 +1227,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (downloadOn) return
         if (p in 1..99) {
             main.removeCallbacks(idleFillOut)
-            if (idleFill.p == 0f) { idleFill.animate().cancel(); idleFill.alpha = 0.62f }
+            // A fade-out from the last load may still be running: cancel it
+            // (and its reset end action) or the fill vanishes mid-load.
+            idleFill.animate().cancel(); idleFill.animate().withEndAction(null)
+            idleFill.alpha = 0.62f
             idleFill.animateTo(p / 100f)
         } else if (idleFill.p > 0f) { idleFill.animateTo(1f); main.removeCallbacks(idleFillOut); main.postDelayed(idleFillOut, 280) }
     }
@@ -1270,7 +1276,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val inV = if (to == 0) navBack else slotExtra
         outV?.animate()?.cancel()
         outV?.animate()?.scaleX(0.2f)?.scaleY(0.2f)?.alpha(0f)?.setDuration(150)
-            ?.withEndAction { outV.visibility = INVISIBLE; outV.scaleX = 1f; outV.scaleY = 1f }?.start()
+            // Guarded: a rapid morph back must not let this end action hide
+            // the icon that just came back.
+            ?.withEndAction { if (slot == to) { outV.visibility = INVISIBLE; outV.scaleX = 1f; outV.scaleY = 1f } }?.start()
         inV.animate().cancel()
         inV.visibility = VISIBLE; inV.alpha = 0f; inV.scaleX = 0.2f; inV.scaleY = 0.2f
         inV.animate().scaleX(1f).scaleY(1f).alpha(1f).setStartDelay(if (outV != null) 90 else 0).setDuration(380)
@@ -1332,6 +1340,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         // the pill itself fills up with the site's colour as the file comes in, then fades away
         if (name != null) {
             main.removeCallbacks(idleFillOut)
+            idleFill.animate().cancel(); idleFill.animate().withEndAction(null); idleFill.alpha = 1f
             if (!was) {
                 if (readingMini) { readingMini = false; if (!face.big && face != Face.FLASH) setFace(Face.IDLE) }
                 idleFill.animate().cancel(); idleFill.alpha = 1f; idleFill.p = 0f

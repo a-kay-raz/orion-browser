@@ -258,14 +258,32 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     var radii = FloatArray(4)
         set(v) { if (!v.contentEquals(field)) { field = v; applyEffect(); invalidate() } }
     private var sample: Bitmap? = null
+    // Double buffer: the next frame is drawn into [spare] while [sample] is
+    // still on screen, then swapped in one step — the displayed bitmap is
+    // never mutated or recycled under the GPU, so no torn/blank frame.
+    private var spare: Bitmap? = null
     private val clip = Path()
     private val rf = RectF()
     // The effect chain (incl. the lens RuntimeShader) is built once per
-    // size/clarity/radii, not per captured frame: at scroll cadence a fresh
-    // shader per frame is the jank, not the capture.
+    // clarity, not per captured frame: at scroll cadence a fresh shader per
+    // frame is the jank, not the capture. Size/radii-only changes (the pill
+    // morphing) keep the old effect and rebuild once the size settles —
+    // swapping the RenderEffect mid-morph flashed one unblurred frame.
     private var effect: android.graphics.RenderEffect? = null
     private var effectKey = ""
+    private var effectClarity = -1
     private var effectApplied = false
+    private var effectForce = false
+    private val effectSettle = Runnable { effectForce = true; applyEffect() }
+
+    /** Backdrop strength the island wants; the view fades to it on first
+     *  show instead of popping over the drawn tint. */
+    var targetAlpha = 1f
+        set(v) {
+            field = v
+            if (active && !fadingIn) alpha = v
+        }
+    private var fadingIn = false
 
     init {
         scaleType = ScaleType.FIT_XY
@@ -275,34 +293,50 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
 
     val active get() = visibility == VISIBLE && sample != null
 
-    /** Show the part of [s] under [v], blurred, reusing this view's bitmap
-     *  when the crop size is unchanged; false = keep drawn glass. */
+    /** Show the part of [s] under [v], blurred. A failed/blank capture or a
+     *  crop that misses during the pill morph keeps the last good frame on
+     *  screen (stretched by FIT_XY) instead of flashing the drawn tint;
+     *  only [clear] (incognito, theme off, detach) hides it. */
     fun setSample(s: KyantGlass.Sample?, v: View): Boolean {
         val region = s?.region(v)
-        if (s == null || region == null || !KyantGlass.supported) { clear(); return false }
-        var bmp = sample
+        if (s == null || region == null || !KyantGlass.supported) return active
+        var bmp = spare
         if (bmp == null || bmp.isRecycled || bmp.width != region.width() || bmp.height != region.height()) {
             bmp?.recycle()
             bmp = runCatching {
                 Bitmap.createBitmap(region.width(), region.height(), Bitmap.Config.ARGB_8888)
-            }.getOrNull() ?: run { sample = null; clear(); return false }
-            sample = bmp
-            setImageBitmap(bmp)
+            }.getOrNull() ?: run { spare = null; return active }
         }
         Canvas(bmp).drawBitmap(s.bmp, region, Rect(0, 0, bmp.width, bmp.height), null)
+        // Swap only once the new frame is fully drawn.
+        val wasActive = active
+        spare = sample
+        sample = bmp
+        setImageBitmap(bmp)
         visibility = VISIBLE
         applyEffect()
+        if (!wasActive) {
+            // First frame fades in over the drawn tint, no pop.
+            animate().cancel()
+            alpha = 0f; fadingIn = true
+            animate().alpha(targetAlpha).setDuration(140)
+                .withEndAction { fadingIn = false; alpha = targetAlpha }.start()
+        } else if (!fadingIn) alpha = targetAlpha
         invalidate()
         return true
     }
 
     fun clear() {
+        animate().cancel(); fadingIn = false
+        removeCallbacks(effectSettle); effectForce = false
         val old = sample; sample = null
+        val sp = spare; spare = null
         setImageBitmap(null)
         if (Build.VERSION.SDK_INT >= 31) setRenderEffect(null)
         effectApplied = false
         visibility = GONE
         if (old != null && !old.isRecycled) old.recycle()
+        if (sp != null && !sp.isRecycled) sp.recycle()
     }
 
     /** Slider moved: blur/lens strength follows without a new capture. */
@@ -318,9 +352,20 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
         if (!KyantGlass.supported || width == 0 || height == 0) return
         val key = "$width/$height/${Palette.clarity}/${radii.joinToString()}"
         if (key != effectKey) {
-            effectKey = key
-            effect = KyantGlass.effect(context, Palette.clarity, width, height, radii)
-            effectApplied = false
+            if (effect != null && Palette.clarity == effectClarity && !effectForce) {
+                // Only the size/radii moved (pill morph): keep the current
+                // effect on screen and rebuild once the size settles, so
+                // the swap never flashes an unblurred frame mid-morph.
+                removeCallbacks(effectSettle)
+                postDelayed(effectSettle, 140)
+            } else {
+                removeCallbacks(effectSettle)
+                effectForce = false
+                effectKey = key
+                effectClarity = Palette.clarity
+                effect = KyantGlass.effect(context, Palette.clarity, width, height, radii)
+                effectApplied = false
+            }
         }
         if (!effectApplied) { setRenderEffect(effect); effectApplied = true }
     }

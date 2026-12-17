@@ -387,15 +387,20 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         // never double-counts: frame behind the bar -> inset is the bar height; frame
         // already above it (pre-30) -> inset is 0 and bottomPad alone is the gap.
         // Side insets cover a landscape side nav bar / cutout; top padding is untouched.
-        root.setOnApplyWindowInsetsListener { v, ins ->
+        fun applyInsets(ins: WindowInsets) {
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = ins.getInsets(WindowInsets.Type.navigationBars() or WindowInsets.Type.displayCutout())
                 val ime = ins.getInsets(WindowInsets.Type.ime()).bottom
-                v.setPadding(sidePad + bars.left, v.paddingTop, sidePad + bars.right,
+                root.setPadding(sidePad + bars.left, root.paddingTop, sidePad + bars.right,
                     bottomPad + maxOf(bars.bottom, ime))
             }
-            ins
         }
+        root.setOnApplyWindowInsetsListener { _, ins -> applyInsets(ins); ins }
+        // Pre-apply the activity's insets so the first frame already has the
+        // final padding — waiting for the dialog's own inset pass resized
+        // the sheet once right after it appeared.
+        if (Build.VERSION.SDK_INT >= 30)
+            a.window?.decorView?.rootWindowInsets?.let { applyInsets(it) }
     }
 
     fun add(v: View, lp: LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2)) = apply { body.addView(v, lp) }
@@ -450,11 +455,16 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
 
     /** Springs up with a little overshoot, then its rows pop in one after another. */
     fun show() = apply {
-        d.show()
+        // Park the panel and rows BEFORE the window shows: setting this
+        // after d.show() flashed one frame at the final position, then the
+        // sheet jumped down and sprang up.
         panel.translationY = a.dp(420f)
-        panel.spring(Spring.TY, 0f, 320f, 0.72f)
         for (k in 0 until body.childCount) body.getChildAt(k).apply {
             alpha = 0f; translationY = a.dp(18f); scaleX = 0.94f; scaleY = 0.94f
+        }
+        d.show()
+        panel.spring(Spring.TY, 0f, 320f, 0.72f)
+        for (k in 0 until body.childCount) body.getChildAt(k).apply {
             animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).setStartDelay(90L + k * 35L).setDuration(380)
                 .setInterpolator(android.view.animation.OvershootInterpolator(1.8f)).start()
         }

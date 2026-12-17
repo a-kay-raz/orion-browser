@@ -612,9 +612,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandFaceChanged(face: Face) {
         val dim = face.big && face != Face.FIND
-        if (dim && scrim.visibility != View.VISIBLE) {
-            scrim.visibility = View.VISIBLE; scrim.animate().alpha(1f).setDuration(200).start()
-        } else if (!dim && scrim.visibility == View.VISIBLE) {
+        if (dim) {
+            // Reopening mid fade-out: drop the old end action, or it hid the
+            // scrim again under the open menu (dim flicker).
+            scrim.visibility = View.VISIBLE
+            scrim.animate().withEndAction(null).alpha(1f).setDuration(200).start()
+        } else if (scrim.visibility == View.VISIBLE) {
             scrim.animate().alpha(0f).setDuration(180).withEndAction { scrim.visibility = View.GONE }.start()
         }
         if (face == Face.ADDRESS) suggestions.commands = commands()
@@ -623,13 +626,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** One UI blurs what's behind an open panel. Android 12+ only; older phones just dim. */
     private var blurred = false
+    private var blurT = 0f
+    private var blurAnim: android.animation.ValueAnimator? = null
     private fun blurPage(on: Boolean) {
         if (Build.VERSION.SDK_INT < 31 || on == blurred) return
         blurred = on
-        android.animation.ValueAnimator.ofFloat(if (on) 0f else 1f, if (on) 1f else 0f).apply {
+        // One animator at a time, from the current radius: rapid open/close
+        // used to leave two animators fighting over the effect (blur pulse).
+        blurAnim?.cancel()
+        blurAnim = android.animation.ValueAnimator.ofFloat(blurT, if (on) 1f else 0f).apply {
             duration = if (on) 260 else 180
             addUpdateListener {
-                val r = dp(22) * (it.animatedValue as Float)
+                blurT = it.animatedValue as Float
+                val r = dp(22) * blurT
                 webContainer.setRenderEffect(if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP))
             }
             start()
@@ -2567,7 +2576,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         screenRequests[code] = s
         runCatching { startActivityForResult(i, code) }
     }
-    override fun screenThemeChanged() { saveTabs(); recreate() }
+    override fun screenThemeChanged() {
+        saveTabs()
+        // Recreate shows the theme's windowBackground first (white in light
+        // mode) — paint it the new theme's page colour so a dark theme
+        // doesn't flash white on the way in.
+        window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(
+            app.ember.browser.ui.Palette.WALLET_BG))
+        recreate()
+    }
 
     /** Glass clarity slider released: repaint the pill in place (a full recreate
      *  for one tint step flickered and reset the Settings scroll). The slider
