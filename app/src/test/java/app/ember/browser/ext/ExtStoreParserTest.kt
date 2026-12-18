@@ -63,4 +63,32 @@ class ExtStoreParserTest {
         assertEquals("1.3M installs", ExtStoreParser.formatInstallMeta("1331992 installs"))
         assertEquals("14.4k installs", ExtStoreParser.formatInstallMeta("14,397 installs"))
     }
+
+    @Test fun parsesAmoJsonAndCwsIds() {
+        val amo = """
+            {
+              "results": [
+                {
+                  "name": { "en-US": "Dark Reader" },
+                  "summary": { "en-US": "Dark mode for every website." },
+                  "url": "https://addons.mozilla.org/en-US/firefox/addon/darkreader/",
+                  "average_daily_users": 542000,
+                  "authors": [{ "name": "Alexander Shutau" }],
+                  "current_version": { "file": { "url": "https://addons.mozilla.org/firefox/downloads/file/123/darkreader.xpi" } }
+                }
+              ]
+            }
+        """.trimIndent()
+        val items = ExtStoreParser.parseAmoJson(amo)
+        assertEquals(1, items.size)
+        assertEquals(ExtStoreParser.StoreKey.AMO, items[0].store)
+        assertEquals("Dark Reader", items[0].title)
+        assertEquals("Alexander Shutau", items[0].author)
+        assertEquals("542k users", items[0].meta)
+        assertEquals("https://addons.mozilla.org/firefox/downloads/file/123/darkreader.xpi", items[0].installUrl)
+
+        val id = ExtStoreParser.extractCwsId("https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh?hl=en")
+        assertEquals("eimadpbcbfnmbkopoojfekhnkhdbieeh", id)
+        assertTrue(WebExtPkg.isPackageName(ExtStoreParser.cwsCrxDownloadUrl(id!!)))
+    }
 }

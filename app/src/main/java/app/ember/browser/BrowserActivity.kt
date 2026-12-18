@@ -2072,6 +2072,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
             app.ember.browser.ext.Extensions.intercept(req, t.incognito)?.let { return it }
+            app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito)?.let { return it }
             val r = Adblock.intercept(req, t.pageUrl) ?: return null
             t.blocked.incrementAndGet()
             sessionBlocked.incrementAndGet()

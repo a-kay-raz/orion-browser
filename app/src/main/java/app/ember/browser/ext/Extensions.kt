@@ -178,6 +178,8 @@ object Extensions {
     @Volatile private var loadedList: List<LoadedExt> = emptyList()
     @Volatile private var byId: Map<String, LoadedExt> = emptyMap()
     @Volatile private var bySecret: Map<String, LoadedExt> = emptyMap()
+    @Volatile private var dnrRulesNormal: List<WebExtDnr.Rule> = emptyList()
+    @Volatile private var dnrRulesIncog: List<WebExtDnr.Rule> = emptyList()
     private val processSecrets = ConcurrentHashMap<String, String>()
     private val attached = HashMap<WebView, AttachedState>()
     private val activeXhrs = ConcurrentHashMap<String, ActiveXhr>()
@@ -238,6 +240,18 @@ object Extensions {
         loadedList = list
         byId = idMap
         bySecret = secMap
+        val normalRules = ArrayList<WebExtDnr.Rule>()
+        val incogRules = ArrayList<WebExtDnr.Rule>()
+        for (ext in list) {
+            if (!ext.row.enabled || ext.kind != "webext") continue
+            val rs = ext.webExt?.dnrRulesets.orEmpty()
+            if (rs.isEmpty()) continue
+            val loaded = WebExtDnr.loadRulesForExtension(ext.row.id, File(File(extRoot, ext.row.id), "pkg"), rs)
+            normalRules += loaded
+            if (ext.row.incognito) incogRules += loaded
+        }
+        dnrRulesNormal = normalRules
+        dnrRulesIncog = incogRules
         WebExtBgHost.syncEnabled(list)
     }
 
@@ -713,6 +727,42 @@ object Extensions {
             val u = t.url
             (!t.incognito || ext.row.incognito) && u.startsWith("http") &&
                 ExtMeta.matchesUrl(u, ext.matches, ext.includes, ext.excludes, ext.excludeMatches)
+        }
+    }
+
+    /** Evaluate MV3 `declarativeNetRequest` static rules from enabled WebExtensions. */
+    fun interceptDnr(req: WebResourceRequest, pageUrl: String?, incognito: Boolean): WebResourceResponse? {
+        val rules = if (incognito) dnrRulesIncog else dnrRulesNormal
+        if (rules.isEmpty()) return null
+        val urlStr = req.url?.toString() ?: return null
+        if (!urlStr.startsWith("http://", true) && !urlStr.startsWith("https://", true)) return null
+        val resType = guessDnrResourceType(req, urlStr)
+        return when (val d = WebExtDnr.evaluate(rules, urlStr, pageUrl, resType)) {
+            is WebExtDnr.Decision.None, is WebExtDnr.Decision.Allow -> null
+            is WebExtDnr.Decision.Block -> emptyResp(204, "Blocked by Extension")
+            is WebExtDnr.Decision.Redirect -> WebResourceResponse(
+                "text/plain",
+                "utf-8",
+                307,
+                "Temporary Redirect",
+                mapOf("Location" to d.targetUrl, "Cache-Control" to "no-store"),
+                ByteArrayInputStream(ByteArray(0)),
+            )
+        }
+    }
+
+    private fun guessDnrResourceType(req: WebResourceRequest, urlStr: String): String {
+        if (req.isForMainFrame) return "main_frame"
+        val accept = req.requestHeaders?.entries?.firstOrNull { it.key.equals("Accept", true) }?.value.orEmpty().lowercase(Locale.US)
+        val path = urlStr.substringBefore('?').substringBefore('#').lowercase(Locale.US)
+        return when {
+            path.endsWith(".js") || path.endsWith(".mjs") -> "script"
+            path.endsWith(".css") || "text/css" in accept -> "stylesheet"
+            path.endsWith(".png") || path.endsWith(".jpg") || path.endsWith(".jpeg") || path.endsWith(".webp") || path.endsWith(".gif") || path.endsWith(".svg") || "image/" in accept -> "image"
+            path.endsWith(".woff2") || path.endsWith(".woff") || path.endsWith(".ttf") -> "font"
+            "text/html" in accept -> "sub_frame"
+            "application/json" in accept -> "xmlhttprequest"
+            else -> "other"
         }
     }
 

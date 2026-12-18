@@ -11,6 +11,8 @@ object ExtStoreParser {
         USERSTYLES("userstyles", "UserStyles", 0xFF9B6BFF.toInt()),
         OPENUSERJS("openuserjs", "OpenUserJS", 0xFFF59E0B.toInt()),
         GITHUB("github", "GitHub", 0xFF38BDF8.toInt()),
+        AMO("amo", "Firefox Add-ons", 0xFFFF7139.toInt()),
+        CWS("cws", "Chrome Store", 0xFF4285F4.toInt()),
     }
 
     data class StoreItem(
@@ -58,6 +60,55 @@ object ExtStoreParser {
         }
         return out
     }
+
+    /** Parse Mozilla Add-ons (AMO) v5 search JSON into StoreItems with direct `.xpi` install URLs. */
+    fun parseAmoJson(json: String): List<StoreItem> {
+        val root = runCatching { WebExtPkg.MiniJson.parse(json) }.getOrNull() as? Map<*, *> ?: return emptyList()
+        val arr = root["results"] as? List<*> ?: return emptyList()
+        val out = ArrayList<StoreItem>(arr.size)
+        for (entry in arr) {
+            val o = entry as? Map<*, *> ?: continue
+            val name = pickLocalized(o["name"]).trim()
+            val pageUrl = (o["url"] as? String)?.trim().orEmpty()
+            if (name.isEmpty() || pageUrl.isEmpty()) continue
+            val summary = pickLocalized(o["summary"]).trim()
+            val authors = o["authors"] as? List<*>
+            val author = ((authors?.firstOrNull() as? Map<*, *>)?.get("name") as? String)?.trim().orEmpty()
+            val users = (o["average_daily_users"] as? Number)?.toLong() ?: 0L
+            val curVer = o["current_version"] as? Map<*, *>
+            val fileObj = curVer?.get("file") as? Map<*, *>
+            val xpiUrl = (fileObj?.get("url") as? String)?.trim()?.takeIf { it.startsWith("https://", true) }
+            out += StoreItem(
+                store = StoreKey.AMO,
+                title = name,
+                description = summary,
+                author = author,
+                meta = if (users > 0) "${formatCount(users)} users" else "",
+                badge = "XPI",
+                pageUrl = pageUrl,
+                installUrl = xpiUrl,
+            )
+        }
+        return out
+    }
+
+    private fun pickLocalized(raw: Any?): String = when (raw) {
+        is String -> raw
+        is Map<*, *> -> (raw["en-US"] as? String)?.takeIf(String::isNotBlank)
+            ?: raw.values.firstNotNullOfOrNull { (it as? String)?.takeIf(String::isNotBlank) }.orEmpty()
+        else -> ""
+    }
+
+    /** Extract the 32-char extension ID from a Chrome Web Store detail URL. */
+    fun extractCwsId(url: String): String? {
+        val m = Regex("""chromewebstore\.google\.com/detail/(?:[^/]+/)?([a-p]{32})(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
+            .find(url)
+        return m?.groupValues?.get(1)?.lowercase()
+    }
+
+    /** Direct CRX3 download endpoint for a Chrome Web Store extension ID. */
+    fun cwsCrxDownloadUrl(extId: String): String =
+        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=134.0&acceptformat=crx3&x=id%3D${extId}%26installsource%3Dondemand%26uc"
 
     /** Parse `userstyles.world` SSR listing HTML (`/explore` or `/search?q=...`) directly into StoreItems. */
     fun parseUserStylesHtml(html: String, limit: Int = 25): List<StoreItem> {
@@ -183,6 +234,8 @@ object ExtStoreParser {
         StoreKey.USERSTYLES -> USERSTYLES_JS
         StoreKey.OPENUSERJS -> OPENUSERJS_JS
         StoreKey.GITHUB -> ""
+        StoreKey.AMO -> ""
+        StoreKey.CWS -> ""
     }
 
     private fun decodeHtml(s: String): String = s
