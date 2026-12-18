@@ -946,6 +946,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         )
     }
 
+    private fun installExtensionPackageUrl(url: String, storeId: String? = null) {
+        island.flash("🧩 Checking extension…")
+        app.ember.browser.ui.ExtUi.installPackageFromUrl(
+            act = this, io = io, main = main, url = url, storeId = storeId,
+            onError = { island.flash(it) },
+            onInstalled = { ext ->
+                island.flash("Installed ${ext.row.name}")
+                onExtensionsChanged(ext.row.id, fromSettings = false)
+            },
+        )
+    }
+
     private fun openShield() {
         val t = current ?: return
         val host = t.host?.removePrefix("www.") ?: "this page"
@@ -1301,6 +1313,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 (app.ember.browser.ext.ExtMeta.isUserScriptUrl(url) || guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
             ) {
                 installExtensionUrl(url)
+                if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+                return@setDownloadListener
+            }
+            if (url.startsWith("https://", ignoreCase = true) &&
+                (guessed.endsWith(".crx", true) || guessed.endsWith(".xpi", true) ||
+                    mime.equals("application/x-chrome-extension", true) || mime.equals("application/x-xpinstall", true))
+            ) {
+                installExtensionPackageUrl(url)
                 if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
                 return@setDownloadListener
             }

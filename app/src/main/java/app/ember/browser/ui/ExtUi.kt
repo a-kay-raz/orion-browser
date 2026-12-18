@@ -10,6 +10,7 @@ import app.ember.browser.R
 import app.ember.browser.Tab
 import app.ember.browser.ext.ExtMeta
 import app.ember.browser.ext.Extensions
+import app.ember.browser.ext.WebExtPkg
 
 /** Shared One UI bottom sheets for managing, toggling, and preview-installing extensions. */
 object ExtUi {
@@ -227,10 +228,19 @@ object ExtUi {
             .setType("*/*")
             .putExtra(
                 android.content.Intent.EXTRA_MIME_TYPES,
-                arrayOf("text/javascript", "application/javascript", "text/css", "text/plain", "application/octet-stream"),
+                arrayOf(
+                    "text/javascript",
+                    "application/javascript",
+                    "text/css",
+                    "text/plain",
+                    "application/zip",
+                    "application/x-chrome-extension",
+                    "application/x-xpinstall",
+                    "application/octet-stream",
+                ),
             )
 
-    /** Shared read -> prepareInstall -> install preview -> commit flow for local URIs and remote HTTPS script URLs. */
+    /** Shared read -> prepareInstall -> install preview -> commit flow for local URIs (.user.js/.user.css/.crx/.xpi/.zip). */
     fun importFromUri(
         act: Activity,
         io: java.util.concurrent.Executor,
@@ -238,14 +248,178 @@ object ExtUi {
         uri: Uri,
         onError: (String) -> Unit,
         onInstalled: (Extensions.LoadedExt) -> Unit,
-    ) = runPrepareAndInstall(act, io, main, onError, onInstalled) {
-        val (name, text, isStyle) = readPickedScript(act, uri)
-        Extensions.prepareInstall(text, sourceUrl = null, isStyleHint = isStyle).let { prev ->
-            if (prev.meta.name == "Script" && name.isNotBlank()) {
-                val cleaned = name.removeSuffix(".user.js").removeSuffix(".user.css")
-                prev.copy(meta = prev.meta.copy(name = cleaned))
-            } else prev
+    ) {
+        io.execute {
+            val picked = runCatching { readPickedBytes(act, uri) }
+            picked.onFailure { err ->
+                main.post {
+                    if (!act.isFinishing && !act.isDestroyed) {
+                        onError("Install failed: ${err.message ?: "invalid file"}")
+                    }
+                }
+                return@execute
+            }
+            val (name, bytes) = picked.getOrThrow()
+            val isPkg = WebExtPkg.isPackageName(name) || looksLikeArchive(bytes)
+            if (isPkg) {
+                val res = runCatching { Extensions.preparePackageInstall(bytes, sourceUrl = null) }
+                main.post {
+                    if (act.isFinishing || act.isDestroyed) {
+                        res.getOrNull()?.let(Extensions::discardPackagePreview)
+                        return@post
+                    }
+                    res.onFailure { onError("Install failed: ${it.message ?: "invalid package"}") }
+                        .onSuccess { preview ->
+                            openPackagePreview(act, preview, io, main, onError, onInstalled)
+                        }
+                }
+            } else {
+                if (bytes.size > MAX_IMPORT_BYTES) {
+                    main.post {
+                        if (!act.isFinishing && !act.isDestroyed) onError("Install failed: File exceeds 2 MB limit")
+                    }
+                    return@execute
+                }
+                val text = bytes.toString(Charsets.UTF_8)
+                val isStyle = name.endsWith(".user.css", ignoreCase = true) || name.endsWith(".css", ignoreCase = true)
+                val res = runCatching {
+                    Extensions.prepareInstall(text, sourceUrl = null, isStyleHint = isStyle).let { prev ->
+                        if (prev.meta.name == "Script" && name.isNotBlank()) {
+                            val cleaned = name.removeSuffix(".user.js").removeSuffix(".user.css")
+                            prev.copy(meta = prev.meta.copy(name = cleaned))
+                        } else prev
+                    }
+                }
+                main.post {
+                    if (act.isFinishing || act.isDestroyed) return@post
+                    res.onFailure { onError("Install failed: ${it.message ?: "invalid script"}") }
+                        .onSuccess { preview ->
+                            openInstallPreview(act, preview) { allowIncog ->
+                                io.execute {
+                                    val saved = runCatching { Extensions.commitInstall(preview, incognito = allowIncog) }
+                                    main.post {
+                                        if (act.isFinishing || act.isDestroyed) return@post
+                                        saved.onFailure { onError("Install failed: ${it.message ?: "error"}") }
+                                            .onSuccess { ext -> onInstalled(ext) }
+                                    }
+                                }
+                            }
+                        }
+                }
+            }
         }
+    }
+
+    fun installPackageFromUrl(
+        act: Activity,
+        io: java.util.concurrent.Executor,
+        main: android.os.Handler,
+        url: String,
+        storeId: String? = null,
+        onError: (String) -> Unit,
+        onInstalled: (Extensions.LoadedExt) -> Unit,
+    ) {
+        io.execute {
+            val res = runCatching {
+                val bytes = Extensions.fetchPackageBytes(url)
+                Extensions.preparePackageInstall(bytes, sourceUrl = url, storeId = storeId)
+            }
+            main.post {
+                if (act.isFinishing || act.isDestroyed) {
+                    res.getOrNull()?.let(Extensions::discardPackagePreview)
+                    return@post
+                }
+                res.onFailure { onError("Install failed: ${it.message ?: "invalid package"}") }
+                    .onSuccess { preview ->
+                        openPackagePreview(act, preview, io, main, onError, onInstalled)
+                    }
+            }
+        }
+    }
+
+    private fun openPackagePreview(
+        act: Activity,
+        preview: Extensions.PackageInstallPreview,
+        io: java.util.concurrent.Executor,
+        main: android.os.Handler,
+        onError: (String) -> Unit,
+        onInstalled: (Extensions.LoadedExt) -> Unit,
+    ) {
+        when (val r = preview.result) {
+            is WebExtPkg.ParseResult.Rejected -> {
+                Extensions.discardPackagePreview(preview)
+                val s = Sheet(act, "Incompatible extension", r.name)
+                addInfoRow(
+                    act, s, R.drawable.ic_alert, 0xFFE5534B.toInt(),
+                    "This extension cannot run on Android WebView:\n• " + r.reasons.joinToString("\n• "),
+                )
+                s.buttons("Close", "OK") {}
+                s.show()
+            }
+            is WebExtPkg.ParseResult.Accepted -> {
+                val m = r.manifest
+                val ver = m.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
+                val title = if (preview.existingId != null) "Update ${m.name}" else "Install ${m.name}"
+                val s = Sheet(act, title, "${ver}MV${m.manifestVersion} WebExtension")
+                if (m.description.isNotBlank()) {
+                    addInfoRow(act, s, R.drawable.ic_info, s.col.soft, m.description)
+                }
+                if (m.permissions.isNotEmpty()) {
+                    addInfoRow(act, s, R.drawable.ic_shield, s.col.accent, "Permissions:\n" + m.permissions.joinToString(" · "))
+                }
+                if (m.hostPermissions.isNotEmpty()) {
+                    addInfoRow(act, s, R.drawable.ic_globe, s.col.accent, "Site access:\n" + m.hostPermissions.take(4).joinToString(", "))
+                }
+                if (r.warnings.isNotEmpty()) {
+                    addInfoRow(act, s, R.drawable.ic_alert, 0xFFF5862D.toInt(), r.warnings.joinToString("\n"))
+                }
+                var committed = false
+                var allowIncognito = preview.existingId?.let { id -> Extensions.list().firstOrNull { it.row.id == id }?.row?.incognito } ?: false
+                s.check("Allow in Incognito", allowIncognito) { allowIncognito = it }
+                s.buttons("Cancel", if (preview.existingId != null) "Update" else "Install") {
+                    committed = true
+                    io.execute {
+                        val saved = runCatching { Extensions.commitPackageInstall(preview, incognito = allowIncognito) }
+                        main.post {
+                            if (act.isFinishing || act.isDestroyed) return@post
+                            saved.onFailure { onError("Install failed: ${it.message ?: "error"}") }
+                                .onSuccess { ext -> onInstalled(ext) }
+                        }
+                    }
+                }
+                s.onClose {
+                    if (!committed) io.execute { Extensions.discardPackagePreview(preview) }
+                }
+                s.show()
+            }
+        }
+    }
+
+    private fun looksLikeArchive(bytes: ByteArray): Boolean = bytes.size >= 4 && (
+        (bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) ||
+            (bytes[0] == 'C'.code.toByte() && bytes[1] == 'r'.code.toByte() && bytes[2] == '2'.code.toByte() && bytes[3] == '4'.code.toByte())
+        )
+
+    private fun readPickedBytes(c: Context, uri: Uri): Pair<String, ByteArray> {
+        var displayName = uri.lastPathSegment ?: "extension"
+        c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
+            if (cur.moveToFirst()) displayName = cur.getString(0) ?: displayName
+        }
+        val maxBytes = WebExtPkg.MAX_ARCHIVE_BYTES
+        val bytes = c.contentResolver.openInputStream(uri)?.use { inp ->
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0
+            while (true) {
+                val n = inp.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) throw SecurityException("File exceeds ${maxBytes / (1024 * 1024)} MB limit")
+                out.write(buf, 0, n)
+            }
+            out.toByteArray()
+        } ?: throw IllegalStateException("Could not open file")
+        return displayName to bytes
     }
 
     fun installFromUrl(
