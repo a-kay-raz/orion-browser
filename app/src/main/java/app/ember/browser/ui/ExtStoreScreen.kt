@@ -131,7 +131,7 @@ class ExtStoreScreen(
             setPadding(dpi(20f), dpi(12f), dpi(14f), dpi(8f))
         }
         top.addView(
-            Kit.text(this, "Extensions", 25f, c.ink, Kit.FUNKY).apply { Kit.skyText(this) },
+            Kit.text(this, "Extensions", 21f, c.ink, Kit.FUNKY).apply { Kit.skyText(this) },
             LinearLayout.LayoutParams(0, -2, 1f),
         )
         instChip = Kit.text(this, installedLabel(), 12.5f, c.ink, Kit.BOLD).apply {
@@ -267,7 +267,7 @@ class ExtStoreScreen(
         }
         field.addView(Kit.icon(this, R.drawable.ic_search, c.soft, 20f))
         search = EditText(this).apply {
-            hint = "Search all 4 stores…"
+            hint = "Search all 6 stores…"
             setSingleLine()
             isFocusable = false
             isFocusableInTouchMode = false
@@ -696,7 +696,7 @@ class ExtStoreScreen(
                             val crxUrl = ExtStoreParser.cwsCrxDownloadUrl(cwsId)
                             Sheet(act, "Chrome Web Store Extension", "ID: $cwsId\nInstall directly via CRX3 package or browse the store page?")
                                 .buttons("Browse Page", "Install CRX") {
-                                    (act as? BrowserActivity)?.installExtensionFromStore(crxUrl)
+                                    (act as? BrowserActivity)?.installExtensionFromStore(crxUrl, isPackage = true, storeId = cwsId)
                                 }.show()
                         }
                     }
@@ -727,11 +727,13 @@ class ExtStoreScreen(
             }
             setDownloadListener { url, _, cd, mime, _ ->
                 val guessed = FileNames.guess(url, cd, mime)
+                val pkgUrl = WebExtPkg.isPackageName(url) || WebExtPkg.isPackageName(guessed) ||
+                    mime.equals("application/x-chrome-extension", true) || mime.equals("application/x-xpinstall", true)
                 if (url.startsWith("https://", ignoreCase = true) &&
-                    (ExtMeta.isUserScriptUrl(url) || WebExtPkg.isPackageName(url) || WebExtPkg.isPackageName(guessed) ||
+                    (ExtMeta.isUserScriptUrl(url) || pkgUrl ||
                         guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
                 ) {
-                    (act as? BrowserActivity)?.installExtensionFromStore(url)
+                    (act as? BrowserActivity)?.installExtensionFromStore(url, isPackage = pkgUrl)
                 }
             }
         }
@@ -1198,12 +1200,22 @@ class ExtStoreScreen(
         }
     }
 
-    private fun findMatchingInstalled(item: StoreItem, list: List<Extensions.LoadedExt>): Extensions.LoadedExt? =
-        list.firstOrNull { ext ->
-            (item.installUrl != null && ext.row.sourceUrl == item.installUrl) ||
+    private fun findMatchingInstalled(item: StoreItem, list: List<Extensions.LoadedExt>): Extensions.LoadedExt? {
+        val wantPkg = item.badge == "XPI" || item.badge == "CRX" ||
+            (item.installUrl != null && app.ember.browser.ext.WebExtPkg.isPackageName(item.installUrl))
+        val wantCss = item.badge == "CSS" || (item.installUrl?.endsWith(".user.css", true) == true)
+        return list.firstOrNull { ext ->
+            val kindOk = when {
+                wantPkg -> ext.kind == "webext"
+                wantCss -> ext.kind == "userstyle"
+                else -> ext.kind == "userscript"
+            }
+            if (!kindOk) false
+            else (item.installUrl != null && ext.row.sourceUrl == item.installUrl) ||
                 ext.row.sourceUrl == item.pageUrl ||
                 ext.row.name.equals(item.title, ignoreCase = true)
         }
+    }
 
     private fun isListingUrl(s: StoreKey, url: String): Boolean = when (s) {
         StoreKey.GREASYFORK -> url.contains("/scripts") && !url.contains("/code/") && !Regex("/scripts/\\d+").containsMatchIn(url)

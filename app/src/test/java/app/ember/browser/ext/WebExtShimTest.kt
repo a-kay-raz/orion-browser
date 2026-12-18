@@ -60,6 +60,10 @@ class WebExtShimTest {
         assertTrue(shim.contains("globalThis.importScripts"))
         assertTrue(shim.contains("wx.tabs.query"))
         assertTrue(shim.contains("wx.action.setBadgeText"))
+        assertTrue(shim.contains("setUninstallURL"))
+        assertTrue(shim.contains("alarms: _alarms"))
+        assertTrue(shim.contains("permissions: _permissions"))
+        assertTrue(shim.contains("fontSettings: _fontSettings"))
     }
 
     @Test fun multiFileContentScriptsShareSingleScopeAndParseManifestSafely() {

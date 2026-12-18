@@ -211,4 +211,12 @@ class WebExtPkgTest {
             tmp2.deleteRecursively()
         }
     }
+
+    @Test fun isPackageNameDetectsAmoXpiAndCwsCrx() {
+        assertTrue(WebExtPkg.isPackageName("https://addons.mozilla.org/firefox/downloads/file/123/darkreader-4.9.100.xpi?src=dp-btn-primary"))
+        assertTrue(WebExtPkg.isPackageName("https://clients2.google.com/service/update2/crx?response=redirect&x=id%3Deimadpbcbfnmbkopoojfekhnkhdbieeh%26uc"))
+        assertTrue(WebExtPkg.isPackageName("extension.zip"))
+        assertFalse(WebExtPkg.isPackageName("https://greasyfork.org/scripts/123/code/script.user.js"))
+        assertFalse(WebExtPkg.isPackageName("https://userstyles.world/api/style/99.user.css"))
+    }
 }

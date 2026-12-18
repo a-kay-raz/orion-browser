@@ -292,6 +292,8 @@ object WebExtShim {
     lastError: undefined,
     getURL: _getURL,
     getManifest() { return JSON.parse(JSON.stringify(_MANIFEST)); },
+    setUninstallURL(url, cb) { return _withCb(Promise.resolve(), cb); },
+    openOptionsPage(cb) { return _withCb(Promise.resolve(), cb); },
     sendMessage(extIdOrMsg, msgOrCb, optsOrCb, maybeCb) {
       let msg = extIdOrMsg, cb = msgOrCb;
       if (typeof extIdOrMsg === 'string' && extIdOrMsg === _ID) {
@@ -314,6 +316,109 @@ object WebExtShim {
     onConnect: _onConnect,
     onInstalled: _makeEvent(),
     onStartup: _makeEvent()
+  };
+
+  const _alarmMap = new Map();
+  const _onAlarm = _makeEvent();
+  const _alarms = {
+    create(nameOrInfo, maybeInfo) {
+      let name = '', info = nameOrInfo;
+      if (typeof nameOrInfo === 'string') { name = nameOrInfo; info = maybeInfo || {}; }
+      else { info = nameOrInfo || {}; name = info.name || ''; }
+      _alarms.clear(name);
+      const delayMin = Number(info.delayInMinutes || info.periodInMinutes || 0);
+      const periodMin = Number(info.periodInMinutes || 0);
+      const delayMs = info.when ? Math.max(0, Number(info.when) - Date.now()) : Math.max(100, delayMin * 60000);
+      const entry = { name, scheduledTime: Date.now() + delayMs, periodInMinutes: periodMin > 0 ? periodMin : undefined, _t: null };
+      const fire = () => {
+        if (!_alarmMap.has(name)) return;
+        const alarmObj = { name: entry.name, scheduledTime: entry.scheduledTime, periodInMinutes: entry.periodInMinutes };
+        if (entry.periodInMinutes) {
+          entry.scheduledTime = Date.now() + entry.periodInMinutes * 60000;
+          entry._t = setTimeout(fire, entry.periodInMinutes * 60000);
+        } else {
+          _alarmMap.delete(name);
+        }
+        _onAlarm._fire(alarmObj);
+      };
+      entry._t = setTimeout(fire, delayMs);
+      _alarmMap.set(name, entry);
+    },
+    get(name, cb) {
+      if (typeof name === 'function') { cb = name; name = ''; }
+      const e = _alarmMap.get(name || '');
+      return _withCb(Promise.resolve(e ? { name: e.name, scheduledTime: e.scheduledTime, periodInMinutes: e.periodInMinutes } : undefined), cb);
+    },
+    getAll(cb) {
+      const list = Array.from(_alarmMap.values()).map(e => ({ name: e.name, scheduledTime: e.scheduledTime, periodInMinutes: e.periodInMinutes }));
+      return _withCb(Promise.resolve(list), cb);
+    },
+    clear(name, cb) {
+      if (typeof name === 'function') { cb = name; name = ''; }
+      const key = name || '';
+      const e = _alarmMap.get(key);
+      if (e && e._t) clearTimeout(e._t);
+      const had = _alarmMap.delete(key);
+      return _withCb(Promise.resolve(had), cb);
+    },
+    clearAll(cb) {
+      for (const e of _alarmMap.values()) if (e._t) clearTimeout(e._t);
+      _alarmMap.clear();
+      return _withCb(Promise.resolve(true), cb);
+    },
+    onAlarm: _onAlarm
+  };
+
+  const _permissions = {
+    contains(perms, cb) {
+      const pList = (_MANIFEST && _MANIFEST.permissions) || [];
+      const oList = (_MANIFEST && _MANIFEST.host_permissions) || [];
+      const reqP = (perms && perms.permissions) || [];
+      const reqO = (perms && perms.origins) || [];
+      const okP = reqP.every(p => pList.includes(p));
+      const okO = reqO.every(o => oList.includes(o) || oList.includes('<all_urls>') || pList.includes('<all_urls>'));
+      return _withCb(Promise.resolve(okP && okO), cb);
+    },
+    getAll(cb) {
+      return _withCb(Promise.resolve({
+        permissions: (_MANIFEST && _MANIFEST.permissions) || [],
+        origins: (_MANIFEST && _MANIFEST.host_permissions) || []
+      }), cb);
+    },
+    request(perms, cb) { return _permissions.contains(perms, cb); },
+    remove(perms, cb) { return _withCb(Promise.resolve(false), cb); },
+    onAdded: _makeEvent(),
+    onRemoved: _makeEvent()
+  };
+
+  const _commands = {
+    getAll(cb) { return _withCb(Promise.resolve([]), cb); },
+    onCommand: _makeEvent()
+  };
+
+  const _contextMenus = {
+    create(props, cb) { if (typeof cb === 'function') setTimeout(cb, 0); return (props && props.id) || 'ctx_' + (_seq++); },
+    update(id, props, cb) { return _withCb(Promise.resolve(), cb); },
+    remove(id, cb) { return _withCb(Promise.resolve(), cb); },
+    removeAll(cb) { return _withCb(Promise.resolve(), cb); },
+    onClicked: _makeEvent()
+  };
+
+  const _fontSettings = {
+    getFontList(cb) {
+      return _withCb(Promise.resolve([
+        { fontId: 'sans-serif', displayName: 'Sans-serif' },
+        { fontId: 'serif', displayName: 'Serif' },
+        { fontId: 'monospace', displayName: 'Monospace' }
+      ]), cb);
+    }
+  };
+
+  const _windows = {
+    getCurrent(info, cb) { if (typeof info === 'function') cb = info; return _withCb(Promise.resolve({ id: 1, focused: true, type: 'normal' }), cb); },
+    getLastFocused(info, cb) { if (typeof info === 'function') cb = info; return _withCb(Promise.resolve({ id: 1, focused: true, type: 'normal' }), cb); },
+    create(data, cb) { return _tabs.create({ url: data && data.url }, cb); },
+    update(id, info, cb) { return _withCb(Promise.resolve({ id: id || 1 }), cb); }
   };
 
   const _i18n = {
@@ -344,6 +449,28 @@ object WebExtShim {
     create(createProps, cb) {
       return _withCb(_rpc('wx.tabs.create', createProps || {}), cb);
     },
+    update(tabId, props, cb) {
+      if (typeof tabId === 'object') { cb = props; props = tabId; }
+      return _withCb(Promise.resolve({ id: tabId || 1, url: props && props.url }), cb);
+    },
+    reload(tabId, props, cb) {
+      if (typeof tabId === 'function') { cb = tabId; }
+      else if (typeof props === 'function') { cb = props; }
+      return _withCb(Promise.resolve(), cb);
+    },
+    remove(tabIds, cb) { return _withCb(Promise.resolve(), cb); },
+    executeScript(tabId, details, cb) {
+      if (typeof tabId === 'object') { cb = details; }
+      return _withCb(Promise.resolve([]), cb);
+    },
+    insertCSS(tabId, details, cb) {
+      if (typeof tabId === 'object') { cb = details; }
+      return _withCb(Promise.resolve(), cb);
+    },
+    removeCSS(tabId, details, cb) {
+      if (typeof tabId === 'object') { cb = details; }
+      return _withCb(Promise.resolve(), cb);
+    },
     sendMessage(tabId, msg, optsOrCb, maybeCb) {
       const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
       return _withCb(_rpc('wx.tabs.sendMessage', { tabId, msg }), cb);
@@ -372,8 +499,23 @@ object WebExtShim {
     tabs: _tabs,
     action: _action,
     browserAction: _action,
+    alarms: _alarms,
+    permissions: _permissions,
+    commands: _commands,
+    contextMenus: _contextMenus,
+    fontSettings: _fontSettings,
+    windows: _windows,
+    scripting: {
+      executeScript(inj, cb) { return _withCb(Promise.resolve([]), cb); },
+      insertCSS(inj, cb) { return _withCb(Promise.resolve(), cb); },
+      removeCSS(inj, cb) { return _withCb(Promise.resolve(), cb); }
+    },
     i18n: _i18n,
-    extension: { getURL: _getURL }
+    extension: {
+      getURL: _getURL,
+      isAllowedFileSchemeAccess(cb) { return _withCb(Promise.resolve(false), cb); },
+      isAllowedIncognitoAccess(cb) { return _withCb(Promise.resolve(true), cb); }
+    }
   };
 
   globalThis.chrome = _api;
