@@ -46,6 +46,22 @@ class WebExtShimTest {
         assertFalse(bundle.contains("delete globalThis[\"wrong\"]"))
     }
 
+    @Test fun buildsBackgroundShimWithFetchProxyAndTabsAction() {
+        val shim = WebExtShim.buildApiShim(
+            bridgeName = "__osirisWxPage",
+            extId = "bg123",
+            secret = "sec1",
+            manifestJson = """{"manifest_version":3,"name":"BgDemo"}""",
+            locales = emptyMap(),
+            contextKind = "background",
+            includeFetchProxy = true,
+        )
+        assertTrue(shim.contains("wx.http.fetch"))
+        assertTrue(shim.contains("globalThis.importScripts"))
+        assertTrue(shim.contains("wx.tabs.query"))
+        assertTrue(shim.contains("wx.action.setBadgeText"))
+    }
+
     private fun assertEqualsRegex(expected: String, actual: String) {
         assertTrue("Expected $expected but got $actual", expected == actual)
     }

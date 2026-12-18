@@ -88,9 +88,17 @@ object ExtUi {
         onImportClick: () -> Unit,
         onOpenStore: (siteHost: String?) -> Unit,
         onChanged: (reloadExtId: String?) -> Unit,
+        onOpenPopup: ((Extensions.LoadedExt) -> Unit)? = null,
     ) {
         val url = tab?.url ?: ""
         val cmds = if (tab != null) Extensions.menuCommands(tab.id) else emptyList()
+        val popupExts = if (onOpenPopup != null) {
+            Extensions.list().filter { ext ->
+                ext.row.enabled && ext.kind == "webext" &&
+                    (tab == null || !tab.incognito || ext.row.incognito) &&
+                    (!ext.webExt?.action?.defaultPopup.isNullOrBlank() || !ext.webExt?.optionsPage.isNullOrBlank())
+            }
+        } else emptyList()
         val matching = if (tab != null && url.startsWith("http")) {
             Extensions.list().filter { ext ->
                 (!tab.incognito || ext.row.incognito) &&
@@ -101,11 +109,20 @@ object ExtUi {
         val siteHost = tab?.takeIf { url.startsWith("http") }?.host?.removePrefix("www.")?.removePrefix("m.")?.takeIf { it.isNotBlank() }
         val titleHost = siteHost ?: "this page"
         val sub = when {
+            popupExts.isNotEmpty() -> "${popupExts.size} extension popup(s) · ${matching.count { it.row.enabled }} active"
             cmds.isNotEmpty() -> "${cmds.size} page command(s)"
             matching.isNotEmpty() -> "${matching.count { it.row.enabled }} active on $titleHost"
             else -> "No scripts match $titleHost"
         }
         val s = Sheet(act, "Extensions", sub)
+        for (ext in popupExts) {
+            val badge = Extensions.actionBadge(ext.row.id).takeIf(String::isNotBlank)?.let { " [$it]" } ?: ""
+            val title = Extensions.actionTitle(ext.row.id, ext.webExt?.action?.defaultTitle ?: ext.row.name)
+            val subText = if (!ext.webExt?.action?.defaultPopup.isNullOrBlank()) "Open extension popup" else "Open extension options"
+            s.option("$title$badge", subText, R.drawable.ic_extensions) {
+                onOpenPopup?.invoke(ext)
+            }
+        }
         for (cmd in cmds) {
             s.option(cmd.label, cmd.extName, R.drawable.ic_extensions) {
                 Extensions.invokeMenuCommand(cmd)

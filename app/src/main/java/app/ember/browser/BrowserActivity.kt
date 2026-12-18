@@ -213,6 +213,30 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onConnectConfirmRequest = { extName, targetHost, pageHost, cb ->
             app.ember.browser.ui.ExtUi.openConnectConfirmSheet(this, extName, targetHost, pageHost, cb)
         }
+        app.ember.browser.ext.Extensions.onWxTabsQuery = { activeOnly ->
+            val arr = org.json.JSONArray()
+            val cur = current
+            val list = if (activeOnly) listOfNotNull(cur) else tabs.toList()
+            for (tab in list) {
+                arr.put(
+                    org.json.JSONObject()
+                        .put("id", tab.id)
+                        .put("url", tab.url)
+                        .put("title", tab.title)
+                        .put("active", tab === cur)
+                        .put("incognito", tab.incognito)
+                )
+            }
+            arr
+        }
+        app.ember.browser.ext.Extensions.onWxTabCreate = { url ->
+            var created: org.json.JSONObject? = null
+            runOnUiThread {
+                val nt = openTab(url, parent = current, incognito = current?.incognito == true, select = true)
+                created = org.json.JSONObject().put("id", nt.id).put("url", nt.url).put("active", true)
+            }
+            created ?: org.json.JSONObject().put("url", url)
+        }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
         chromeVer = UserClient.extractChromeVersion(def)
@@ -376,6 +400,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onStylusCompiled = null
         app.ember.browser.ext.Extensions.onDownloadRequest = null
         app.ember.browser.ext.Extensions.onNotificationRequest = null
+        app.ember.browser.ext.Extensions.onWxTabsQuery = null
+        app.ember.browser.ext.Extensions.onWxTabCreate = null
+        app.ember.browser.ext.WebExtBgHost.destroyAll()
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
@@ -885,6 +912,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 onImportClick = { runCatching { @Suppress("DEPRECATION") startActivityForResult(app.ember.browser.ui.ExtUi.buildImportIntent(), REQ_EXT_IMPORT) } },
                 onOpenStore = { site -> openExtStore(siteHost = site) },
                 onChanged = { extId -> onExtensionsChanged(extId, fromSettings = false) },
+                onOpenPopup = { ext -> openExtPopup(ext) },
             )
 
         }
@@ -2321,6 +2349,66 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var peekTab: Tab? = null
 
     /** Hold a link: it opens as a live card over the page (see [Peek]); the page stays as it was. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openExtPopup(ext: app.ember.browser.ext.Extensions.LoadedExt) {
+        if (peek != null) return
+        val pagePath = ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+            ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
+            ?: return
+        val incog = current?.incognito == true
+        app.ember.browser.ext.WebExtBgHost.ensureStarted(ext)
+        island.rest()
+
+        val origin = "https://${ext.row.id}${app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
+        val shimJs = app.ember.browser.ext.Extensions.buildExtensionPageShim(ext, contextKind = "popup")
+        val w = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.setSupportMultipleWindows(false)
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            val listener = app.ember.browser.ext.Extensions.makeExtensionPageListener(ext, incog)
+            runCatching {
+                WebViewCompat.addWebMessageListener(w, app.ember.browser.ext.Extensions.WX_PAGE_BRIDGE, setOf(origin), listener)
+                if (shimJs != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(w, shimJs, setOf(origin))
+                }
+            }
+        }
+        w.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
+                app.ember.browser.ext.Extensions.intercept(req, incog, ownerExtId = ext.row.id)
+
+            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                val u = req.url?.toString() ?: return false
+                if (u.startsWith("$origin/")) return false
+                if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
+                    peek?.leave(0)
+                    openTab(u, parent = current, incognito = incog, select = true)
+                    return true
+                }
+                return true
+            }
+        }
+        val p = Peek(this, swipe, w, insetTop, insetBottom, chips = emptyList(), popupMode = true)
+        p.setSite(null, app.ember.browser.ext.Extensions.actionTitle(ext.row.id, ext.row.name))
+        p.onDone = {
+            island.takeover = null
+            peek = null
+            (w.parent as? ViewGroup)?.removeView(w)
+            root.removeView(p)
+            runCatching { w.stopLoading(); w.loadUrl("about:blank"); w.destroy() }
+            updateIsland()
+        }
+        peek = p
+        root.addView(p, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))
+        island.takeover = { p.leave(0); true }
+        w.loadUrl("$origin/$pagePath")
+        p.show()
+    }
+
     private fun openPeek(parent: Tab, url: String) {
         if (peek != null) return
         island.rest()
