@@ -1981,7 +1981,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 // A site that redirects https back to http doesn't have a working secure version.
                 if (req.isRedirect && t.upgradedHost == uri.host) { uri.host?.let { Prefs.setHttpOnly(it) }; t.upgradedHost = null; return false }
                 val up = upgrade(t, uri.toString())
-                if (up != uri.toString()) { view.loadUrl(up); return true }
+                if (up != uri.toString()) { main.post { if (t.webView === view) view.loadUrl(up) }; return true }
             }
             if (req.isForMainFrame && app.ember.browser.ext.ExtMeta.isUserScriptUrl(uri.toString())) {
                 installExtensionUrl(uri.toString())
@@ -1990,15 +1990,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (isWebScheme(uri.scheme)) {
                 if (req.isForMainFrame && req.method == "GET" && !req.isRedirect) {
                     app.ember.browser.ext.Extensions.dnrMainFrameRedirect(uri.toString(), t.pageUrl, t.incognito)?.let { nextUrl ->
-                        view.loadUrl(nextUrl)
+                        main.post { if (t.webView === view) view.loadUrl(nextUrl) }
                         return true
                     }
                     val dstHost = uri.host
                     val wantDesktop = Prefs.isDesktopFor(dstHost)
                     val resolved = resolveClient(dstHost, wantDesktop)
                     if (resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) {
-                        applyDesktop(t, wantDesktop, dstHost)
-                        view.loadUrl(uri.toString())
+                        val nextUrl = uri.toString()
+                        main.post {
+                            if (t.webView === view) {
+                                applyDesktop(t, wantDesktop, dstHost)
+                                view.loadUrl(nextUrl)
+                            }
+                        }
                         return true
                     }
                 }
@@ -2024,7 +2029,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val wantDesktop = Prefs.isDesktopFor(t.host)
             val resolved = resolveClient(t.host, wantDesktop)
             if ((resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) && url.startsWith("http")) {
-                applyDesktop(t, wantDesktop); view.stopLoading(); view.loadUrl(url); return
+                view.stopLoading()
+                main.post {
+                    if (t.webView === view) {
+                        applyDesktop(t, wantDesktop)
+                        view.loadUrl(url)
+                    }
+                }
+                return
             }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
                 if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
