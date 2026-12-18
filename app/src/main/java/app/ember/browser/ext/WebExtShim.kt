@@ -25,10 +25,12 @@ object WebExtShim {
                 '\n' -> sb.append("\\n")
                 '\r' -> sb.append("\\r")
                 '\t' -> sb.append("\\t")
+                '\b' -> sb.append("\\b")
+                '\u000C' -> sb.append("\\f")
                 '\u2028' -> sb.append("\\u2028")
                 '\u2029' -> sb.append("\\u2029")
                 '<' -> sb.append("\\u003C")
-                else -> sb.append(c)
+                else -> if (c.code < 0x20) sb.append("\\u%04x".format(c.code)) else sb.append(c)
             }
         }
         return sb.toString()
@@ -115,7 +117,7 @@ object WebExtShim {
   const _ID = "$idEsc";
   const _ORIGIN = "$origEsc";
   const _CTX = "$ctxEsc";
-  const _MANIFEST = $manifestJson;
+  const _MANIFEST = (function(){ try { return JSON.parse("${jsEsc(manifestJson)}"); } catch(_) { return {}; } })();
   const _LOCALES = $locObj;
   const _FK = Math.random().toString(36).slice(2) + Date.now().toString(36);
   let _seq = 1;
@@ -492,9 +494,12 @@ object WebExtShim {
             }
             if (e.jsBodies.isNotEmpty()) {
                 sb.append("    _runAt('").append(e.runAt).append("', () => {\n")
-                for (js in e.jsBodies) {
-                    sb.append("      try {\n").append(js).append("\n      } catch(_e) { console.error('[osiris-wx]', _e); }\n")
+                sb.append("      try {\n")
+                e.jsBodies.forEachIndexed { idx, js ->
+                    if (idx > 0) sb.append("\n;\n")
+                    sb.append(js)
                 }
+                sb.append("\n      } catch(_e) { console.error('[osiris-wx]', _e); }\n")
                 sb.append("    });\n")
             }
             sb.append("  })();\n")

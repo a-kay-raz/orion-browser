@@ -12,6 +12,63 @@ object ExtMeta {
     const val EXT_MAX_VAL_BYTES = 256 * 1024
     const val EXT_MAX_TOTAL_BYTES = 5 * 1024 * 1024
     const val EXT_VIRTUAL_HOST_SUFFIX = ".ext.osiris.invalid"
+    const val BG_HOST_TAB_ID = -2L
+    private val popupTabIdSeq = java.util.concurrent.atomic.AtomicLong(-100L)
+    private val ALLOWED_HTTP_METHODS = setOf("GET", "POST", "HEAD", "PUT", "DELETE", "PATCH", "OPTIONS")
+    private val HOP_BY_HOP_HEADERS = setOf("host", "connection", "content-length", "transfer-encoding")
+
+    /** Allocate a unique negative pseudo-tabId for a WebExtension popup/options WebView (never collides with [BG_HOST_TAB_ID]). */
+    fun nextPopupTabId(): Long = popupTabIdSeq.getAndDecrement()
+
+    /** Remove all proxy entries belonging to [tabId] cleanly without affecting other tabs or [BG_HOST_TAB_ID]. */
+    fun <T> pruneProxiesByTab(map: MutableMap<String, T>, tabId: Long, tabIdOf: (T) -> Long): Boolean =
+        map.entries.removeIf { tabIdOf(it.value) == tabId }
+
+    /** Spanning-mode routing between tabs/popups and the shared background host ([BG_HOST_TAB_ID]). */
+    fun canRouteRuntimeMessage(
+        senderTabId: Long,
+        senderIncognito: Boolean,
+        targetTabId: Long,
+        targetIncognito: Boolean,
+        allowIncognito: Boolean,
+    ): Boolean {
+        if (senderTabId == BG_HOST_TAB_ID) return !targetIncognito || allowIncognito
+        if (targetTabId == BG_HOST_TAB_ID) return !senderIncognito || allowIncognito
+        return senderIncognito == targetIncognito && (!senderIncognito || allowIncognito)
+    }
+
+    /** True if extension permissions grant reading a tab's `url`/`title`. */
+    fun canAccessTabMetadata(tabUrl: String, permissions: List<String>, hostPermissions: List<String>): Boolean =
+        "tabs" in permissions || hostPermissions.any { matchPattern(it, tabUrl) }
+
+    fun isAllowedHttpMethod(method: String): Boolean = method.uppercase(Locale.US) in ALLOWED_HTTP_METHODS
+
+    fun sanitizeRequestHeaders(headers: Map<String, String>): LinkedHashMap<String, String> {
+        val out = LinkedHashMap<String, String>()
+        for ((k, v) in headers) {
+            if (k.lowercase(Locale.US) !in HOP_BY_HOP_HEADERS) out[k] = v
+        }
+        return out
+    }
+
+    fun readConnectDecision(
+        extId: String,
+        host: String,
+        incognito: Boolean,
+        incogMap: Map<String, Boolean>,
+        diskGet: (String, String) -> Boolean?,
+    ): Boolean? = if (incognito) incogMap["$extId:$host"] else diskGet(extId, host)
+
+    fun writeConnectDecision(
+        extId: String,
+        host: String,
+        allow: Boolean,
+        incognito: Boolean,
+        incogMap: MutableMap<String, Boolean>,
+        diskSet: (String, String, Boolean) -> Unit,
+    ) {
+        if (incognito) incogMap["$extId:$host"] = allow else diskSet(extId, host, allow)
+    }
 
     val SUPPORTED_GRANTS = setOf(
         "none",

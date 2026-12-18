@@ -62,6 +62,32 @@ class WebExtShimTest {
         assertTrue(shim.contains("wx.action.setBadgeText"))
     }
 
+    @Test fun multiFileContentScriptsShareSingleScopeAndParseManifestSafely() {
+        val bundle = WebExtShim.buildContentScriptBundle(
+            bridgeName = "__osiris_ext_multi",
+            extId = "multi1",
+            secret = "secM",
+            manifestJson = """{"manifest_version":3,"name":"Multi</script>Demo"}""",
+            locales = emptyMap(),
+            entries = listOf(
+                WebExtShim.ScriptEntry(
+                    matches = listOf("https://example.com/*"),
+                    excludeMatches = emptyList(),
+                    allFrames = false,
+                    runAt = "document_end",
+                    cssBodies = emptyList(),
+                    jsBodies = listOf("const sharedVar = 42", "console.log(sharedVar);"),
+                ),
+            ),
+        )
+        assertTrue(bundle.contains("""JSON.parse("{\"manifest_version\":3,\"name\":\"Multi\u003C/script>Demo\"}")"""))
+        assertFalse(bundle.contains("</script>"))
+        val scriptSection = bundle.substringAfter("const _url = ")
+        val entryTryCount = scriptSection.split("      try {\n").size - 1
+        assertTrue("Expected 1 shared try block for multi-file entry, got $entryTryCount", entryTryCount == 1)
+        assertTrue(bundle.contains("const sharedVar = 42\n;\nconsole.log(sharedVar);"))
+    }
+
     private fun assertEqualsRegex(expected: String, actual: String) {
         assertTrue("Expected $expected but got $actual", expected == actual)
     }

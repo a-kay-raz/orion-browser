@@ -349,10 +349,17 @@ object WebExtPkg {
             if (rf.isFile) {
                 val rules = runCatching { MiniJson.parse(stripBom(rf.readText(Charsets.UTF_8))) as? List<*> }.getOrNull()
                 for (r in rules.orEmpty()) {
-                    val actType = str(((r as? Map<*, *>)?.get("action") as? Map<*, *>)?.get("type"))
-                    when (actType) {
-                        "block", "allow", "allowAllRequests", "upgradeScheme" -> hasBlockOrAllowDnr = true
-                        "modifyHeaders", "redirect" -> hasUnsupportedDnrAction = true
+                    val actMap = (r as? Map<*, *>)?.get("action") as? Map<*, *>
+                    val actType = str(actMap?.get("type"))
+                    val redirMap = actMap?.get("redirect") as? Map<*, *>
+                    val isLocalExtRedirect = actType == "redirect" &&
+                        str(redirMap?.get("extensionPath")) != null &&
+                        str(redirMap?.get("url")) == null
+                    when {
+                        actType in setOf("block", "allow", "allowAllRequests", "upgradeScheme") || isLocalExtRedirect ->
+                            hasBlockOrAllowDnr = true
+                        actType == "modifyHeaders" || actType == "redirect" ->
+                            hasUnsupportedDnrAction = true
                     }
                 }
             }
