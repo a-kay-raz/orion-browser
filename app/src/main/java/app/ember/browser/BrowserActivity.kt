@@ -947,7 +947,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         openInternal("extensions")
     }
 
-    fun installExtensionFromStore(url: String) = installExtensionUrl(url)
+    fun installExtensionFromStore(
+        url: String,
+        isPackage: Boolean = app.ember.browser.ext.WebExtPkg.isPackageName(url),
+        storeId: String? = null,
+    ) {
+        if (isPackage) {
+            installExtensionPackageUrl(url, storeId = storeId)
+        } else {
+            installExtensionUrl(url)
+        }
+    }
 
     fun onExtensionsChanged(reloadExtId: String?, fromSettings: Boolean) {
         app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)

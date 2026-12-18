@@ -136,7 +136,7 @@ object ExtUi {
         }
         s.option(
             if (siteHost != null) "Find scripts for $siteHost" else "Open Extension Store",
-            "All 4 stores in one page",
+            "All 6 stores in one page",
             R.drawable.ic_globe,
         ) {
             onOpenStore(siteHost)
