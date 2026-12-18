@@ -402,7 +402,7 @@ object WebExtPkg {
             }
             if (!resMatch) continue
             if (e.matches.any { it == "<all_urls>" }) return true
-            if (!originOrUrl.isNullOrBlank() && e.matches.any { ExtMeta.matchesPattern(it, originOrUrl) }) {
+            if (!originOrUrl.isNullOrBlank() && e.matches.any { ExtMeta.matchPattern(it, originOrUrl) }) {
                 return true
             }
         }
