@@ -373,6 +373,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onDocStartStorageChanged = null
         app.ember.browser.ext.Extensions.onOpenTabRequest = null
         app.ember.browser.ext.Extensions.onConnectConfirmRequest = null
+        app.ember.browser.ext.Extensions.onStylusCompiled = null
+        app.ember.browser.ext.Extensions.onDownloadRequest = null
+        app.ember.browser.ext.Extensions.onNotificationRequest = null
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
@@ -1538,7 +1541,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun load(t: Tab, url: String) {
         if (url.startsWith(ORION_SCHEME)) { t.url = url; t.title = INTERNAL_PAGES[t.internal] ?: ""; if (t === current) showScreen(t); return }
         // an Orion page turning into a website: its screen makes way for a WebView
-        t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); t.screen = null }
+        t.screen?.let { sc -> sc.onHide(); sc.onDestroy(); webContainer.removeView(sc.root); t.screen = null }
         val w = ensureWebView(t, loadUrl = false)
         if (t === current && w.parent == null) { webContainer.addView(w, FrameLayout.LayoutParams(-1, -1)); w.onResume() }
         val u = upgrade(t, url)

@@ -156,8 +156,8 @@ object ExtUi {
             addInfoRow(act, s, R.drawable.ic_alert, 0xFFF5862D.toInt(), preview.warnings.joinToString("\n"))
         }
 
-        var allowIncognito = false
-        s.check("Allow in Incognito", false) { allowIncognito = it }
+        var allowIncognito = preview.existingId?.let { id -> Extensions.list().firstOrNull { it.row.id == id }?.row?.incognito } ?: false
+        s.check("Allow in Incognito", allowIncognito) { allowIncognito = it }
         s.buttons("Cancel", if (preview.existingId != null) "Update" else "Install") {
             onCommit(allowIncognito)
         }
@@ -208,10 +208,12 @@ object ExtUi {
             when {
                 g.startsWith("GM_getValue") || g.startsWith("GM.getValue") || g.startsWith("GM_setValue") || g.startsWith("GM.setValue") -> out += "Store extension data"
                 g.contains("xmlhttpRequest", ignoreCase = true) -> out += "Cross-site requests"
-                g == "GM_addStyle" -> out += "Inject CSS styles"
+                g == "GM_addStyle" || g == "GM.addStyle" -> out += "Inject CSS styles"
                 g.contains("MenuCommand") -> out += "Add page menu actions"
                 g.contains("openInTab", ignoreCase = true) -> out += "Open tabs"
                 g.contains("Clipboard", ignoreCase = true) -> out += "Write clipboard"
+                g.contains("download", ignoreCase = true) -> out += "Download files"
+                g.contains("notification", ignoreCase = true) -> out += "Show notifications"
                 g == "unsafeWindow" -> out += "Page JS global access"
             }
         }

@@ -165,7 +165,13 @@ object UserClient {
                     defaultMeta
                 } else {
                     val base = defaultMeta ?: WebSettingsCompat.getUserAgentMetadata(s)
+                    val brands = when (r.preset) {
+                        Preset.MACOS, Preset.IPHONE, Preset.FIREFOX -> emptyList()
+                        Preset.WINDOWS, Preset.LINUX -> base.brandVersionList.filterNot { it.brand.contains("WebView", ignoreCase = true) }
+                        else -> base.brandVersionList
+                    }
                     UserAgentMetadata.Builder(base)
+                        .setBrandVersionList(brands)
                         .setPlatform(r.platform)
                         .setPlatformVersion(r.platformVersion)
                         .setArchitecture(r.architecture)
