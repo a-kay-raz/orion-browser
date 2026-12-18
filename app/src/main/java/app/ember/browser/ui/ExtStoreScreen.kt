@@ -58,7 +58,7 @@ class ExtStoreScreen(
     act: Activity,
     host: ScreenHost,
     initialQuery: String? = null,
-    private val initialSiteHost: String? = null,
+    private var initialSiteHost: String? = null,
 ) : Screen(act, host) {
 
     private companion object {
@@ -267,6 +267,15 @@ class ExtStoreScreen(
         search = EditText(this).apply {
             hint = "Search all 4 stores…"
             setSingleLine()
+            isFocusable = false
+            isFocusableInTouchMode = false
+            setOnTouchListener { v, ev ->
+                if (ev.action == android.view.MotionEvent.ACTION_DOWN && !v.isFocusableInTouchMode) {
+                    v.isFocusable = true
+                    v.isFocusableInTouchMode = true
+                }
+                false
+            }
             background = null
             setPadding(dpi(10f), 0, dpi(6f), 0)
             textSize = 15.5f
@@ -336,9 +345,11 @@ class ExtStoreScreen(
     override fun onShow() {
         screenVisible = true
         if (::search.isInitialized) {
+            search.clearFocus()
             search.post {
                 search.clearFocus()
-                getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(search.windowToken, 0)
+                getSystemService(InputMethodManager::class.java)
+                    ?.hideSoftInputFromWindow(act.window.decorView.windowToken, 0)
             }
         }
         refreshUi()
@@ -393,6 +404,7 @@ class ExtStoreScreen(
 
     fun applyQuery(query: String?, siteHost: String? = null) {
         val clean = query?.trim().orEmpty()
+        if (siteHost != null) initialSiteHost = siteHost.takeIf { it.isNotBlank() }
         useSiteMatch = !siteHost.isNullOrBlank() && clean.isBlank()
         currentQuery = clean.ifEmpty { siteHost.orEmpty() }
         if (::search.isInitialized) search.setText(currentQuery)
@@ -618,6 +630,22 @@ class ExtStoreScreen(
                     }
                 }
 
+                override fun onReceivedError(view: WebView, req: WebResourceRequest, err: android.webkit.WebResourceError) {
+                    if (!req.isForMainFrame) return
+                    storeLoading[idx] = false
+                    storeStatus[idx] = "error"
+                    if (!webMode[idx] && storeViews[idx] === view) destroyStoreWebView(idx)
+                    updateStoreViewsUi(idx)
+                }
+
+                override fun onReceivedHttpError(view: WebView, req: WebResourceRequest, resp: WebResourceResponse) {
+                    if (!req.isForMainFrame || resp.statusCode < 400) return
+                    storeLoading[idx] = false
+                    storeStatus[idx] = if (resp.statusCode == 403 || resp.statusCode == 503) "challenge" else "error"
+                    if (!webMode[idx] && storeViews[idx] === view) destroyStoreWebView(idx)
+                    updateStoreViewsUi(idx)
+                }
+
                 override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                     val u = req.url?.toString() ?: return false
                     if (req.isForMainFrame && ExtMeta.isUserScriptUrl(u)) {
@@ -661,6 +689,16 @@ class ExtStoreScreen(
         if (idx == 3 && genAtBind == searchGen.get()) storeLoading[3] = false
         storeViews[idx] = w
         webFrame.addView(w, 0, FrameLayout.LayoutParams(-1, -1))
+        if (idx < 3) {
+            main.postDelayed({
+                if (genAtBind == searchGen.get() && storeLoading[idx] && storeViews[idx] === w) {
+                    storeLoading[idx] = false
+                    storeStatus[idx] = "error"
+                    if (!webMode[idx]) destroyStoreWebView(idx)
+                    updateStoreViewsUi(idx)
+                }
+            }, 12_000L)
+        }
         return w
     }
 
@@ -676,7 +714,7 @@ class ExtStoreScreen(
                 storeStatus[idx] = res.status
                 storeItems[idx] = res.items
                 storeLoading[idx] = false
-                if (res.status == "ok" && !webMode[idx] && storeViews[idx] === view) {
+                if (!webMode[idx] && storeViews[idx] === view) {
                     destroyStoreWebView(idx)
                 }
                 updateStoreViewsUi(idx)
@@ -1101,6 +1139,7 @@ class ExtStoreScreen(
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         if (requestCode == REQ_IMPORT && resultCode == Activity.RESULT_OK) {
+            if (io.isShutdown) return
             val uri = data?.data ?: return
             ExtUi.importFromUri(act, io, main, uri, onError = { toast(it) }) { ext ->
                 refreshUi()
@@ -1153,7 +1192,20 @@ class ExtStoreScreen(
         }
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
-            conn.inputStream.bufferedReader().use { it.readText() }
+            val maxBytes = 2 * 1024 * 1024
+            conn.inputStream.use { inp ->
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                while (true) {
+                    val n = inp.read(buf)
+                    if (n < 0) break
+                    total += n
+                    if (total > maxBytes) return@runCatching null
+                    out.write(buf, 0, n)
+                }
+                out.toString(Charsets.UTF_8.name())
+            }
         } finally {
             conn.disconnect()
         }

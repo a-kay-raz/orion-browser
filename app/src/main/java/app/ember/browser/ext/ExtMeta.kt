@@ -628,25 +628,29 @@ object ExtMeta {
         if (deleteFromWindow) {
             sb.append("try{delete w[").append(jsonQuote(bridgeName)).append("];}catch(e){}\n")
         }
-        sb.append("var _pm=_b.postMessage.bind(_b),_JP=JSON.parse,_JS=JSON.stringify,_P=Promise,_OK=Object.keys,_ce=d.createElement.bind(d),_ael=w.addEventListener.bind(w),_dael=d.addEventListener.bind(d);\n")
+        sb.append("var _pm=_b.postMessage.bind(_b),_JP=JSON.parse,_JS=JSON.stringify,_P=Promise,_OK=Object.keys,_ce=d.createElement.bind(d),_ael=w.addEventListener.bind(w),_dael=d.addEventListener.bind(d),_fnCall=Function.prototype.call.bind(Function.prototype.call),_URL=w.URL,_Blob=w.Blob,_DP=w.DOMParser,_atob=w.atob,_U8=w.Uint8Array;\n")
         sb.append("""
 var _seq=1,_pending={},_bySec={};
 function _b64ToBuf(b64){
-  var s=atob(b64),u=new Uint8Array(s.length);
+  var s=_atob(b64),u=new _U8(s.length);
   for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);
   return u.buffer;
+}
+function _ctMime(h){
+  var m=h&&/(?:^|\n)content-type:\s*([^\r\n;]+)/i.exec(h);
+  return m?m[1].trim():'';
 }
 function _finishXhrRes(r,rt){
   if(r&&r._b64!=null){
     var buf=_b64ToBuf(r._b64);delete r._b64;
-    r.response=(rt==='blob')?new Blob([buf]):buf;
+    r.response=(rt==='blob')?new _Blob([buf],{type:_ctMime(r.responseHeaders)}):buf;
   }else if(r&&rt==='json'&&typeof r.responseText==='string'){
     try{r.response=_JP(r.responseText)}catch(e){r.response=null}
   }else if(r&&rt==='document'&&typeof r.responseText==='string'){
     try{
-      var mt=r.responseHeaders&&/(?:^|\n)content-type:\s*([^\r\n;]+)/i.exec(r.responseHeaders);
-      var mime=(mt&&/xml/i.test(mt[1])&&!/html/i.test(mt[1]))?'text/xml':'text/html';
-      r.responseXML=new DOMParser().parseFromString(r.responseText,mime);
+      var ct=_ctMime(r.responseHeaders);
+      var mime=(ct&&/xml/i.test(ct)&&!/html/i.test(ct))?'text/xml':'text/html';
+      r.responseXML=new _DP().parseFromString(r.responseText,mime);
       r.response=r.responseXML;
     }catch(e){r.response=null;r.responseXML=null}
   }else if(r&&r.response===undefined&&r.responseText!==undefined){
@@ -660,10 +664,10 @@ _b.onmessage=function(ev){
     if(m.byteLength<4)return;
     var dv=new DataView(m),jl=dv.getInt32(0,false);
     if(jl<=0||4+jl>m.byteLength)return;
-    var meta=_JP(new TextDecoder().decode(new Uint8Array(m,4,jl)));
+    var meta=_JP(new TextDecoder().decode(new _U8(m,4,jl)));
     var buf=m.slice(4+jl);
     var px=_pending[meta.replyId];
-    if(px){delete _pending[meta.replyId];var r=meta.res||{};r.response=(px.rt==='blob')?new Blob([buf]):buf;px.rs(r)}
+    if(px){delete _pending[meta.replyId];var r=meta.res||{};r.response=(px.rt==='blob')?new _Blob([buf],{type:_ctMime(r.responseHeaders)}):buf;px.rs(r)}
     return;
   }
   if(typeof m==='string'){try{m=_JP(m)}catch(e){return}}
@@ -809,7 +813,7 @@ function _boot(cfg,fn){
   var listVals=hasG('GM_listValues','GM.listValues')?function(){return _OK(cache)}:undefined;
   var addVcl=hasG('GM_addValueChangeListener')?function(k,fn){var id=vSeq++;vlis[id]={k:String(k),fn:fn};return id}:undefined;
   var remVcl=hasG('GM_removeValueChangeListener')?function(id){delete vlis[id]}:undefined;
-  var addStyle=(allowMinimal||hasG('GM_addStyle'))?function(css){
+  var addStyle=(allowMinimal||hasG('GM_addStyle','GM.addStyle'))?function(css){
     var t=String(css==null?'':css),cspBlocked=false;
     try{
       var s=_ce('style');s.textContent=t;
@@ -819,12 +823,19 @@ function _boot(cfg,fn){
     if(cspBlocked){
       try{if(typeof CSSStyleSheet!=='undefined'&&d.adoptedStyleSheets){var sh=new CSSStyleSheet();sh.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh]);return {sheet:sh,remove:function(){d.adoptedStyleSheets=d.adoptedStyleSheets.filter(function(x){return x!==sh})}}}}catch(e2){}
     }
-    var s2=_ce('style');s2.textContent=t;
+    var s2=_ce('style'),sh2=null,removed=false;s2.textContent=t;
+    var _origRem=s2.remove?s2.remove.bind(s2):null;
+    s2.remove=function(){
+      removed=true;
+      if(_origRem)try{_origRem()}catch(_){}
+      if(sh2&&d.adoptedStyleSheets)try{d.adoptedStyleSheets=d.adoptedStyleSheets.filter(function(x){return x!==sh2});sh2=null}catch(_){}
+    };
     var attach=function(){
+      if(removed)return;
       try{
         var p2=d.head||d.documentElement;
-        if(p2){p2.appendChild(s2);if(s2.sheet||typeof CSSStyleSheet==='undefined'||!d.adoptedStyleSheets)return;try{s2.remove()}catch(_){}}
-        var sh2=new CSSStyleSheet();sh2.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh2]);
+        if(p2){p2.appendChild(s2);if(s2.sheet||typeof CSSStyleSheet==='undefined'||!d.adoptedStyleSheets)return;try{if(_origRem)_origRem()}catch(_){}}
+        sh2=new CSSStyleSheet();sh2.replaceSync(t);d.adoptedStyleSheets=d.adoptedStyleSheets.concat([sh2]);
       }catch(_){}
     };
     if(d.readyState==='loading')_dael('DOMContentLoaded',attach,{once:true});else attach();
@@ -842,7 +853,7 @@ function _boot(cfg,fn){
     return function(d0){
       var rt=(d0&&d0.responseType?String(d0.responseType):'').toLowerCase(),aborted=false,settled=false,hid=_seq;
       var ctx=d0?d0.context:undefined;
-      var reqUrl='';try{reqUrl=new URL(String(d0&&d0.url||''),w.location.href).href}catch(_){reqUrl=String(d0&&d0.url||'')}
+      var reqUrl='';try{reqUrl=new _URL(String(d0&&d0.url||''),w.location.href).href}catch(_){reqUrl=String(d0&&d0.url||'')}
       var p=_call(sec,'http.fetch',{
         url:reqUrl,
         method:d0&&d0.method||'GET',
@@ -867,10 +878,12 @@ function _boot(cfg,fn){
           var errObj={error:String(e),readyState:4,status:0};
           if(ctx!==undefined)errObj.context=ctx;
           if(aborted){errObj.aborted=true;return errObj}
+          var isTo=/timed?\s*out|SocketTimeout/i.test(errObj.error);
           if(d0&&d0.onreadystatechange)try{d0.onreadystatechange(errObj)}catch(_){}
-          if(d0&&d0.onerror)d0.onerror(errObj);
+          if(isTo&&d0&&d0.ontimeout){d0.ontimeout(errObj)}
+          else if(d0&&d0.onerror){d0.onerror(errObj)}
           if(d0&&d0.onloadend)try{d0.onloadend(errObj)}catch(_){}
-          if(rejectOnErr||!(d0&&d0.onerror))throw e;
+          if(rejectOnErr||!(d0&&(d0.onerror||(isTo&&d0.ontimeout))))throw e;
           return errObj;
         }
       );
@@ -914,7 +927,7 @@ function _boot(cfg,fn){
     openInTab:openTab,setClipboard:setClip
   };
   function _invoke(){
-    try{fn.call(w,gmInfo,getVal,setVal,delVal,listVals,addVcl,remVcl,addStyleFn,regMenu,unregMenu,resTxt,resUrl,xhrFn,openTab,setClip,dlFn,notifFn,logFn,w,gmObj)}catch(e){console.error('[OSIRIS ext]',cfg.n,e)}
+    try{_fnCall(fn,w,gmInfo,getVal,setVal,delVal,listVals,addVcl,remVcl,addStyleFn,regMenu,unregMenu,resTxt,resUrl,xhrFn,openTab,setClip,dlFn,notifFn,logFn,w,gmObj)}catch(e){console.error('[OSIRIS ext]',cfg.n,e)}
   }
   function _start(startUrl){
     var helloP=_call(sec,'hello',{url:startUrl,isTop:w===w.top,wantSnap:cfg.ra!=='document-start'});

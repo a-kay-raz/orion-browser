@@ -433,12 +433,12 @@ object Extensions {
             val pageExts = if (useIso) active.filter { it.runsInPageWorld } else active
 
             for (ext in isoExts) {
-                val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
-                val spec = buildSpec(ext, tab.incognito) ?: continue
-                val js = ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
-                WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, ext.originRules, world, makeListener(tab.id, tab.incognito, expectedExt = ext))
-                state.isolatedWorlds[ext.row.id] = world to ISOLATED_BRIDGE
                 runCatching {
+                    val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
+                    val spec = buildSpec(ext, tab.incognito) ?: return@runCatching
+                    val js = ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
+                    WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, ext.originRules, world, makeListener(tab.id, tab.incognito, expectedExt = ext))
+                    state.isolatedWorlds[ext.row.id] = world to ISOLATED_BRIDGE
                     state.isoHandles[ext.row.id] = WebViewCompat.addJavaScriptOnEvent(w, js, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, ext.originRules, world)
                 }
             }
@@ -974,8 +974,10 @@ object Extensions {
         rpcIo.execute {
             try {
                 val css = runCatching { UserCss.compileStylusBlocking(appCtx, rawBody) }.getOrNull() ?: return@execute
-                File(dir, "compiled.css").writeText(css)
-                main.post { onStylusCompiled?.invoke(id) }
+                if (dir.exists()) {
+                    runCatching { File(dir, "compiled.css").writeText(css) }
+                        .onSuccess { main.post { onStylusCompiled?.invoke(id) } }
+                }
             } finally {
                 compilingStylus.remove(id)
             }
@@ -1053,8 +1055,9 @@ object Extensions {
         } else {
             val port = if (u.port > 0) u.port else u.defaultPort
             val direct = URL("http", formatIpForUrl(pinned), port, u.file)
+            val hostHdr = if (u.port > 0) "${u.host}:${u.port}" else u.host
             (direct.openConnection() as HttpURLConnection).apply {
-                setRequestProperty("Host", u.authority)
+                setRequestProperty("Host", hostHdr)
             }
         }
         conn.instanceFollowRedirects = false
@@ -1107,7 +1110,7 @@ object Extensions {
                 conn.setRequestProperty("User-Agent", "OSIRIS-Extensions")
                 try {
                     val code = conn.responseCode
-                    if (code in 300..399) {
+                    if (code in setOf(301, 302, 303, 307, 308)) {
                         val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Empty redirect")
                         nextRedirect = URL(u, loc).toString()
                         break
@@ -1161,6 +1164,10 @@ object Extensions {
         activeXhr: ActiveXhr,
     ) {
         val u = URL(curUrl)
+        val proto = u.protocol.lowercase(Locale.US)
+        if (proto != "http" && proto != "https") {
+            throw SecurityException("Only http/https URLs are permitted: $curUrl")
+        }
         val tHost = u.host?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() }
             ?: throw SecurityException("Missing host for $curUrl")
         val approved = Prefs.extConnectDecision(ext.row.id, tHost)
@@ -1258,6 +1265,7 @@ object Extensions {
                     conn.disconnect()
                     throw IOException("Aborted")
                 }
+                var bodySent = false
                 try {
                     conn.requestMethod = curMethod
                     var hasCustomCookie = false
@@ -1272,6 +1280,7 @@ object Extensions {
                         val outBytes = curBody.toByteArray(Charsets.UTF_8)
                         conn.doOutput = true
                         conn.setFixedLengthStreamingMode(outBytes.size)
+                        bodySent = true
                         conn.outputStream.use { it.write(outBytes) }
                     }
                     val code = conn.responseCode
@@ -1282,7 +1291,7 @@ object Extensions {
                             }
                         }
                     }
-                    if (code in 300..399) {
+                    if (code in setOf(301, 302, 303, 307, 308)) {
                         val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Empty redirect")
                         val nextUrl = URL(u, loc).toString()
                         val (nextMethod, nextBody) = ExtMeta.redirectMethodAndBody(code, curMethod, curBody)
@@ -1328,7 +1337,7 @@ object Extensions {
                     }
                     return
                 } catch (e: IOException) {
-                    if (activeXhr.cancelled.get()) throw e
+                    if (activeXhr.cancelled.get() || bodySent || curMethod !in setOf("GET", "HEAD", "OPTIONS")) throw e
                     lastIo = e
                 } finally {
                     activeXhr.conn.compareAndSet(conn, null)
@@ -1353,12 +1362,7 @@ object Extensions {
     ) : SSLSocketFactory() {
         override fun getDefaultCipherSuites(): Array<String> = base.defaultCipherSuites
         override fun getSupportedCipherSuites(): Array<String> = base.supportedCipherSuites
-        override fun createSocket(): Socket = object : Socket() {
-            override fun connect(endpoint: java.net.SocketAddress?, timeout: Int) {
-                val port = (endpoint as? InetSocketAddress)?.port ?: 443
-                super.connect(InetSocketAddress(pinnedIp, port), if (timeout > 0) timeout else connectTimeoutMs)
-            }
-        }
+        override fun createSocket(): Socket = base.createSocket()
         override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket {
             if (s == null) return connectPinned(host ?: pinnedIp.hostAddress ?: "", port)
             if (ExtMeta.checkWrappedSocket(s, pinnedIp)) {

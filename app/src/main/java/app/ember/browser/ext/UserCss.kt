@@ -24,6 +24,8 @@ import java.util.concurrent.atomic.AtomicReference
  */
 object UserCss {
 
+    @Volatile private var cachedStylusJs: String? = null
+
     sealed class MozCond {
         data class Domain(val host: String) : MozCond()
         data class UrlPrefix(val prefix: String) : MozCond()
@@ -54,16 +56,23 @@ object UserCss {
                 val name = vm.groupValues[2]
                 var rest = vm.groupValues[5].trim()
                 when {
-                    type == "select" && rest.endsWith("{") -> {
-                        val blockLines = ArrayList<String>()
-                        while (++i < lines.size && !lines[i].trim().startsWith("}")) {
-                            blockLines += lines[i]
+                    type == "select" && ("{" in rest) -> {
+                        val blockText = if ("}" in rest) {
+                            rest.substringAfter("{").substringBeforeLast("}")
+                        } else {
+                            val blockLines = ArrayList<String>()
+                            val afterBrace = rest.substringAfter("{").trim()
+                            if (afterBrace.isNotEmpty()) blockLines += afterBrace
+                            while (++i < lines.size && !lines[i].trim().startsWith("}")) {
+                                blockLines += lines[i]
+                            }
+                            blockLines.joinToString("\n")
                         }
                         var chosen: String? = null
-                        for (bl in blockLines) {
-                            val sm = Regex("([\"'])([\\s\\S]*?)\\1\\s*:\\s*([^,\\n}]+)").find(bl) ?: continue
-                            val label = sm.groupValues[2]
-                            val valClean = sm.groupValues[3].trim().trim('\'', '"').trim()
+                        val entryRx = Regex("""(?:(["'])([\s\S]*?)\1|([A-Za-z0-9_.*:-]+))\s*:\s*(?:(["'])([\s\S]*?)\4|([^,\n}]+))""")
+                        for (sm in entryRx.findAll(blockText)) {
+                            val label = sm.groupValues[2].ifEmpty { sm.groupValues[3] }
+                            val valClean = (sm.groupValues[5].ifEmpty { sm.groupValues[6] }).trim().trim('\'', '"').trim()
                             if (chosen == null || '*' in label) {
                                 chosen = valClean
                                 if ('*' in label) break
@@ -105,9 +114,11 @@ object UserCss {
     fun stylusPreamble(vars: Map<String, String>): String = buildString {
         for ((k, v) in vars) {
             if (!Regex("^[A-Za-z_][A-Za-z0-9_-]*$").matches(k)) continue
+            val lv = v.lowercase(Locale.US)
             val isLiteral = v.startsWith("#") ||
                 Regex("^-?\\d+(?:\\.\\d+)?(?:%|px|rem|em|vh|vw|deg|s|ms)?$").matches(v) ||
-                v.equals("true", true) || v.equals("false", true)
+                lv in setOf("true", "false", "transparent", "inherit", "initial", "unset", "none", "auto", "currentcolor") ||
+                Regex("^(?:rgba?|hsla?|hwb|lab|lch|oklab|oklch|color-mix|var|calc)\\([^;{}]*\\)$", RegexOption.IGNORE_CASE).matches(v)
             val rhs = if (isLiteral) v else ExtMeta.jsonQuote(v)
             append(k).append(" = ").append(rhs).append('\n')
         }
@@ -225,6 +236,7 @@ object UserCss {
             try{if(window.navigation&&window.navigation.addEventListener){window.navigation.addEventListener('navigate',function(ev){if(ev&&ev.destination&&ev.destination.url)_sched(ev.destination.url)});window.navigation.addEventListener('navigatesuccess',function(){_sched()})}}catch(_){}
             try{var _op=history.pushState,_or=history.replaceState;if(typeof _op==='function')history.pushState=function(){var r=_op.apply(this,arguments);_sched();return r};if(typeof _or==='function')history.replaceState=function(){var r=_or.apply(this,arguments);_sched();return r}}catch(_){}
             try{if(typeof MutationObserver!=='undefined'){var _hmo=new MutationObserver(function(){_sched()});var _ah=function(){try{if(document.head)_hmo.observe(document.head,{childList:true})}catch(_){}};if(document.head)_ah();else document.addEventListener('DOMContentLoaded',_ah,{once:true})}}catch(_){}
+            try{if(window===window.top){setInterval(function(){if(window.location.href!==_lu)_apply()},1000)}}catch(_){}
         """.trimIndent())
         sb.append("\n})();")
         return sb.toString()
@@ -240,7 +252,7 @@ object UserCss {
         val metaBlock = Regex("==UserStyle==([\\s\\S]*?)==/UserStyle==").find(rawUserCss)?.groupValues?.get(1).orEmpty()
         val vars = parseVars(metaBlock)
         val input = stylusPreamble(vars) + "\n" + stripHeaderComment(rawUserCss)
-        val rendererJs = ctx.assets.open("ext/stylus-renderer.min.js").bufferedReader().use { it.readText() }
+        val rendererJs = cachedStylusJs ?: ctx.assets.open("ext/stylus-renderer.min.js").bufferedReader().use { it.readText() }.also { cachedStylusJs = it }
 
         val latch = CountDownLatch(1)
         val resultRef = AtomicReference<Result<String>>(null)

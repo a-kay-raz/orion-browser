@@ -31,6 +31,18 @@ class UserCssTest {
         assertTrue(preamble.contains("cg_theme = \"github-dark\""))
         assertTrue(preamble.contains("cg_bg = #292929"))
         assertTrue(preamble.contains("cg_fg_sat = 0%"))
+
+        val inlineSelect = """
+            @var select mode 'Mode' { light: '#fff', dark*: '#111' }
+            @var color overlay 'Overlay' rgba(0, 0, 0, 0.5)
+            @var color noneCol 'None' transparent
+        """.trimIndent()
+        val v2 = UserCss.parseVars(inlineSelect)
+        assertEquals("#111", v2["mode"])
+        assertEquals("rgba(0, 0, 0, 0.5)", v2["overlay"])
+        val p2 = UserCss.stylusPreamble(v2)
+        assertTrue(p2.contains("overlay = rgba(0, 0, 0, 0.5)"))
+        assertTrue(p2.contains("noneCol = transparent"))
     }
 
     @Test fun splitsMozDocumentAndExtractsRulesCleanly() {
