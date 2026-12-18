@@ -43,6 +43,7 @@ import app.ember.browser.ext.ExtStoreParser
 import app.ember.browser.ext.ExtStoreParser.StoreItem
 import app.ember.browser.ext.ExtStoreParser.StoreKey
 import app.ember.browser.ext.Extensions
+import app.ember.browser.ext.WebExtPkg
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
@@ -63,9 +64,10 @@ class ExtStoreScreen(
 
     private companion object {
         const val TAB_ALL = 0
-        const val TAB_INSTALLED = 5
+        val STORES = StoreKey.values() // 0..5 -> tabs 1..6
+        val STORE_COUNT = STORES.size
+        val TAB_INSTALLED = STORE_COUNT + 1
         const val REQ_IMPORT = 10
-        val STORES = StoreKey.values() // 0..3 -> tabs 1..4
     }
 
     private lateinit var c: Kit.Colors
@@ -91,15 +93,15 @@ class ExtStoreScreen(
 
     private data class ChipUi(val box: LinearLayout, val dot: View?, val text: TextView)
 
-    private val storeViews = arrayOfNulls<WebView>(4)
-    private val storeHandlers = arrayOfNulls<ScriptHandler>(4)
-    private val storeProgress = IntArray(4) { 100 }
-    private val storeUrls = arrayOfNulls<String>(4)
-    private val storeItems = Array<List<StoreItem>>(4) { emptyList() }
-    private val storeStatus = Array(4) { "loading" } // "loading" | "ok" | "challenge" | "error"
-    private val storeLoading = BooleanArray(4) { false }
-    private val webMode = BooleanArray(4) { false }
-    private val tabChips = ArrayList<ChipUi>(5)
+    private val storeViews = arrayOfNulls<WebView>(STORE_COUNT)
+    private val storeHandlers = arrayOfNulls<ScriptHandler>(STORE_COUNT)
+    private val storeProgress = IntArray(STORE_COUNT) { 100 }
+    private val storeUrls = arrayOfNulls<String>(STORE_COUNT)
+    private val storeItems = Array<List<StoreItem>>(STORE_COUNT) { emptyList() }
+    private val storeStatus = Array(STORE_COUNT) { "loading" } // "loading" | "ok" | "challenge" | "error"
+    private val storeLoading = BooleanArray(STORE_COUNT) { false }
+    private val webMode = BooleanArray(STORE_COUNT) { false }
+    private val tabChips = ArrayList<ChipUi>(STORE_COUNT + 1)
     private val skeletonViews = ArrayList<View>()
     private var skeletonAnim: ValueAnimator? = null
 
@@ -376,7 +378,7 @@ class ExtStoreScreen(
             selectTab(TAB_ALL)
             return true
         }
-        if (activeTab in 1..4) {
+        if (activeTab in 1..STORE_COUNT) {
             val sIdx = activeTab - 1
             if (webMode[sIdx]) {
                 val w = storeViews[sIdx]
@@ -397,7 +399,7 @@ class ExtStoreScreen(
         if (::instChip.isInitialized) instChip.text = installedLabel()
         updateInstalledChipStyle()
         rebuildInstalled()
-        if (activeTab in 0..4 && !(activeTab in 1..4 && webMode[activeTab - 1])) {
+        if (activeTab in 0..STORE_COUNT && !(activeTab in 1..STORE_COUNT && webMode[activeTab - 1])) {
             rebuildFeed()
         }
     }
@@ -418,7 +420,7 @@ class ExtStoreScreen(
         val imm = getSystemService(InputMethodManager::class.java)
         imm?.hideSoftInputFromWindow(search.windowToken, 0)
         // Return any store tab back to clean Cards mode on explicit new search
-        for (i in 0..3) webMode[i] = false
+        for (i in 0 until STORE_COUNT) webMode[i] = false
         loadAllStores()
         if (activeTab == TAB_INSTALLED) selectTab(TAB_ALL) else applyViewportMode()
     }
@@ -428,7 +430,7 @@ class ExtStoreScreen(
         val q = currentQuery.ifEmpty { if (useSiteMatch) initialSiteHost.orEmpty() else "" }
         val site = if (useSiteMatch) initialSiteHost else null
 
-        for (i in 0..3) {
+        for (i in 0 until STORE_COUNT) {
             storeLoading[i] = true
             storeStatus[i] = "loading"
             storeItems[i] = emptyList()
@@ -487,6 +489,36 @@ class ExtStoreScreen(
             }
         }
 
+        // Store 4 (Firefox Add-ons / AMO): direct public v5 REST JSON search with 1-tap .xpi install
+        val amoPageUrl = urlFor(StoreKey.AMO, q, site)
+        storeUrls[4] = amoPageUrl
+        storeViews[4]?.loadUrl(amoPageUrl)
+        io.execute {
+            val apiUrl = if (q.isNotEmpty()) {
+                "https://addons.mozilla.org/api/v5/addons/search/?q=${Uri.encode(q)}&type=extension&page_size=20&sort=users"
+            } else {
+                "https://addons.mozilla.org/api/v5/addons/search/?type=extension&page_size=20&sort=users"
+            }
+            val body = fetchHttpsText(apiUrl, "application/json")
+            val parsed = if (body != null) ExtStoreParser.parseAmoJson(body) else emptyList()
+            main.post {
+                if (gen != searchGen.get()) return@post
+                storeLoading[4] = false
+                storeItems[4] = parsed
+                storeStatus[4] = if (body != null) "ok" else "error"
+                storeProgress[4] = 100
+                updateStoreViewsUi(4)
+            }
+        }
+
+        // Store 5 (Chrome Web Store): live WebView store (auto-extracts CRX download on detail pages)
+        val cwsUrl = urlFor(StoreKey.CWS, q, site)
+        storeUrls[5] = cwsUrl
+        storeLoading[5] = false
+        storeStatus[5] = "ok"
+        storeProgress[5] = 100
+        storeViews[5]?.loadUrl(cwsUrl)
+
         updateStatusStrip()
         rebuildFeed()
         updateProgress()
@@ -522,7 +554,7 @@ class ExtStoreScreen(
     }
 
     private fun setStoreWebMode(storeIdx: Int, web: Boolean) {
-        if (storeIdx !in 0..3) return
+        if (storeIdx !in 0 until STORE_COUNT) return
         webMode[storeIdx] = web
         if (web) ensureStoreWebView(storeIdx).apply {
             onResume()
@@ -534,7 +566,13 @@ class ExtStoreScreen(
     private fun applyViewportMode() {
         val isInstalled = activeTab == TAB_INSTALLED
         val sIdx = activeTab - 1
-        val showWeb = activeTab in 1..4 && webMode[sIdx]
+        val showWeb = activeTab in 1..STORE_COUNT && (webMode[sIdx] || STORES[sIdx] == StoreKey.CWS)
+        if (showWeb && sIdx in 0 until STORE_COUNT && storeViews[sIdx] == null) {
+            ensureStoreWebView(sIdx).apply {
+                onResume()
+                storeUrls[sIdx]?.let { loadUrl(it) }
+            }
+        }
 
         statusStrip.visibility = if (isInstalled) View.GONE else View.VISIBLE
         bar.visibility = if (isInstalled) View.GONE else View.VISIBLE
@@ -542,7 +580,7 @@ class ExtStoreScreen(
         webFrame.visibility = if (showWeb) View.VISIBLE else View.GONE
         feedScroll.visibility = if (!isInstalled && !showWeb) View.VISIBLE else View.GONE
 
-        if (activeTab in 1..4) {
+        if (activeTab in 1..STORE_COUNT) {
             modeToggle.visibility = View.VISIBLE
             refreshBtn.visibility = View.GONE
             paintModeSegment(cardsModeBtn, !showWeb)
@@ -566,14 +604,14 @@ class ExtStoreScreen(
             val loadingCount = storeLoading.count { it }
             val total = storeItems.sumOf { it.size }
             statusText.text = when {
-                loadingCount > 0 && total == 0 -> "Searching 4 stores…"
+                loadingCount > 0 && total == 0 -> "Searching $STORE_COUNT stores…"
                 loadingCount > 0 -> "Loaded $total items · updating ${loadingCount} store(s)…"
-                total > 0 -> "4 stores · $total results"
+                total > 0 -> "$STORE_COUNT stores · $total results"
                 else -> "No matching scripts found"
             }
             return
         }
-        if (activeTab in 1..4) {
+        if (activeTab in 1..STORE_COUNT) {
             val i = activeTab - 1
             val s = STORES[i]
             val n = storeItems[i].size
@@ -648,9 +686,19 @@ class ExtStoreScreen(
 
                 override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                     val u = req.url?.toString() ?: return false
-                    if (req.isForMainFrame && ExtMeta.isUserScriptUrl(u)) {
+                    if (req.isForMainFrame && (ExtMeta.isUserScriptUrl(u) || WebExtPkg.isPackageName(u))) {
                         (act as? BrowserActivity)?.installExtensionFromStore(u)
                         return true
+                    }
+                    if (req.isForMainFrame && STORES[idx] == StoreKey.CWS) {
+                        val cwsId = ExtStoreParser.extractCwsId(u)
+                        if (cwsId != null) {
+                            val crxUrl = ExtStoreParser.cwsCrxDownloadUrl(cwsId)
+                            Sheet(act, "Chrome Web Store Extension", "ID: $cwsId\nInstall directly via CRX3 package or browse the store page?")
+                                .buttons("Browse Page", "Install CRX") {
+                                    (act as? BrowserActivity)?.installExtensionFromStore(crxUrl)
+                                }.show()
+                        }
                     }
                     return false
                 }
@@ -680,7 +728,8 @@ class ExtStoreScreen(
             setDownloadListener { url, _, cd, mime, _ ->
                 val guessed = FileNames.guess(url, cd, mime)
                 if (url.startsWith("https://", ignoreCase = true) &&
-                    (ExtMeta.isUserScriptUrl(url) || guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
+                    (ExtMeta.isUserScriptUrl(url) || WebExtPkg.isPackageName(url) || WebExtPkg.isPackageName(guessed) ||
+                        guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
                 ) {
                     (act as? BrowserActivity)?.installExtensionFromStore(url)
                 }
@@ -774,7 +823,7 @@ class ExtStoreScreen(
             return
         }
 
-        if (activeTab in 1..4) {
+        if (activeTab in 1..STORE_COUNT) {
             val sIdx = activeTab - 1
             val items = storeItems[sIdx]
             if (items.isEmpty()) {
@@ -915,7 +964,7 @@ class ExtStoreScreen(
 
     private fun openItemInWeb(item: StoreItem) {
         val sIdx = STORES.indexOf(item.store)
-        if (sIdx !in 0..3) return
+        if (sIdx !in 0 until STORE_COUNT) return
         val w = ensureStoreWebView(sIdx)
         storeUrls[sIdx] = item.pageUrl
         storeProgress[sIdx] = 15
@@ -1054,7 +1103,7 @@ class ExtStoreScreen(
         }
 
     private fun updateProgress() {
-        val showWeb = activeTab in 1..4 && webMode[activeTab - 1]
+        val showWeb = activeTab in 1..STORE_COUNT && (webMode[activeTab - 1] || STORES[activeTab - 1] == StoreKey.CWS)
         val p = if (showWeb) storeProgress[activeTab - 1] else 100
         if (p in 1..99) {
             progressBar.visibility = View.VISIBLE
@@ -1160,7 +1209,7 @@ class ExtStoreScreen(
         StoreKey.GREASYFORK -> url.contains("/scripts") && !url.contains("/code/") && !Regex("/scripts/\\d+").containsMatchIn(url)
         StoreKey.USERSTYLES -> !url.contains("/style/") && !url.contains("/api/")
         StoreKey.OPENUSERJS -> !url.contains("/scripts/") && !url.contains("/install/")
-        StoreKey.GITHUB -> false
+        StoreKey.GITHUB, StoreKey.AMO, StoreKey.CWS -> false
     }
 
     private fun installedLabel(): String {
@@ -1177,6 +1226,8 @@ class ExtStoreScreen(
         StoreKey.USERSTYLES -> if (q.isNotEmpty()) "https://userstyles.world/search?q=${Uri.encode(q)}" else "https://userstyles.world/explore"
         StoreKey.OPENUSERJS -> if (q.isNotEmpty()) "https://openuserjs.org/?q=${Uri.encode(q)}" else "https://openuserjs.org/"
         StoreKey.GITHUB -> if (q.isNotEmpty()) "https://github.com/search?q=${Uri.encode("$q userscript")}&type=repositories" else "https://github.com/search?q=userscript&type=repositories"
+        StoreKey.AMO -> if (q.isNotEmpty()) "https://addons.mozilla.org/en-US/firefox/search/?q=${Uri.encode(q)}&type=extension" else "https://addons.mozilla.org/en-US/firefox/extensions/"
+        StoreKey.CWS -> if (q.isNotEmpty()) "https://chromewebstore.google.com/search/${Uri.encode(q)}" else "https://chromewebstore.google.com/"
     }
 
     private fun fetchHttpsText(url: String, accept: String, mobileUa: Boolean = false): String? = runCatching {

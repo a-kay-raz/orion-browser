@@ -111,7 +111,7 @@ object WebExtPkg {
     /** True when a filename/URL looks like a WebExtension package (`.crx`, `.xpi`, or `.zip`). */
     fun isPackageName(urlOrName: String): Boolean {
         val clean = urlOrName.substringBefore('?').substringBefore('#').lowercase(Locale.US)
-        return clean.endsWith(".crx") || clean.endsWith(".xpi") || clean.endsWith(".zip")
+        return clean.endsWith(".crx") || clean.endsWith(".xpi") || clean.endsWith(".zip") || clean.endsWith("/crx")
     }
 
     /**
