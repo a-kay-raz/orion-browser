@@ -34,7 +34,7 @@ object WebExtShim {
         return sb.toString()
     }
 
-    /** Convert a WebExtension match pattern (`*://*.example.com/*`, `<all_urls>`) into a JS RegExp literal. */
+    // Convert a WebExtension match pattern (e.g. "*://*.example.com/*" or "<all_urls>") into a JS RegExp literal.
     fun matchPatternToJsRegex(pattern: String): String {
         val p = pattern.trim()
         if (p == "<all_urls>" || p == "*") return "/^https?:\\/\\//i"
