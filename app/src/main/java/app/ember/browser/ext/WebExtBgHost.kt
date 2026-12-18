@@ -69,7 +69,9 @@ object WebExtBgHost {
     }
 
     fun stop(extId: String) {
+        Extensions.removeBgProxy(extId)
         main.post {
+            Extensions.removeBgProxy(extId)
             val entry = hosts.remove(extId) ?: return@post
             entry.idleRunnable?.let { main.removeCallbacks(it) }
             runCatching {
@@ -102,7 +104,7 @@ object WebExtBgHost {
             allowContentAccess = false
         }
 
-        val listener = Extensions.makeExtensionPageListener(ext, incognito = false)
+        val listener = Extensions.makeExtensionPageListener(ext, incognito = false, pageTabId = ExtMeta.BG_HOST_TAB_ID)
         runCatching {
             WebViewCompat.addWebMessageListener(w, Extensions.WX_PAGE_BRIDGE, setOf(origin), listener)
             if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -130,6 +132,7 @@ object WebExtBgHost {
             }
 
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                Extensions.removeBgProxy(ext.row.id)
                 val removed = hosts.remove(ext.row.id)
                 removed?.idleRunnable?.let { main.removeCallbacks(it) }
                 runCatching { view.destroy() }

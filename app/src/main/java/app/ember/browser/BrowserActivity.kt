@@ -213,11 +213,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onConnectConfirmRequest = { extName, targetHost, pageHost, cb ->
             app.ember.browser.ui.ExtUi.openConnectConfirmSheet(this, extName, targetHost, pageHost, cb)
         }
-        app.ember.browser.ext.Extensions.onWxTabsQuery = { activeOnly ->
+        app.ember.browser.ext.Extensions.onWxTabsQuery = { activeOnly, allowIncognitoTabs ->
             val arr = org.json.JSONArray()
             val cur = current
             val list = if (activeOnly) listOfNotNull(cur) else tabs.toList()
             for (tab in list) {
+                if (tab.incognito && !allowIncognitoTabs) continue
                 arr.put(
                     org.json.JSONObject()
                         .put("id", tab.id)
@@ -1978,6 +1979,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             if (isWebScheme(uri.scheme)) {
                 if (req.isForMainFrame && req.method == "GET" && !req.isRedirect) {
+                    app.ember.browser.ext.Extensions.dnrMainFrameRedirect(uri.toString(), t.pageUrl, t.incognito)?.let { nextUrl ->
+                        view.loadUrl(nextUrl)
+                        return true
+                    }
                     val dstHost = uri.host
                     val wantDesktop = Prefs.isDesktopFor(dstHost)
                     val resolved = resolveClient(dstHost, wantDesktop)
@@ -2352,14 +2357,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Hold a link: it opens as a live card over the page (see [Peek]); the page stays as it was. */
     @SuppressLint("SetJavaScriptEnabled")
     private fun openExtPopup(ext: app.ember.browser.ext.Extensions.LoadedExt) {
-        if (peek != null) return
+        if (peek != null || !ext.row.enabled) return
+        val incog = current?.incognito == true
+        if (incog && !ext.row.incognito) {
+            island.flash("Enable ${ext.row.name} in Incognito first")
+            return
+        }
         val pagePath = ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
             ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
             ?: return
-        val incog = current?.incognito == true
         app.ember.browser.ext.WebExtBgHost.ensureStarted(ext)
         island.rest()
 
+        val popupTabId = app.ember.browser.ext.ExtMeta.nextPopupTabId()
         val origin = "https://${ext.row.id}${app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
         val shimJs = app.ember.browser.ext.Extensions.buildExtensionPageShim(ext, contextKind = "popup")
         val w = WebView(this).apply {
@@ -2370,7 +2380,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             settings.setSupportMultipleWindows(false)
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
-            val listener = app.ember.browser.ext.Extensions.makeExtensionPageListener(ext, incog)
+            val listener = app.ember.browser.ext.Extensions.makeExtensionPageListener(ext, incog, popupTabId)
             runCatching {
                 WebViewCompat.addWebMessageListener(w, app.ember.browser.ext.Extensions.WX_PAGE_BRIDGE, setOf(origin), listener)
                 if (shimJs != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
@@ -2396,6 +2406,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val p = Peek(this, swipe, w, insetTop, insetBottom, chips = emptyList(), popupMode = true)
         p.setSite(null, app.ember.browser.ext.Extensions.actionTitle(ext.row.id, ext.row.name))
         p.onDone = {
+            app.ember.browser.ext.Extensions.onTabClosed(popupTabId)
             island.takeover = null
             peek = null
             (w.parent as? ViewGroup)?.removeView(w)

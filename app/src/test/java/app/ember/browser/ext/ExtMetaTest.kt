@@ -329,4 +329,72 @@ class ExtMetaTest {
         assertTrue(runCatching { ExtMeta.checkWrappedSocket(lanSocket, pinned) }.isFailure)
         assertTrue(closedLan)
     }
+
+    @Test fun bgAndPopupTabIdsDoNotCollideAndRouteIncognitoSpanning() {
+        val bgId = ExtMeta.BG_HOST_TAB_ID
+        val p1 = ExtMeta.nextPopupTabId()
+        val p2 = ExtMeta.nextPopupTabId()
+        assertTrue(p1 < bgId && p2 < bgId && p1 != p2)
+
+        val map = linkedMapOf(
+            "bg" to bgId,
+            "pop1" to p1,
+            "pop2" to p2,
+        )
+        ExtMeta.pruneProxiesByTab(map, p1) { it }
+        assertTrue("Background proxy must survive popup prune", "bg" in map)
+        assertFalse("Pop1 proxy must be removed", "pop1" in map)
+        assertTrue("Pop2 proxy must survive pop1 prune", "pop2" in map)
+
+        // Spanning background communication & tab metadata visibility
+        assertTrue(ExtMeta.canRouteRuntimeMessage(p1, true, bgId, false, allowIncognito = true))
+        assertFalse(ExtMeta.canRouteRuntimeMessage(p1, true, bgId, false, allowIncognito = false))
+        assertFalse(ExtMeta.canRouteRuntimeMessage(p1, true, p2, false, allowIncognito = true))
+        assertTrue(ExtMeta.canAccessTabMetadata("https://app.example.com/a", listOf("tabs"), emptyList()))
+        assertTrue(ExtMeta.canAccessTabMetadata("https://app.example.com/a", emptyList(), listOf("https://*.example.com/*")))
+        assertFalse(ExtMeta.canAccessTabMetadata("https://secret.other.com/", emptyList(), listOf("https://*.example.com/*")))
+    }
+
+    @Test fun wxFetchHeaderSanitizationAndCrossOriginRedirectStripping() {
+        assertTrue(ExtMeta.isAllowedHttpMethod("GET"))
+        assertTrue(ExtMeta.isAllowedHttpMethod("post"))
+        assertFalse(ExtMeta.isAllowedHttpMethod("TRACE"))
+
+        val headers = ExtMeta.sanitizeRequestHeaders(
+            mapOf(
+                "Host" to "evil.com",
+                "Connection" to "keep-alive",
+                "Content-Length" to "999",
+                "Transfer-Encoding" to "chunked",
+                "Authorization" to "Bearer tok",
+                "Cookie" to "a=1",
+                "X-Custom" to "ok",
+            ),
+        )
+        assertFalse("Host" in headers)
+        assertFalse("Connection" in headers)
+        assertFalse("Content-Length" in headers)
+        assertFalse("Transfer-Encoding" in headers)
+        assertEquals("Bearer tok", headers["Authorization"])
+
+        ExtMeta.stripCrossOriginHeaders(headers, "https://api.one.com/v1", "https://cdn.two.com/data")
+        assertFalse("Authorization" in headers)
+        assertFalse("Cookie" in headers)
+        assertEquals("ok", headers["X-Custom"])
+    }
+
+    @Test fun incognitoConnectDecisionsNeverPersistToDisk() {
+        val disk = LinkedHashMap<String, Boolean>()
+        val incog = LinkedHashMap<String, Boolean>()
+        val diskSet: (String, String, Boolean) -> Unit = { id, h, v -> disk["$id:$h"] = v }
+        val diskGet: (String, String) -> Boolean? = { id, h -> disk["$id:$h"] }
+
+        ExtMeta.writeConnectDecision("ext1", "incog.example", true, incognito = true, incogMap = incog, diskSet = diskSet)
+        assertTrue(disk.isEmpty())
+        assertEquals(true, ExtMeta.readConnectDecision("ext1", "incog.example", incognito = true, incogMap = incog, diskGet = diskGet))
+        assertNull(ExtMeta.readConnectDecision("ext1", "incog.example", incognito = false, incogMap = incog, diskGet = diskGet))
+
+        incog.clear()
+        assertNull(ExtMeta.readConnectDecision("ext1", "incog.example", incognito = true, incogMap = incog, diskGet = diskGet))
+    }
 }
