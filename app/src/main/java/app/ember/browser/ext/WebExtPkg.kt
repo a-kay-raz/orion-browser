@@ -600,7 +600,7 @@ object WebExtPkg {
         p == "<all_urls>" || "://" in p
 
     private fun globMatches(pattern: String, value: String): Boolean {
-        val rx = "^" + Regex.escape(pattern).replace("\\*", ".*") + "$"
+        val rx = "^" + pattern.split('*').joinToString(".*") { Regex.escape(it) } + "$"
         return Regex(rx).matches(value)
     }
 

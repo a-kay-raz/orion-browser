@@ -93,6 +93,7 @@ object WebExtShim {
         locales: Map<String, String>,
         contextKind: String,
         deleteFromWindow: Boolean = true,
+        includeFetchProxy: Boolean = false,
     ): String {
         val origin = "https://$extId${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
         val bEsc = jsEsc(bridgeName)
@@ -333,6 +334,31 @@ object WebExtShim {
     getUILanguage() { return (typeof navigator !== 'undefined' && navigator.language) || 'en-US'; }
   };
 
+  const _tabs = {
+    query(queryInfo, cb) {
+      if (typeof queryInfo === 'function') { cb = queryInfo; queryInfo = {}; }
+      return _withCb(_rpc('wx.tabs.query', queryInfo || {}), cb);
+    },
+    create(createProps, cb) {
+      return _withCb(_rpc('wx.tabs.create', createProps || {}), cb);
+    },
+    sendMessage(tabId, msg, optsOrCb, maybeCb) {
+      const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+      return _withCb(_rpc('wx.tabs.sendMessage', { tabId, msg }), cb);
+    },
+    onUpdated: _makeEvent(),
+    onActivated: _makeEvent(),
+    onRemoved: _makeEvent()
+  };
+
+  const _action = {
+    setBadgeText(details, cb) { return _withCb(_rpc('wx.action.setBadgeText', details || {}), cb); },
+    setBadgeBackgroundColor(details, cb) { return _withCb(Promise.resolve(), cb); },
+    setTitle(details, cb) { return _withCb(_rpc('wx.action.setTitle', details || {}), cb); },
+    setIcon(details, cb) { return _withCb(Promise.resolve(), cb); },
+    onClicked: _makeEvent()
+  };
+
   const _api = {
     runtime: _runtime,
     storage: {
@@ -341,12 +367,63 @@ object WebExtShim {
       session: _makeStorageArea('session'),
       onChanged: _onStorageChanged
     },
+    tabs: _tabs,
+    action: _action,
+    browserAction: _action,
     i18n: _i18n,
     extension: { getURL: _getURL }
   };
 
   globalThis.chrome = _api;
   globalThis.browser = _api;
+  ${if (includeFetchProxy) """
+  // Service-worker / extension-page helpers: CORS-free fetch() via Kotlin host + sync importScripts()
+  if (typeof globalThis.importScripts !== 'function') {
+    globalThis.importScripts = function(...urls) {
+      for (const u of urls) {
+        const abs = new URL(String(u), _ORIGIN + '/').href;
+        if (!abs.startsWith(_ORIGIN + '/')) throw new Error('importScripts blocked cross-origin: ' + abs);
+        const xhr = new XMLHttpRequest();
+        xhr.open('GET', abs, false);
+        xhr.send(null);
+        if (xhr.status < 200 || xhr.status >= 300) throw new Error('importScripts failed: ' + xhr.status);
+        (0, eval)(xhr.responseText);
+      }
+    };
+  }
+  const _origFetch = globalThis.fetch ? globalThis.fetch.bind(globalThis) : null;
+  globalThis.fetch = function(input, init) {
+    const reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+    let absUrl = reqUrl;
+    try { absUrl = new URL(reqUrl, location.href).href; } catch(_) {}
+    if (!_origFetch || (absUrl.startsWith('http') && !absUrl.startsWith(_ORIGIN + '/'))) {
+      const opts = init || {};
+      const hdrs = {};
+      if (opts.headers) {
+        if (typeof Headers !== 'undefined' && opts.headers instanceof Headers) {
+          opts.headers.forEach((v, k) => { hdrs[k] = v; });
+        } else if (Array.isArray(opts.headers)) {
+          for (const pair of opts.headers) if (pair && pair.length >= 2) hdrs[pair[0]] = pair[1];
+        } else {
+          Object.assign(hdrs, opts.headers);
+        }
+      }
+      const bodyStr = opts.body != null ? String(opts.body) : null;
+      return _rpc('wx.http.fetch', {
+        url: absUrl,
+        method: (opts.method || 'GET').toUpperCase(),
+        headers: hdrs,
+        body: bodyStr
+      }).then(res => {
+        const bin = atob(res.bodyBase64 || '');
+        const bytes = new Uint8Array(bin.length);
+        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+        return new Response(bytes, { status: res.status || 200, statusText: res.statusText || '', headers: res.headers || {} });
+      });
+    }
+    return _origFetch(input, init);
+  };
+  """ else ""}
 
   // Register frame with Kotlin host so push events (storage.onChanged / runtime.onMessage) reach us.
   _rpc('hello', { url: (typeof location !== 'undefined' && location.href) ? location.href : '' }).catch(() => {});

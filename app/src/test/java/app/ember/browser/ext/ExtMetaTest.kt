@@ -289,7 +289,7 @@ class ExtMetaTest {
             codeWithRequires = "GM_xmlhttpRequest({url:'/api'});",
         )
         val js = ExtMeta.buildScriptBundle("_b2", deleteFromWindow = false, specs = listOf(spec))
-        assertTrue(js.contains("new URL(String(d0&&d0.url||''),w.location.href).href"))
+        assertTrue(js.contains("new _URL(String(d0&&d0.url||''),w.location.href).href"))
         assertTrue(js.contains("r.context=ctx"))
         assertTrue(js.contains("new DOMParser().parseFromString"))
         assertTrue(js.contains("pageUrl:pu"))

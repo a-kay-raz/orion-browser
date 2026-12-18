@@ -53,6 +53,7 @@ import javax.net.ssl.SSLSocketFactory
 object Extensions {
 
     private const val ISOLATED_BRIDGE = "__osirisExt"
+    const val WX_PAGE_BRIDGE = "__osirisWxPage"
     private const val INCOGNITO_PROFILE = "incognito"
     private val STORE_ORIGINS = setOf("https://greasyfork.org", "https://*.greasyfork.org", "https://sleazyfork.org", "https://*.sleazyfork.org")
     // Lets Greasy Fork / Sleazy Fork skip their "install Tampermonkey first" modal on mobile.
@@ -81,6 +82,8 @@ object Extensions {
     var onDownloadRequest: ((tabId: Long, url: String, filename: String?) -> Unit)? = null
     var onNotificationRequest: ((title: String, text: String) -> Unit)? = null
     var onConnectConfirmRequest: ((extName: String, targetHost: String, pageHost: String?, callback: (Boolean) -> Unit) -> Unit)? = null
+    var onWxTabsQuery: ((activeOnly: Boolean) -> JSONArray)? = null
+    var onWxTabCreate: ((url: String) -> JSONObject?)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -193,11 +196,19 @@ object Extensions {
     private val wxPendingMsgs = ConcurrentHashMap<String, PendingWxMsg>()
     /** Active `chrome.runtime.connect` ports: portId -> (opener, peer?). */
     private val wxPorts = ConcurrentHashMap<String, Pair<JavaScriptReplyProxy, MutableList<JavaScriptReplyProxy>>>()
+    /** Per-extension toolbar badge text set via `chrome.action.setBadgeText`. */
+    private val wxActionBadges = ConcurrentHashMap<String, String>()
+    /** Per-extension toolbar title set via `chrome.action.setTitle`. */
+    private val wxActionTitles = ConcurrentHashMap<String, String>()
+
+    fun actionBadge(extId: String): String = wxActionBadges[extId].orEmpty()
+    fun actionTitle(extId: String, fallback: String): String = wxActionTitles[extId]?.takeIf(String::isNotBlank) ?: fallback
     private val compilingStylus = ConcurrentHashMap.newKeySet<String>()
 
     fun init(c: Context) {
         if (::appCtx.isInitialized) return
         appCtx = c.applicationContext
+        WebExtBgHost.init(appCtx)
         extRoot = File(appCtx.filesDir, "extensions").apply { mkdirs() }
         extRoot.listFiles()?.forEach { f ->
             if (f.name.startsWith(".tmp_") || f.name.startsWith(".old_")) f.deleteRecursively()
@@ -227,6 +238,7 @@ object Extensions {
         loadedList = list
         byId = idMap
         bySecret = secMap
+        WebExtBgHost.syncEnabled(list)
     }
 
     // ---------- Install, update & removal ----------
@@ -538,6 +550,9 @@ object Extensions {
             val pageExts = if (useIso) active.filter { it.runsInPageWorld } else active
 
             for (ext in isoExts) {
+                if (ext.kind == "webext" && ext.webExt?.background != null) {
+                    WebExtBgHost.ensureStarted(ext)
+                }
                 runCatching {
                     val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
                     val js = if (ext.kind == "webext") {
@@ -1125,6 +1140,72 @@ object Extensions {
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
+            "wx.http.fetch" -> if (ext.kind == "webext" && ext.webExt != null) {
+                WebExtBgHost.touch(ext.row.id)
+                val targetUrl = args.optString("url")
+                val method = args.optString("method", "GET").uppercase(Locale.US)
+                val reqHeaders = args.optJSONObject("headers")
+                val bodyStr = if (args.has("body") && !args.isNull("body")) args.optString("body") else null
+                val hostPerms = ext.webExt.hostPermissions
+                if (hostPerms.none { ExtMeta.matchPattern(it, targetUrl) }) {
+                    replyErr(replyProxy, callId, "Host permission denied: $targetUrl")
+                } else {
+                    rpcIo.execute {
+                        runCatching {
+                            executeWxFetch(targetUrl, method, reqHeaders, bodyStr, hostPerms)
+                        }.onSuccess { res -> replyOk(replyProxy, callId, res) }
+                            .onFailure { err -> replyErr(replyProxy, callId, err.message ?: "Fetch failed") }
+                    }
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.tabs.query" -> if (ext.kind == "webext") {
+                val activeOnly = args.optBoolean("active", false)
+                val arr = onWxTabsQuery?.invoke(activeOnly) ?: JSONArray()
+                replyOkAny(replyProxy, callId, arr)
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.tabs.create" -> if (ext.kind == "webext") {
+                val url = args.optString("url")
+                val created = if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
+                    onWxTabCreate?.invoke(url)
+                } else null
+                replyOkAny(replyProxy, callId, created ?: JSONObject())
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.tabs.sendMessage" -> if (ext.kind == "webext") {
+                val targetTabId = args.optLong("tabId", -1L)
+                val targets = extProxies.values
+                    .filter { it.tabId == targetTabId && it.proxy !== replyProxy && it.incognito == incognito }
+                    .map { it.proxy }
+                if (targets.isEmpty()) {
+                    replyOkAny(replyProxy, callId, null)
+                } else {
+                    val msgId = "${ext.row.id}:${randomHex(6)}"
+                    val pending = PendingWxMsg(replyProxy, callId, java.util.concurrent.atomic.AtomicInteger(targets.size))
+                    wxPendingMsgs[msgId] = pending
+                    val senderObj = JSONObject().put("id", ext.row.id).put("url", "$originStr/")
+                    val push = JSONObject().put("sec", ext.secret).put("push", "wx.runtime.message")
+                        .put("msgId", msgId).put("sender", senderObj)
+                        .put("msg", args.opt("msg") ?: JSONObject.NULL).toString()
+                    main.post { targets.forEach { p -> runCatching { p.postMessage(push) } } }
+                    main.postDelayed({
+                        val p = wxPendingMsgs.remove(msgId)
+                        if (p != null && p.done.compareAndSet(false, true)) replyOkAny(p.senderProxy, p.callId, null)
+                    }, 10_000L)
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.action.setBadgeText" -> if (ext.kind == "webext") {
+                wxActionBadges[ext.row.id] = args.optString("text", "").take(6)
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.action.setTitle" -> if (ext.kind == "webext") {
+                wxActionTitles[ext.row.id] = args.optString("title", "").take(80)
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
             else -> replyErr(replyProxy, callId, "Unknown op")
         }
     }
@@ -1235,6 +1316,103 @@ object Extensions {
         val targets = map.values.filter { it.incognito == incognito }.map { it.proxy }
         if (targets.isEmpty()) return
         main.post { targets.forEach { p -> runCatching { p.postMessage(payload) } } }
+    }
+
+    /** Build the `chrome.*`/`browser.*` API shim for an extension-owned page (background, popup, options). */
+    fun buildExtensionPageShim(ext: LoadedExt, contextKind: String): String? {
+        val m = ext.webExt ?: return null
+        val pkgDir = File(File(extRoot, ext.row.id), "pkg")
+        val manifestFile = File(pkgDir, "manifest.json")
+        val manifestText = if (manifestFile.isFile) manifestFile.readText().trimStart('\uFEFF') else "{}"
+        return WebExtShim.buildApiShim(
+            bridgeName = WX_PAGE_BRIDGE,
+            extId = ext.row.id,
+            secret = ext.secret,
+            manifestJson = manifestText,
+            locales = m.locales,
+            contextKind = contextKind,
+            deleteFromWindow = true,
+            includeFetchProxy = true,
+        )
+    }
+
+    /** Create a `WebMessageListener` bound strictly to [ext] for background/popup/options WebViews. */
+    fun makeExtensionPageListener(ext: LoadedExt, incognito: Boolean): WebViewCompat.WebMessageListener =
+        makeListener(tabId = -1L, incognito = incognito, expectedExt = ext)
+
+    private fun executeWxFetch(
+        rawUrl: String,
+        method: String,
+        reqHeaders: JSONObject?,
+        bodyData: String?,
+        hostPerms: List<String>,
+    ): JSONObject {
+        var curUrl = rawUrl
+        var curMethod = method
+        var curBody = bodyData
+        var hops = 0
+        while (true) {
+            if (hostPerms.none { ExtMeta.matchPattern(it, curUrl) }) {
+                throw SecurityException("Host permission denied on redirect: $curUrl")
+            }
+            val u = URL(curUrl)
+            val scheme = u.protocol.lowercase(Locale.US)
+            if (scheme != "https" && scheme != "http") throw SecurityException("Blocked scheme: $scheme")
+            val ips = resolveVerifiedIps(u.host)
+            val conn = openPinnedConnection(u, ips.first(), 10_000, 15_000)
+            try {
+                conn.requestMethod = curMethod
+                if (reqHeaders != null) {
+                    val ks = reqHeaders.keys()
+                    while (ks.hasNext()) {
+                        val k = ks.next()
+                        if (!k.equals("host", true)) conn.setRequestProperty(k, reqHeaders.optString(k))
+                    }
+                }
+                if (curBody != null && curMethod !in setOf("GET", "HEAD")) {
+                    conn.doOutput = true
+                    conn.outputStream.use { it.write(curBody.toByteArray(Charsets.UTF_8)) }
+                }
+                val code = conn.responseCode
+                if (code in setOf(301, 302, 303, 307, 308) && hops < MAX_REDIRECTS) {
+                    val loc = conn.getHeaderField("Location") ?: break
+                    curUrl = URL(u, loc).toString()
+                    if (code == 303 || ((code == 301 || code == 302) && curMethod == "POST")) {
+                        curMethod = "GET"
+                        curBody = null
+                    }
+                    hops++
+                    continue
+                }
+                val stream = if (code in 200..399) conn.inputStream else (conn.errorStream ?: ByteArrayInputStream(ByteArray(0)))
+                val out = java.io.ByteArrayOutputStream()
+                val buf = ByteArray(16 * 1024)
+                var total = 0
+                stream.use { inp ->
+                    while (true) {
+                        val n = inp.read(buf)
+                        if (n < 0) break
+                        total += n
+                        if (total > MAX_XHR_BYTES) throw SecurityException("Response exceeds ${MAX_XHR_BYTES / (1024 * 1024)} MB limit")
+                        out.write(buf, 0, n)
+                    }
+                }
+                val respHdrs = JSONObject()
+                for ((k, v) in conn.headerFields) {
+                    if (k != null && !v.isNullOrEmpty()) respHdrs.put(k, v.joinToString(", "))
+                }
+                val b64 = android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+                return JSONObject()
+                    .put("status", code)
+                    .put("statusText", conn.responseMessage ?: "")
+                    .put("url", curUrl)
+                    .put("headers", respHdrs)
+                    .put("bodyBase64", b64)
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }
+        throw IOException("Too many redirects")
     }
 
     private fun buildWebExtContentBundle(
