@@ -284,9 +284,13 @@ object ExtMeta {
         excludes: List<String>,
         excludeMatches: List<String>,
         pageUrl: String? = null,
+        ownVirtualOrigin: String? = null,
     ): Boolean {
         if (originStr == "null" || (!originStr.startsWith("http://", ignoreCase = true) && !originStr.startsWith("https://", ignoreCase = true))) {
             return false
+        }
+        if (ownVirtualOrigin != null && originStr.equals(ownVirtualOrigin, ignoreCase = true)) {
+            return true
         }
         val envPage = pageUrl?.takeIf { sameOrigin(originStr, it) }
         val checkUrl = when {
