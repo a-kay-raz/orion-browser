@@ -47,6 +47,8 @@ class Tab(
 
     /** Current top-level page URL, read from WebView IO threads for adblock decisions. */
     @Volatile var pageUrl: String? = url
+    /** URL of the latest main-frame request (IO threads), to tell main-document SSL errors apart from subresource ones. */
+    @Volatile var mainNavUrl: String? = null
     val blocked = AtomicInteger()
     var progress = 100
     var desktop = false
