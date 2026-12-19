@@ -23,7 +23,7 @@ object WebExtPkg {
     private const val MAX_CRX_HEADER_BYTES = 2 * 1024 * 1024
 
     /** Permissions / manifest keys that cannot work cleanly on Android WebView and must be rejected. */
-    private val UNSUPPORTED_PERMS = setOf(
+    internal val UNSUPPORTED_PERMS = setOf(
         "webRequestBlocking",
         "nativeMessaging",
         "proxy",
@@ -41,7 +41,7 @@ object WebExtPkg {
         "chrome_url_overrides" to "Custom new-tab/history overrides (chrome_url_overrides) are not supported",
     )
 
-    private val PARTIAL_PERMS = setOf(
+    internal val PARTIAL_PERMS = setOf(
         "alarms",
         "contextMenus",
         "commands",
@@ -104,7 +104,11 @@ object WebExtPkg {
     )
 
     sealed class ParseResult {
-        data class Accepted(val manifest: Manifest, val warnings: List<String>) : ParseResult()
+        data class Accepted(
+            val manifest: Manifest,
+            val warnings: List<String>,
+            val compat: ExtCompat.Report? = null,
+        ) : ParseResult()
         data class Rejected(val name: String, val reasons: List<String>) : ParseResult()
     }
 
@@ -376,27 +380,26 @@ object WebExtPkg {
             return ParseResult.Rejected(name, reasons)
         }
 
-        return ParseResult.Accepted(
-            manifest = Manifest(
-                manifestVersion = mv,
-                name = name,
-                version = version,
-                description = description,
-                defaultLocale = defaultLocale,
-                permissions = permissions,
-                hostPermissions = hostPerms.toList(),
-                contentScripts = contentScripts,
-                background = background,
-                action = action,
-                optionsPage = optionsPage,
-                iconPath = iconPath,
-                webAccessible = webAccessible,
-                dnrRulesets = dnrRulesets,
-                locales = locales,
-                storeId = storeId,
-            ),
-            warnings = warnings,
+        val manifest = Manifest(
+            manifestVersion = mv,
+            name = name,
+            version = version,
+            description = description,
+            defaultLocale = defaultLocale,
+            permissions = permissions,
+            hostPermissions = hostPerms.toList(),
+            contentScripts = contentScripts,
+            background = background,
+            action = action,
+            optionsPage = optionsPage,
+            iconPath = iconPath,
+            webAccessible = webAccessible,
+            dnrRulesets = dnrRulesets,
+            locales = locales,
+            storeId = storeId,
         )
+        val compat = ExtCompat.checkPackage(pkgDir, manifest, warnings)
+        return ParseResult.Accepted(manifest = manifest, warnings = warnings, compat = compat)
     }
 
     /** Check whether [relPath] is exposed to a web page at [originOrUrl] under [entries]. */

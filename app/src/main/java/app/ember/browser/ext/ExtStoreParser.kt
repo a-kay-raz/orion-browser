@@ -25,6 +25,8 @@ object ExtStoreParser {
         val pageUrl: String,
         val installUrl: String?,
         val fullName: String = "",
+        val compatHint: String? = null, // "likely" | "partial" | "blocked"
+        val compatRank: Int = 2,        // 0 = likely, 1 = partial, 2 = unknown, 3 = blocked
     )
 
     data class ExtractResult(
@@ -78,6 +80,7 @@ object ExtStoreParser {
             val curVer = o["current_version"] as? Map<*, *>
             val fileObj = curVer?.get("file") as? Map<*, *>
             val xpiUrl = (fileObj?.get("url") as? String)?.trim()?.takeIf { it.startsWith("https://", true) }
+            val (compatHint, compatRank) = classifyAmoFile(fileObj)
             out += StoreItem(
                 store = StoreKey.AMO,
                 title = name,
@@ -87,9 +90,25 @@ object ExtStoreParser {
                 badge = "XPI",
                 pageUrl = pageUrl,
                 installUrl = xpiUrl,
+                compatHint = compatHint,
+                compatRank = compatRank,
             )
         }
-        return out
+        // Most likely to work first, keeping AMO's user-count order inside each bucket.
+        return out.sortedBy { it.compatRank }
+    }
+
+    private fun classifyAmoFile(fileObj: Map<*, *>?): Pair<String?, Int> {
+        if (fileObj == null) return null to 2
+        val rawPerms = (fileObj["permissions"] as? List<*>) ?: return null to 2
+        val perms = rawPerms.mapNotNull { it as? String }.filter { "://" !in it && it != "<all_urls>" }
+        val size = (fileObj["size"] as? Number)?.toLong() ?: 0L
+        val hasUnsupported = perms.any { it in WebExtPkg.UNSUPPORTED_PERMS || it == "devtools" }
+        return when {
+            hasUnsupported || size > WebExtPkg.MAX_ARCHIVE_BYTES -> "blocked" to 3
+            perms.any { it in WebExtPkg.PARTIAL_PERMS } -> "partial" to 1
+            else -> "likely" to 0
+        }
     }
 
     private fun pickLocalized(raw: Any?): String = when (raw) {
@@ -109,6 +128,43 @@ object ExtStoreParser {
     /** Direct CRX3 download endpoint for a Chrome Web Store extension ID. */
     fun cwsCrxDownloadUrl(extId: String): String =
         "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=134.0&acceptformat=crx3&x=id%3D${extId}%26installsource%3Dondemand%26uc"
+
+    /** Parse Chrome Web Store SSR HTML (`/category/extensions` or `/search/<q>`) into StoreItems with direct CRX3 install URLs. */
+    fun parseCwsHtml(html: String, limit: Int = 25): List<StoreItem> {
+        val parts = html.split("data-item-id=\"")
+        if (parts.size <= 1) return emptyList()
+        val idRe = Regex("""^([a-p]{32})"""", RegexOption.IGNORE_CASE)
+        val hrefRe = Regex("""href="\./(detail/[^"]+)"""")
+        val titleRe = Regex("""<(?:h2[^>]*class="CiI2if"|p[^>]*class="GzKZcb")[^>]*>([^<]+)</(?:h2|p)>""")
+        val descRe = Regex("""<p[^>]*class="(?:g3IrHd|Uufqmb)"[^>]*>([^<]+)</p>""")
+        val authorRe = Regex("""<span[^>]*class="cJI8ee[^"]*"[^>]*>([^<]+)</span>""")
+        val ratingRe = Regex("""<span[^>]*class="Vq0ZA"[^>]*>([\d.]+)</span>""")
+        val seen = HashSet<String>()
+        val out = ArrayList<StoreItem>(limit.coerceAtMost(parts.size))
+        for (i in 1 until parts.size) {
+            if (out.size >= limit) break
+            val seg = parts[i].let { if (it.length > 7000) it.substring(0, 7000) else it }
+            val extId = idRe.find(seg)?.groupValues?.get(1)?.lowercase() ?: continue
+            if (!seen.add(extId)) continue
+            val title = titleRe.find(seg)?.groupValues?.get(1)?.let(::decodeHtml)?.trim().orEmpty()
+            if (title.isEmpty()) continue
+            val relHref = hrefRe.find(seg)?.groupValues?.get(1) ?: "detail/$extId"
+            val desc = descRe.find(seg)?.groupValues?.get(1)?.let(::decodeHtml)?.trim().orEmpty()
+            val author = authorRe.find(seg)?.groupValues?.get(1)?.let(::decodeHtml)?.trim()?.trimEnd('/').orEmpty()
+            val rating = ratingRe.find(seg)?.groupValues?.get(1)?.trim().orEmpty()
+            out += StoreItem(
+                store = StoreKey.CWS,
+                title = title,
+                description = desc,
+                author = author,
+                meta = if (rating.isNotEmpty()) "$rating ★" else "",
+                badge = "CRX",
+                pageUrl = "https://chromewebstore.google.com/$relHref",
+                installUrl = cwsCrxDownloadUrl(extId),
+            )
+        }
+        return out
+    }
 
     /** Parse `userstyles.world` SSR listing HTML (`/explore` or `/search?q=...`) directly into StoreItems. */
     fun parseUserStylesHtml(html: String, limit: Int = 25): List<StoreItem> {

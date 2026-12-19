@@ -36,8 +36,9 @@ class WebExtShimTest {
                 ),
             ),
         )
-        assertTrue(bundle.contains("globalThis.chrome = _api;"))
-        assertTrue(bundle.contains("globalThis.browser = _api;"))
+        assertTrue(bundle.contains("globalThis.chrome = _wrappedApi;"))
+        assertTrue(bundle.contains("globalThis.browser = _wrappedApi;"))
+        assertTrue(bundle.contains("wx.compat.missing"))
         assertTrue(bundle.contains("https://abc123.ext.osiris.invalid"))
         assertTrue(bundle.contains("wx.storage.get"))
         assertTrue(bundle.contains("wx.runtime.sendMessage"))

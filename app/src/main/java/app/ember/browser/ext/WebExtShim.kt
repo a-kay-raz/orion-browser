@@ -518,8 +518,53 @@ object WebExtShim {
     }
   };
 
-  globalThis.chrome = _api;
-  globalThis.browser = _api;
+  // Layer 3 compatibility trap: record accessed-but-unimplemented chrome.*/browser.* APIs while
+  // still returning undefined so feature detection (e.g. `if (chrome.cookies)`) stays honest.
+  const _missingSeen = new Set();
+  const _ignoreKeys = new Set(['then','toJSON','constructor','prototype','valueOf','toString','hasOwnProperty','nodeType','__esModule','${'$'}${'$'}typeof','inspect','default']);
+  function _reportMissing(name) {
+    if (_missingSeen.size >= 20 || _missingSeen.has(name)) return;
+    _missingSeen.add(name);
+    _rpc('wx.compat.missing', { api: name }).catch(() => {});
+  }
+  function _wrapNs(ns, obj) {
+    if (typeof Proxy !== 'function' || !obj || typeof obj !== 'object') return obj;
+    return new Proxy(obj, {
+      get(target, prop, recv) {
+        if (typeof prop === 'string' && !(prop in target) && !_ignoreKeys.has(prop) && !prop.startsWith('_')) {
+          _reportMissing(ns + '.' + prop);
+        }
+        return Reflect.get(target, prop, recv);
+      }
+    });
+  }
+  const _wrappedApi = (typeof Proxy === 'function') ? new Proxy((() => {
+    const out = {};
+    for (const k of Object.keys(_api)) out[k] = _wrapNs(k, _api[k]);
+    return out;
+  })(), {
+    get(target, prop, recv) {
+      if (typeof prop === 'string' && !(prop in target) && !_ignoreKeys.has(prop) && !prop.startsWith('_')) {
+        _reportMissing(prop);
+      }
+      return Reflect.get(target, prop, recv);
+    }
+  }) : _api;
+  globalThis.chrome = _wrappedApi;
+  globalThis.browser = _wrappedApi;
+  ${if (contextKind != "content") """
+  if (typeof globalThis.addEventListener === 'function') {
+    const _errSeen = new Set();
+    const _reportErr = (msg) => {
+      const s = String(msg || '').slice(0, 140);
+      if (!s || _errSeen.size >= 5 || _errSeen.has(s)) return;
+      _errSeen.add(s);
+      _rpc('wx.compat.error', { message: s }).catch(() => {});
+    };
+    globalThis.addEventListener('error', e => _reportErr(e && (e.message || (e.error && e.error.message))));
+    globalThis.addEventListener('unhandledrejection', e => _reportErr(e && e.reason && (e.reason.message || e.reason)));
+  }
+  """ else ""}
   ${if (includeFetchProxy) """
   // Service-worker / extension-page helpers: CORS-free fetch() via Kotlin host + sync importScripts()
   if (typeof globalThis.importScripts !== 'function') {

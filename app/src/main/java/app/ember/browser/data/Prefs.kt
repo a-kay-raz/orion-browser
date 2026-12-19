@@ -60,6 +60,11 @@ object Prefs {
         get() = p.getBoolean("block3pc", true)
         set(v) = p.edit().putBoolean("block3pc", v).apply()
 
+    /** Extensions screen opt-in gate: off by default so shipping builds show the "Not Baked" screen. */
+    var extensionsEnabled: Boolean
+        get() = p.getBoolean("extEnabled", false)
+        set(v) = p.edit().putBoolean("extEnabled", v).apply()
+
     /** Home screen widgets (all off by default: a clean home). They live in one swipeable stack. */
     val WIDGETS = listOf(
         "crushed" to "Ads crushed", "moon" to "Moon tonight", "note" to "Sticky note", "back" to "Jump back in", "later" to "Read later",

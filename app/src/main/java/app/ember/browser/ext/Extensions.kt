@@ -128,6 +128,7 @@ object Extensions {
         val resources: List<FetchedRef>,
         val warnings: List<String>,
         val compiledCss: String? = null,
+        val compat: ExtCompat.Report? = null,
     )
 
     data class PackageInstallPreview(
@@ -212,6 +213,14 @@ object Extensions {
     private val wxActionBadges = ConcurrentHashMap<String, String>()
     /** Per-extension toolbar title set via `chrome.action.setTitle`. */
     private val wxActionTitles = ConcurrentHashMap<String, String>()
+    private val runtimeMissingApis = ConcurrentHashMap<String, LinkedHashSet<String>>()
+    private val runtimeErrors = ConcurrentHashMap<String, LinkedHashSet<String>>()
+
+    fun runtimeReport(extId: String): Pair<List<String>, List<String>> {
+        val apis = runtimeMissingApis[extId]?.let { synchronized(it) { it.toList() } } ?: emptyList()
+        val errs = runtimeErrors[extId]?.let { synchronized(it) { it.toList() } } ?: emptyList()
+        return apis to errs
+    }
 
     fun actionBadge(extId: String): String = wxActionBadges[extId].orEmpty()
     fun actionTitle(extId: String, fallback: String): String = wxActionTitles[extId]?.takeIf(String::isNotBlank) ?: fallback
@@ -321,6 +330,7 @@ object Extensions {
             resources = fetchedRes,
             warnings = warnings.distinct(),
             compiledCss = compiledCss,
+            compat = ExtCompat.checkScript(meta, meta.body),
         )
     }
 
@@ -506,6 +516,8 @@ object Extensions {
         processSecrets.remove(id)
         proxies.remove(id)
         incogStorage.remove(id)
+        runtimeMissingApis.remove(id)
+        runtimeErrors.remove(id)
         incogConnectDecisions.keys.removeIf { it.startsWith("$id:") }
         menus.values.forEach { list -> synchronized(list) { list.removeAll { it.extId == id } } }
         File(extRoot, id).deleteRecursively()
@@ -1381,6 +1393,24 @@ object Extensions {
 
             "wx.action.setTitle" -> if (ext.kind == "webext") {
                 wxActionTitles[ext.row.id] = args.optString("title", "").take(80)
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.compat.missing" -> if (ext.kind == "webext") {
+                val api = args.optString("api", "").trim().take(64)
+                if (api.isNotEmpty()) {
+                    val set = runtimeMissingApis.getOrPut(ext.row.id) { LinkedHashSet() }
+                    synchronized(set) { if (set.size < 20) set += api }
+                }
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.compat.error" -> if (ext.kind == "webext") {
+                val msg = args.optString("message", "").trim().take(140)
+                if (msg.isNotEmpty()) {
+                    val set = runtimeErrors.getOrPut(ext.row.id) { LinkedHashSet() }
+                    synchronized(set) { if (set.size < 5) set += msg }
+                }
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 

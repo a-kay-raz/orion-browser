@@ -8,6 +8,7 @@ import android.view.Gravity
 import android.widget.LinearLayout
 import app.ember.browser.R
 import app.ember.browser.Tab
+import app.ember.browser.ext.ExtCompat
 import app.ember.browser.ext.ExtMeta
 import app.ember.browser.ext.Extensions
 import app.ember.browser.ext.WebExtPkg
@@ -26,17 +27,17 @@ object ExtUi {
         siteHost: String? = null,
     ) {
         val list = Extensions.list()
-        val sub = if (list.isEmpty()) "Browse all 4 script stores or import a file" else "${list.count { it.row.enabled }} of ${list.size} active"
+        val sub = if (list.isEmpty()) "Experimental · browse 6 sources or import" else "Experimental · ${list.count { it.row.enabled }} of ${list.size} active"
         val s = Sheet(act, "Extensions", sub)
-        s.option("Open Extension Store", "Search Greasy Fork · UserStyles · OpenUserJS · GitHub", R.drawable.ic_globe) {
+        s.option("Open Extension Store", "Six sources · scripts, styles & add-ons", R.drawable.ic_globe) {
             onOpenStore(siteHost)
         }
         s.option("Import from device", "Pick a local .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
         for (ext in list) {
             val rules = when {
                 "*://*/*" in ext.matches || "<all_urls>" in ext.matches -> "All sites"
-                ext.matches.isNotEmpty() -> "${ext.matches.size} site rule(s)"
-                else -> "${ext.includes.size} rule(s)"
+                ext.matches.isNotEmpty() -> "${ext.matches.size} site rule${if (ext.matches.size == 1) "" else "s"}"
+                else -> "${ext.includes.size} rule${if (ext.includes.size == 1) "" else "s"}"
             }
             val ver = ext.row.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
             val inc = if (ext.row.incognito) " · Incognito" else ""
@@ -68,8 +69,22 @@ object ExtUi {
             Extensions.setIncognito(ext.row.id, on)
             onChanged(ext.row.id)
         }
+        if (ext.kind == "webext") {
+            val (missing, errs) = Extensions.runtimeReport(ext.row.id)
+            when {
+                missing.isNotEmpty() || errs.isNotEmpty() -> {
+                    val lines = buildList {
+                        if (missing.isNotEmpty()) add("Missing APIs called: ${missing.take(6).joinToString(", ")}" + if (missing.size > 6) " +${missing.size - 6}" else "")
+                        if (errs.isNotEmpty()) add("Runtime errors:\n• ${errs.take(3).joinToString("\n• ")}")
+                    }
+                    addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF59E0B.toInt()), lines.joinToString("\n"))
+                }
+                else -> addInfoRow(act, s, R.drawable.ic_check, compatColor(s, 0xFF2FBF71.toInt()),
+                    "Experimental WebExtension · no missing APIs or errors seen yet")
+            }
+        }
         if (ext.warnings.isNotEmpty()) {
-            addInfoRow(act, s, R.drawable.ic_alert, 0xFFF5862D.toInt(), ext.warnings.joinToString("\n"))
+            addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), ext.warnings.joinToString("\n"))
         }
         s.option("Remove", "Deletes script and saved extension storage", R.drawable.ic_trash) {
             Sheet(act, "Remove ${ext.row.name}?", "This removes the script and its stored data.")
@@ -109,10 +124,10 @@ object ExtUi {
         val siteHost = tab?.takeIf { url.startsWith("http") }?.host?.removePrefix("www.")?.removePrefix("m.")?.takeIf { it.isNotBlank() }
         val titleHost = siteHost ?: "this page"
         val sub = when {
-            popupExts.isNotEmpty() -> "${popupExts.size} extension popup(s) · ${matching.count { it.row.enabled }} active"
-            cmds.isNotEmpty() -> "${cmds.size} page command(s)"
-            matching.isNotEmpty() -> "${matching.count { it.row.enabled }} active on $titleHost"
-            else -> "No scripts match $titleHost"
+            popupExts.isNotEmpty() -> "Experimental · ${popupExts.size} popup(s) · ${matching.count { it.row.enabled }} active"
+            cmds.isNotEmpty() -> "Experimental · ${cmds.size} page command(s)"
+            matching.isNotEmpty() -> "Experimental · ${matching.count { it.row.enabled }} active on $titleHost"
+            else -> "Experimental · no scripts match $titleHost"
         }
         val s = Sheet(act, "Extensions", sub)
         for (ext in popupExts) {
@@ -162,16 +177,18 @@ object ExtUi {
         if (m.description.isNotBlank()) {
             addInfoRow(act, s, R.drawable.ic_info, s.col.soft, m.description)
         }
+        preview.compat?.let { addCompatRow(act, s, it) }
         val caps = describeCapabilities(m)
         if (caps.isNotEmpty()) {
             addInfoRow(act, s, R.drawable.ic_shield, s.col.accent, "Capabilities:\n" + caps.joinToString(" · "))
         }
         if (preview.requires.isNotEmpty() || preview.resources.isNotEmpty()) {
-            addInfoRow(act, s, R.drawable.ic_lock, 0xFF34B35B.toInt(),
+            addInfoRow(act, s, R.drawable.ic_lock, compatColor(s, 0xFF34B35B.toInt()),
                 "Pinned ${preview.requires.size} library + ${preview.resources.size} resource hash(es)")
         }
-        if (preview.warnings.isNotEmpty()) {
-            addInfoRow(act, s, R.drawable.ic_alert, 0xFFF5862D.toInt(), preview.warnings.joinToString("\n"))
+        val extraWarnings = preview.warnings.filterNot { preview.compat?.notes?.contains(it) == true }
+        if (extraWarnings.isNotEmpty()) {
+            addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), extraWarnings.joinToString("\n"))
         }
 
         var allowIncognito = preview.existingId?.let { id -> Extensions.list().firstOrNull { it.row.id == id }?.row?.incognito } ?: false
@@ -207,6 +224,47 @@ object ExtUi {
         s.buttons("Deny", "Allow host") { finish(true) }
         s.onClose { finish(false) }
         s.show()
+    }
+
+    fun showErrorSheet(act: Activity, title: String, message: String) {
+        if (act.isFinishing || act.isDestroyed) return
+        val s = Sheet(act, title, null)
+        addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFE5534B.toInt()), message)
+        s.buttons(null, "Got it") {}
+        s.show()
+    }
+
+    private fun compatColor(s: Sheet, argb: Int): Int {
+        if (s.col.dark) return argb
+        val f = 0.66f
+        return android.graphics.Color.rgb(
+            (android.graphics.Color.red(argb) * f).toInt(),
+            (android.graphics.Color.green(argb) * f).toInt(),
+            (android.graphics.Color.blue(argb) * f).toInt(),
+        )
+    }
+
+    private fun addCompatRow(act: Activity, s: Sheet, report: ExtCompat.Report) {
+        val (icon, rawTint) = when (report.verdict) {
+            ExtCompat.Verdict.WORKS -> R.drawable.ic_check to 0xFF2FBF71.toInt()
+            ExtCompat.Verdict.PARTIAL -> R.drawable.ic_alert to 0xFFF59E0B.toInt()
+            ExtCompat.Verdict.BLOCKED -> R.drawable.ic_alert to 0xFFE5534B.toInt()
+        }
+        val lines = buildList {
+            add("Compatibility: ${report.verdict.label} — ${report.summary}")
+            if (report.missingApis.isNotEmpty()) {
+                val sample = report.missingApis.take(6).joinToString(", ")
+                val more = if (report.missingApis.size > 6) " +${report.missingApis.size - 6}" else ""
+                add("Missing: $sample$more")
+            }
+            if (report.partialApis.isNotEmpty()) {
+                val sample = report.partialApis.take(6).joinToString(", ")
+                val more = if (report.partialApis.size > 6) " +${report.partialApis.size - 6}" else ""
+                add("Partial/stubbed: $sample$more")
+            }
+            report.notes.take(4).forEach { add("• $it") }
+        }
+        addInfoRow(act, s, icon, compatColor(s, rawTint), lines.joinToString("\n"))
     }
 
     private fun addInfoRow(act: Activity, s: Sheet, iconRes: Int, iconTint: Int, text: String) {
@@ -367,28 +425,29 @@ object ExtUi {
                 Extensions.discardPackagePreview(preview)
                 val s = Sheet(act, "Incompatible extension", r.name)
                 addInfoRow(
-                    act, s, R.drawable.ic_alert, 0xFFE5534B.toInt(),
+                    act, s, R.drawable.ic_alert, compatColor(s, 0xFFE5534B.toInt()),
                     "This extension cannot run on Android WebView:\n• " + r.reasons.joinToString("\n• "),
                 )
-                s.buttons("Close", "OK") {}
+                s.buttons(null, "Got it") {}
                 s.show()
             }
             is WebExtPkg.ParseResult.Accepted -> {
                 val m = r.manifest
                 val ver = m.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
                 val title = if (preview.existingId != null) "Update ${m.name}" else "Install ${m.name}"
-                val s = Sheet(act, title, "${ver}MV${m.manifestVersion} WebExtension")
+                val s = Sheet(act, title, "${ver}MV${m.manifestVersion} WebExtension · Experimental")
                 if (m.description.isNotBlank()) {
                     addInfoRow(act, s, R.drawable.ic_info, s.col.soft, m.description)
                 }
+                r.compat?.let { addCompatRow(act, s, it) }
                 if (m.permissions.isNotEmpty()) {
                     addInfoRow(act, s, R.drawable.ic_shield, s.col.accent, "Permissions:\n" + m.permissions.joinToString(" · "))
                 }
                 if (m.hostPermissions.isNotEmpty()) {
                     addInfoRow(act, s, R.drawable.ic_globe, s.col.accent, "Site access:\n" + m.hostPermissions.take(4).joinToString(", "))
                 }
-                if (r.warnings.isNotEmpty()) {
-                    addInfoRow(act, s, R.drawable.ic_alert, 0xFFF5862D.toInt(), r.warnings.joinToString("\n"))
+                if (r.compat == null && r.warnings.isNotEmpty()) {
+                    addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), r.warnings.joinToString("\n"))
                 }
                 var committed = false
                 var allowIncognito = preview.existingId?.let { id -> Extensions.list().firstOrNull { it.row.id == id }?.row?.incognito } ?: false
