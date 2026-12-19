@@ -50,9 +50,9 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Osiris Extension Store: unifies Greasy Fork, UserStyles, OpenUserJS, and GitHub into
- * clean One UI store cards with instant 4-store search, direct .user.js/.user.css install,
- * and a 1-tap switch to each store's live WebView whenever needed.
+ * Osiris Extension Store: unifies Greasy Fork, UserStyles, OpenUserJS, GitHub, Firefox Add-ons
+ * and Chrome Web Store into clean One UI store cards with instant 6-store search, direct
+ * .user.js/.user.css install, and a 1-tap switch to each store's live WebView whenever needed.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class ExtStoreScreen(
@@ -77,21 +77,38 @@ class ExtStoreScreen(
     private lateinit var search: EditText
     private lateinit var clearSearchBtn: ImageView
     private lateinit var bar: LinearLayout
+    private lateinit var storeContent: LinearLayout
+    private lateinit var notBakedGate: LinearLayout
+    private lateinit var enableExtSwitch: OSwitch
+    private var storesLoadedOnce = false
+    private lateinit var providerBar: FrameLayout
     private lateinit var chipScroll: HorizontalScrollView
     private lateinit var chipRow: LinearLayout
+    private lateinit var tabIndicator: View
     private lateinit var instChip: TextView
     private lateinit var statusStrip: LinearLayout
     private lateinit var statusText: TextView
     private lateinit var modeToggle: LinearLayout
     private lateinit var cardsModeBtn: TextView
     private lateinit var webModeBtn: TextView
-    private lateinit var refreshBtn: TextView
+    private lateinit var refreshBtn: FrameLayout
+    private lateinit var infoBtn: FrameLayout
     private lateinit var feedScroll: ScrollView
     private lateinit var feedCol: LinearLayout
     private lateinit var installedScroll: ScrollView
     private lateinit var installedCol: LinearLayout
 
-    private data class ChipUi(val box: LinearLayout, val dot: View?, val text: TextView)
+    private data class ChipUi(val box: LinearLayout, val dot: View?, val text: TextView, val count: TextView)
+    private var indicatorInit = false
+    private var lastIndX = -1f
+    private var lastIndW = -1f
+    private val indWProp = Spring.prop<View>(
+        "indW",
+        get = { it.layoutParams.width.toFloat() },
+        set = { v, w ->
+            v.layoutParams = v.layoutParams.apply { width = w.toInt().coerceAtLeast(dpi(12f)) }
+        },
+    )
 
     private val storeViews = arrayOfNulls<WebView>(STORE_COUNT)
     private val storeHandlers = arrayOfNulls<ScriptHandler>(STORE_COUNT)
@@ -116,24 +133,37 @@ class ExtStoreScreen(
 
     override fun create() {
         c = Kit.Colors(this)
+        val outer = FrameLayout(this).apply {
+            background = c.background()
+            defaultFocusHighlightEnabled = false
+        }
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = c.background()
+            defaultFocusHighlightEnabled = false
             descendantFocusability = ViewGroup.FOCUS_BEFORE_DESCENDANTS
             isFocusable = true
             isFocusableInTouchMode = true
             requestFocus()
         }
+        storeContent = root
 
-        // Top One UI header: Extensions title + Installed pill + Import pill
+        // Top One UI header: Extensions title (+ Experimental tag) + Installed pill + Import pill
         val top = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dpi(20f), dpi(12f), dpi(14f), dpi(8f))
         }
-        top.addView(
-            Kit.text(this, "Extensions", 21f, c.ink, Kit.FUNKY).apply { Kit.skyText(this) },
-            LinearLayout.LayoutParams(0, -2, 1f),
+        val titleCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        titleCol.addView(Kit.text(this, "Extensions", 21f, c.ink, Kit.FUNKY).apply { Kit.skyText(this) })
+        val expCol = readable(0xFFF59E0B.toInt())
+        titleCol.addView(
+            Kit.text(this, "EXPERIMENTAL", 9.5f, expCol, Kit.BOLD).apply {
+                letterSpacing = 0.08f
+                background = rounded((expCol and 0x00FFFFFF) or 0x22000000, dp(6f))
+                setPadding(dpi(6f), dpi(1.5f), dpi(6f), dpi(1.5f))
+            },
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(2f) },
         )
+        top.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
         instChip = Kit.text(this, installedLabel(), 12.5f, c.ink, Kit.BOLD).apply {
             gravity = Gravity.CENTER
             setPadding(dpi(12f), 0, dpi(12f), 0)
@@ -159,46 +189,60 @@ class ExtStoreScreen(
         top.addView(importBtn, LinearLayout.LayoutParams(-2, dpi(34f)))
         root.addView(top)
 
-        // Store filter tabs: All + 4 individual stores
+        // Store provider tabs: anchored editorial strip with sliding store-accent bar & inline counts
+        providerBar = FrameLayout(this)
         chipRow = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(14f), 0, dpi(14f), dpi(6f))
+            setPadding(dpi(20f), 0, dpi(20f), 0)
         }
         tabChips.clear()
         tabChips += makeTabChip("All", null) { selectTab(TAB_ALL) }
         STORES.forEachIndexed { idx, s ->
-            tabChips += makeTabChip(s.label, s.accentRgb) { selectTab(idx + 1) }
+            tabChips += makeTabChip(shortTabLabel(s), s.accentRgb) { selectTab(idx + 1) }
         }
         tabChips.forEachIndexed { i, chip ->
-            chipRow.addView(chip.box, LinearLayout.LayoutParams(-2, dpi(33f)).apply {
-                if (i < tabChips.lastIndex) marginEnd = dpi(5f)
+            chipRow.addView(chip.box, LinearLayout.LayoutParams(-2, dpi(42f)).apply {
+                if (i < tabChips.lastIndex) marginEnd = dpi(18f)
             })
+        }
+        tabIndicator = View(this).apply {
+            alpha = 0f
+            background = rounded(c.ink, dp(2f))
+        }
+        val chipTrack = FrameLayout(this).apply {
+            addView(chipRow, FrameLayout.LayoutParams(-2, dpi(42f)))
+            addView(tabIndicator, FrameLayout.LayoutParams(dpi(24f), dpi(2.5f).coerceAtLeast(2), Gravity.BOTTOM or Gravity.START))
+        }
+        chipRow.addOnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->
+            if (activeTab in 0..STORE_COUNT) updateTabIndicator(animate = false)
         }
         chipScroll = HorizontalScrollView(this).apply {
             isHorizontalScrollBarEnabled = false
             isHorizontalFadingEdgeEnabled = true
-            setFadingEdgeLength(dpi(16f))
+            setFadingEdgeLength(dpi(24f))
             overScrollMode = View.OVER_SCROLL_NEVER
-            addView(chipRow)
+            addView(chipTrack, FrameLayout.LayoutParams(-2, -2))
         }
-        root.addView(chipScroll)
+        providerBar.addView(chipScroll, FrameLayout.LayoutParams(-1, -2))
+        providerBar.addView(
+            View(this).apply { setBackgroundColor(c.line) },
+            FrameLayout.LayoutParams(-1, dp(1f).toInt().coerceAtLeast(1), Gravity.BOTTOM),
+        )
+        root.addView(providerBar)
 
-        // Compact status + Cards/Web mode switcher strip
+        // Compact status + help/refresh + Cards/Web mode switcher strip
         statusStrip = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(16f), dpi(2f), dpi(14f), dpi(8f))
+            setPadding(dpi(20f), dpi(8f), dpi(14f), dpi(8f))
         }
-        statusText = Kit.text(this, "Loading 4 stores…", 12f, c.soft, Kit.MEDIUM)
-        statusStrip.addView(statusText, LinearLayout.LayoutParams(0, -2, 1f))
+        statusText = Kit.text(this, "Loading $STORE_COUNT stores…", 12f, c.soft, Kit.MEDIUM)
+        statusStrip.addView(statusText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dpi(8f) })
 
-        refreshBtn = Kit.text(this, "Refresh", 11.5f, c.ink, Kit.BOLD).apply {
-            gravity = Gravity.CENTER
-            background = rounded(c.raised, dp(13f))
-            setPadding(dpi(11f), 0, dpi(11f), 0)
-            Kit.pressable(this)
-            setOnClickListener { Haptics.tap(it); loadAllStores() }
-        }
-        statusStrip.addView(refreshBtn, LinearLayout.LayoutParams(-2, dpi(26f)))
+        infoBtn = makeStatusIcon(R.drawable.ic_info, "How the store works") { Haptics.tap(it); showHelpSheet() }
+        statusStrip.addView(infoBtn, LinearLayout.LayoutParams(dpi(28f), dpi(28f)).apply { marginEnd = dpi(6f) })
+
+        refreshBtn = makeStatusIcon(R.drawable.ic_reload, "Refresh results") { Haptics.tap(it); loadAllStores() }
+        statusStrip.addView(refreshBtn, LinearLayout.LayoutParams(dpi(28f), dpi(28f)).apply { marginEnd = dpi(6f) })
 
         modeToggle = LinearLayout(this).apply {
             background = rounded(c.raised, dp(14f))
@@ -218,6 +262,8 @@ class ExtStoreScreen(
         feedScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dpi(18f))
             setPadding(dpi(12f), 0, dpi(12f), 0)
             clipToPadding = false
         }
@@ -245,6 +291,8 @@ class ExtStoreScreen(
         installedScroll = ScrollView(this).apply {
             isVerticalScrollBarEnabled = false
             overScrollMode = View.OVER_SCROLL_NEVER
+            isVerticalFadingEdgeEnabled = true
+            setFadingEdgeLength(dpi(18f))
             setPadding(dpi(12f), 0, dpi(12f), 0)
             clipToPadding = false
             visibility = View.GONE
@@ -267,7 +315,7 @@ class ExtStoreScreen(
         }
         field.addView(Kit.icon(this, R.drawable.ic_search, c.soft, 20f))
         search = EditText(this).apply {
-            hint = "Search all 6 stores…"
+            hint = "Search all $STORE_COUNT stores…"
             setSingleLine()
             isFocusable = false
             isFocusableInTouchMode = false
@@ -281,6 +329,7 @@ class ExtStoreScreen(
             background = null
             setPadding(dpi(10f), 0, dpi(6f), 0)
             textSize = 15.5f
+            typeface = Kit.REGULAR
             setTextColor(c.ink)
             setHintTextColor(c.soft)
             imeOptions = EditorInfo.IME_ACTION_SEARCH
@@ -332,16 +381,124 @@ class ExtStoreScreen(
         }
         root.addView(bar)
         root.setPadding(0, 0, 0, dpi(Screen.PILL_ROOM))
-        setContentView(root)
+        notBakedGate = buildNotBakedGate()
+        notBakedGate.setPadding(dpi(24f), dpi(24f), dpi(24f), dpi(Screen.PILL_ROOM + 24f))
+        outer.addView(storeContent, FrameLayout.LayoutParams(-1, -1))
+        outer.addView(notBakedGate, FrameLayout.LayoutParams(-1, -1))
+        setContentView(outer)
         root.post {
             root.requestFocus()
             search.clearFocus()
             getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(root.windowToken, 0)
         }
 
-        loadAllStores()
         selectTab(TAB_ALL)
         rebuildInstalled()
+        applyExtensionsGate(animate = false)
+    }
+
+    private fun buildNotBakedGate(): LinearLayout {
+        val gate = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER
+            defaultFocusHighlightEnabled = false
+        }
+        val warmCol = readable(0xFFF59E0B.toInt())
+        gate.addView(
+            Kit.tile(this, R.drawable.ic_extensions, (warmCol and 0x00FFFFFF) or 0x22000000, 56f, 18f, warmCol),
+            LinearLayout.LayoutParams(dpi(56f), dpi(56f)).apply { bottomMargin = dpi(22f) },
+        )
+        gate.addView(
+            Kit.text(this, "Not Baked", 48f, c.ink, Kit.SERIF_ITALIC).apply {
+                gravity = Gravity.CENTER
+                letterSpacing = -0.01f
+            },
+            LinearLayout.LayoutParams(-1, -2),
+        )
+        gate.addView(
+            Kit.text(this, "I'm working on extensions.", 16.5f, c.ink, Kit.BRIC).apply {
+                gravity = Gravity.CENTER
+            },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(10f) },
+        )
+        gate.addView(
+            Kit.text(
+                this,
+                "Userscripts, styles and WebExtensions are still being cooked. Turn it on below if you want to try the experimental screen.",
+                13.5f, c.soft, Kit.REGULAR, lines = 3,
+            ).apply {
+                gravity = Gravity.CENTER
+                setLineSpacing(dp(3f), 1f)
+            },
+            LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dpi(8f)
+                marginStart = dpi(12f)
+                marginEnd = dpi(12f)
+            },
+        )
+        val toggleCard = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = cardBg(18f)
+            setPadding(dpi(18f), dpi(14f), dpi(16f), dpi(14f))
+        }
+        val labelCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        labelCol.addView(Kit.text(this, "Enable extensions", 14.5f, c.ink, Kit.BOLD))
+        labelCol.addView(
+            Kit.text(this, "Show the experimental store", 12f, c.soft, Kit.REGULAR),
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(2f) },
+        )
+        toggleCard.addView(labelCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dpi(12f) })
+        val sw = OSwitch(this, app.ember.browser.data.Prefs.extensionsEnabled, Kit.sky()[0], c.raised)
+        enableExtSwitch = sw
+        sw.onChange = { on ->
+            Haptics.confirm(sw)
+            app.ember.browser.data.Prefs.extensionsEnabled = on
+            applyExtensionsGate(animate = true)
+        }
+        toggleCard.setOnClickListener { sw.toggle() }
+        toggleCard.addView(sw)
+        gate.addView(
+            toggleCard,
+            LinearLayout.LayoutParams(-1, -2).apply {
+                topMargin = dpi(28f)
+                marginStart = dpi(8f)
+                marginEnd = dpi(8f)
+            },
+        )
+        return gate
+    }
+
+    private fun applyExtensionsGate(animate: Boolean) {
+        val enabled = app.ember.browser.data.Prefs.extensionsEnabled
+        if (::enableExtSwitch.isInitialized && enableExtSwitch.checked != enabled) {
+            enableExtSwitch.set(enabled, false)
+        }
+        if (enabled && !storesLoadedOnce) {
+            storesLoadedOnce = true
+            loadAllStores()
+        }
+        if (!animate) {
+            storeContent.visibility = if (enabled) View.VISIBLE else View.GONE
+            storeContent.alpha = if (enabled) 1f else 0f
+            notBakedGate.visibility = if (enabled) View.GONE else View.VISIBLE
+            notBakedGate.alpha = if (enabled) 0f else 1f
+            return
+        }
+        if (enabled) {
+            storeContent.alpha = 0f
+            storeContent.visibility = View.VISIBLE
+            storeContent.animate().alpha(1f).setDuration(220).setInterpolator(Kit.EASE).start()
+            notBakedGate.animate().alpha(0f).setDuration(180).withEndAction {
+                notBakedGate.visibility = View.GONE
+            }.start()
+        } else {
+            notBakedGate.alpha = 0f
+            notBakedGate.visibility = View.VISIBLE
+            notBakedGate.animate().alpha(1f).setDuration(220).setInterpolator(Kit.EASE).start()
+            storeContent.animate().alpha(0f).setDuration(180).withEndAction {
+                storeContent.visibility = View.GONE
+            }.start()
+        }
     }
 
     override fun onShow() {
@@ -419,16 +576,19 @@ class ExtStoreScreen(
         useSiteMatch = false
         val imm = getSystemService(InputMethodManager::class.java)
         imm?.hideSoftInputFromWindow(search.windowToken, 0)
-        // Return any store tab back to clean Cards mode on explicit new search
+        search.clearFocus()
+        // A search always means "all stores": return to clean Cards mode on the All tab so the
+        // merged results match the search bar's promise, even when started from a single store.
         for (i in 0 until STORE_COUNT) webMode[i] = false
         loadAllStores()
-        if (activeTab == TAB_INSTALLED) selectTab(TAB_ALL) else applyViewportMode()
+        selectTab(TAB_ALL)
     }
 
     private fun loadAllStores() {
         val gen = searchGen.incrementAndGet()
         val q = currentQuery.ifEmpty { if (useSiteMatch) initialSiteHost.orEmpty() else "" }
         val site = if (useSiteMatch) initialSiteHost else null
+        if (::feedScroll.isInitialized) feedScroll.scrollTo(0, 0)
 
         for (i in 0 until STORE_COUNT) {
             storeLoading[i] = true
@@ -495,9 +655,9 @@ class ExtStoreScreen(
         storeViews[4]?.loadUrl(amoPageUrl)
         io.execute {
             val apiUrl = if (q.isNotEmpty()) {
-                "https://addons.mozilla.org/api/v5/addons/search/?q=${Uri.encode(q)}&type=extension&page_size=20&sort=users"
+                "https://addons.mozilla.org/api/v5/addons/search/?q=${Uri.encode(q)}&type=extension&page_size=40&sort=users"
             } else {
-                "https://addons.mozilla.org/api/v5/addons/search/?type=extension&page_size=20&sort=users"
+                "https://addons.mozilla.org/api/v5/addons/search/?type=extension&page_size=40&sort=users"
             }
             val body = fetchHttpsText(apiUrl, "application/json")
             val parsed = if (body != null) ExtStoreParser.parseAmoJson(body) else emptyList()
@@ -511,13 +671,22 @@ class ExtStoreScreen(
             }
         }
 
-        // Store 5 (Chrome Web Store): live WebView store (auto-extracts CRX download on detail pages)
+        // Store 5 (Chrome Web Store): SSR HTML cards with direct CRX3 install + live WebView fallback
         val cwsUrl = urlFor(StoreKey.CWS, q, site)
         storeUrls[5] = cwsUrl
-        storeLoading[5] = false
-        storeStatus[5] = "ok"
-        storeProgress[5] = 100
         storeViews[5]?.loadUrl(cwsUrl)
+        io.execute {
+            val body = fetchHttpsText(cwsUrl, "text/html,application/xhtml+xml", desktopUa = true)
+            val parsed = if (body != null) ExtStoreParser.parseCwsHtml(body) else emptyList()
+            main.post {
+                if (gen != searchGen.get()) return@post
+                storeLoading[5] = false
+                storeItems[5] = parsed
+                storeStatus[5] = if (body != null) "ok" else "error"
+                storeProgress[5] = 100
+                updateStoreViewsUi(5)
+            }
+        }
 
         updateStatusStrip()
         rebuildFeed()
@@ -526,16 +695,8 @@ class ExtStoreScreen(
 
     private fun selectTab(tabIdx: Int) {
         activeTab = tabIdx
-        tabChips.forEachIndexed { i, chip ->
-            val on = i == tabIdx
-            chip.box.background = rounded(if (on) c.accent else c.raised, dp(18f))
-            chip.text.setTextColor(if (on) c.onAccent else c.ink)
-            chip.dot?.background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(if (on) c.onAccent else (STORES.getOrNull(i - 1)?.accentRgb ?: c.accent))
-            }
-        }
-        if (tabIdx in 0..4) {
+        updateTabChips(animateIndicator = true)
+        if (tabIdx in 0..STORE_COUNT) {
             chipScroll.post {
                 val target = tabChips.getOrNull(tabIdx)?.box ?: return@post
                 val x = (target.left - (chipScroll.width - target.width) / 2).coerceAtLeast(0)
@@ -544,7 +705,79 @@ class ExtStoreScreen(
         }
         updateInstalledChipStyle()
         applyViewportMode()
-        if (tabIdx == TAB_INSTALLED) rebuildInstalled() else rebuildFeed()
+        if (tabIdx == TAB_INSTALLED) {
+            installedScroll.scrollTo(0, 0)
+            rebuildInstalled()
+        } else {
+            feedScroll.scrollTo(0, 0)
+            rebuildFeed()
+        }
+    }
+
+    private fun updateTabChips(animateIndicator: Boolean = false) {
+        if (!::tabIndicator.isInitialized) return
+        val total = storeItems.sumOf { it.size }
+        tabChips.forEachIndexed { i, chip ->
+            val on = i == activeTab
+            chip.text.setTextColor(if (on) c.ink else c.soft)
+            chip.text.alpha = if (on) 1f else 0.86f
+            if (i == 0) {
+                val showCount = total > 0
+                chip.count.text = if (showCount) total.toString() else ""
+                chip.count.visibility = if (showCount) View.VISIBLE else View.GONE
+            } else {
+                val sIdx = i - 1
+                val store = STORES[sIdx]
+                val status = storeStatus[sIdx]
+                val n = storeItems[sIdx].size
+                val dotCol = when {
+                    storeLoading[sIdx] -> (readable(store.accentRgb) and 0x00FFFFFF) or 0x77000000
+                    status == "challenge" -> readable(0xFFF59E0B.toInt())
+                    status == "error" -> readable(0xFFEF4444.toInt())
+                    else -> readable(store.accentRgb)
+                }
+                chip.dot?.background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(dotCol)
+                }
+                chip.dot?.alpha = if (on || status == "challenge" || status == "error") 1f else 0.82f
+                val showCount = !storeLoading[sIdx] && n > 0
+                chip.count.text = if (showCount) n.toString() else ""
+                chip.count.visibility = if (showCount) View.VISIBLE else View.GONE
+            }
+            chip.count.setTextColor(if (on) c.ink else c.soft)
+            chip.count.alpha = if (on) 0.72f else 0.75f
+        }
+        if (activeTab in 0..STORE_COUNT) updateTabIndicator(animate = animateIndicator)
+    }
+
+    private fun updateTabIndicator(animate: Boolean) {
+        val target = tabChips.getOrNull(activeTab)?.box ?: return
+        if (target.width <= 0) {
+            target.post { updateTabIndicator(animate) }
+            return
+        }
+        val toX = target.left.toFloat()
+        val toW = target.width.toFloat()
+        val accentCol = if (activeTab == TAB_ALL) c.ink else readable(STORES[activeTab - 1].accentRgb)
+        tabIndicator.background = rounded(accentCol, dp(2f))
+        if (!indicatorInit || !animate) {
+            tabIndicator.alpha = 1f
+            tabIndicator.translationX = toX
+            tabIndicator.layoutParams = (tabIndicator.layoutParams as FrameLayout.LayoutParams).apply {
+                width = toW.toInt().coerceAtLeast(dpi(12f))
+            }
+            indicatorInit = true
+            lastIndX = toX
+            lastIndW = toW
+            return
+        }
+        if (toX == lastIndX && toW == lastIndW) return
+        tabIndicator.alpha = 1f
+        tabIndicator.spring(Spring.TX, toX, stiffness = Spring.STIFF, damping = Spring.SMOOTH)
+        tabIndicator.spring(indWProp, toW, stiffness = Spring.STIFF, damping = Spring.SMOOTH)
+        lastIndX = toX
+        lastIndW = toW
     }
 
     private fun updateInstalledChipStyle() {
@@ -566,7 +799,7 @@ class ExtStoreScreen(
     private fun applyViewportMode() {
         val isInstalled = activeTab == TAB_INSTALLED
         val sIdx = activeTab - 1
-        val showWeb = activeTab in 1..STORE_COUNT && (webMode[sIdx] || STORES[sIdx] == StoreKey.CWS)
+        val showWeb = activeTab in 1..STORE_COUNT && webMode[sIdx]
         if (showWeb && sIdx in 0 until STORE_COUNT && storeViews[sIdx] == null) {
             ensureStoreWebView(sIdx).apply {
                 onResume()
@@ -575,19 +808,19 @@ class ExtStoreScreen(
         }
 
         statusStrip.visibility = if (isInstalled) View.GONE else View.VISIBLE
+        providerBar.visibility = if (isInstalled) View.GONE else View.VISIBLE
         bar.visibility = if (isInstalled) View.GONE else View.VISIBLE
         installedScroll.visibility = if (isInstalled) View.VISIBLE else View.GONE
         webFrame.visibility = if (showWeb) View.VISIBLE else View.GONE
         feedScroll.visibility = if (!isInstalled && !showWeb) View.VISIBLE else View.GONE
+        refreshBtn.visibility = View.VISIBLE
 
         if (activeTab in 1..STORE_COUNT) {
             modeToggle.visibility = View.VISIBLE
-            refreshBtn.visibility = View.GONE
             paintModeSegment(cardsModeBtn, !showWeb)
             paintModeSegment(webModeBtn, showWeb)
         } else {
             modeToggle.visibility = View.GONE
-            refreshBtn.visibility = View.VISIBLE
         }
 
         storeViews.forEachIndexed { i, w ->
@@ -599,15 +832,17 @@ class ExtStoreScreen(
     }
 
     private fun updateStatusStrip() {
+        updateTabChips(animateIndicator = false)
         if (!::statusText.isInitialized) return
         if (activeTab == TAB_ALL) {
             val loadingCount = storeLoading.count { it }
             val total = storeItems.sumOf { it.size }
+            val scope = if (useSiteMatch && !initialSiteHost.isNullOrBlank()) "this site" else "$STORE_COUNT stores"
             statusText.text = when {
-                loadingCount > 0 && total == 0 -> "Searching $STORE_COUNT stores…"
-                loadingCount > 0 -> "Loaded $total items · updating ${loadingCount} store(s)…"
-                total > 0 -> "$STORE_COUNT stores · $total results"
-                else -> "No matching scripts found"
+                loadingCount > 0 && total == 0 -> "Searching $scope…"
+                loadingCount > 0 -> "$total so far · still searching…"
+                total > 0 -> "$scope · $total result${if (total == 1) "" else "s"}"
+                else -> "No results"
             }
             return
         }
@@ -616,11 +851,12 @@ class ExtStoreScreen(
             val s = STORES[i]
             val n = storeItems[i].size
             statusText.text = when {
-                webMode[i] -> "${s.label} · Live web view"
+                webMode[i] -> "${s.label} · Live web"
                 storeLoading[i] -> "Loading ${s.label}…"
-                storeStatus[i] == "challenge" -> "${s.label} needs verification — tap Web"
-                n > 0 -> "${s.label} · $n results"
-                else -> "${s.label} · 0 results"
+                storeStatus[i] == "challenge" -> "${shortTabLabel(s)} · needs verification"
+                storeStatus[i] == "error" -> "${shortTabLabel(s)} · couldn't load"
+                n > 0 -> "${s.label} · $n result${if (n == 1) "" else "s"}"
+                else -> "${s.label} · no results"
             }
         }
     }
@@ -805,6 +1041,12 @@ class ExtStoreScreen(
                     addSkeletonCards(4)
                 } else {
                     addChallengeOrEmptyCard(null)
+                    STORES.indices.filter { storeStatus[it] == "challenge" }.forEach { idx ->
+                        feedCol.addView(buildVerifyBanner("Open ${STORES[idx].label} live view to verify") {
+                            selectTab(idx + 1)
+                            setStoreWebMode(idx, true)
+                        })
+                    }
                 }
                 return
             }
@@ -846,7 +1088,7 @@ class ExtStoreScreen(
     private fun buildStoreCard(item: StoreItem, installed: List<Extensions.LoadedExt>): View {
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(c.card, dp(20f))
+            background = cardBg(20f)
             setPadding(dpi(16f), dpi(14f), dpi(16f), dpi(14f))
             Kit.pressable(this, 0.985f)
             setOnClickListener {
@@ -855,9 +1097,11 @@ class ExtStoreScreen(
             }
         }
 
-        // Top row: colored store pill + JS/CSS chip + metric
+        // Top row: coloured store pill + JS/CSS chip + metric
         val metaRow = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
-        val tintBg = (item.store.accentRgb and 0x00FFFFFF) or 0x24000000
+        val accent = item.store.accentRgb
+        val accentInk = readable(accent)
+        val tintBg = (accent and 0x00FFFFFF) or 0x24000000
         val storePill = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
             background = rounded(tintBg, dp(10f))
@@ -865,10 +1109,10 @@ class ExtStoreScreen(
             addView(View(this@ExtStoreScreen).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(item.store.accentRgb)
+                    setColor(accent)
                 }
             }, LinearLayout.LayoutParams(dpi(6f), dpi(6f)).apply { marginEnd = dpi(5f) })
-            addView(Kit.text(this@ExtStoreScreen, item.store.label, 11f, item.store.accentRgb, Kit.BOLD))
+            addView(Kit.text(this@ExtStoreScreen, item.store.label, 12f, accentInk, Kit.BRIC))
         }
         metaRow.addView(storePill)
 
@@ -879,6 +1123,23 @@ class ExtStoreScreen(
             },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(6f) },
         )
+        when (item.compatHint) {
+            "likely", "partial", "blocked" -> {
+                val (label, rawCol) = when (item.compatHint) {
+                    "likely" -> "Likely" to 0xFF2FBF71.toInt()
+                    "partial" -> "Partial" to 0xFFF59E0B.toInt()
+                    else -> "Won't work" to 0xFFE5534B.toInt()
+                }
+                val ink = readable(rawCol)
+                metaRow.addView(
+                    Kit.text(this, label, 10.5f, ink, Kit.BOLD).apply {
+                        background = rounded((ink and 0x00FFFFFF) or 0x22000000, dp(10f))
+                        setPadding(dpi(8f), dpi(3f), dpi(8f), dpi(3f))
+                    },
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(6f) },
+                )
+            }
+        }
         metaRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         if (item.meta.isNotEmpty()) {
             metaRow.addView(Kit.text(this, item.meta, 11.5f, c.soft, Kit.MEDIUM))
@@ -887,10 +1148,12 @@ class ExtStoreScreen(
 
         // Title
         card.addView(
-            Kit.text(this, item.title, 16f, c.ink, Kit.BOLD, lines = 2).apply {
+            Kit.text(this, item.title, 17.5f, c.ink, Kit.BRIC, lines = 2).apply {
                 ellipsize = TextUtils.TruncateAt.END
+                letterSpacing = -0.005f
+                setLineSpacing(dp(0.5f), 1f)
             },
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(9f) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(10f) },
         )
 
         // Description
@@ -898,9 +1161,9 @@ class ExtStoreScreen(
             card.addView(
                 Kit.text(this, item.description, 13.5f, c.soft, Kit.REGULAR, lines = 3).apply {
                     ellipsize = TextUtils.TruncateAt.END
-                    setLineSpacing(dp(2f), 1f)
+                    setLineSpacing(dp(3f), 1f)
                 },
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(5f) },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(7f) },
             )
         }
 
@@ -912,17 +1175,17 @@ class ExtStoreScreen(
             LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dpi(8f) },
         )
 
-        val pageBtn = Kit.text(this, "Page", 12f, c.ink, Kit.BOLD).apply {
+        val pageBtn = Kit.text(this, "Page", 12.5f, c.ink, Kit.BOLD).apply {
             gravity = Gravity.CENTER
-            background = rounded(c.raised, dp(15f))
-            setPadding(dpi(12f), 0, dpi(12f), 0)
+            background = rounded(c.raised, dp(17f))
+            setPadding(dpi(14f), 0, dpi(14f), 0)
             Kit.pressable(this)
             setOnClickListener {
                 Haptics.tap(it)
                 openItemInWeb(item)
             }
         }
-        footer.addView(pageBtn, LinearLayout.LayoutParams(-2, dpi(30f)))
+        footer.addView(pageBtn, LinearLayout.LayoutParams(-2, dpi(34f)))
 
         val existing = findMatchingInstalled(item, installed)
         val actionLabel = when {
@@ -930,13 +1193,23 @@ class ExtStoreScreen(
             item.installUrl != null -> "Install"
             else -> "Get Script"
         }
-        val installBg = if (existing != null) (0x242FBF71) else c.accent
-        val installFg = if (existing != null) 0xFF2FBF71.toInt() else c.onAccent
+        val okInk = readable(0xFF2FBF71.toInt())
+        val isBlocked = existing == null && item.compatHint == "blocked"
+        val installBg = when {
+            existing != null -> (okInk and 0x00FFFFFF) or 0x26000000
+            isBlocked -> c.raised
+            else -> c.accent
+        }
+        val installFg = when {
+            existing != null -> okInk
+            isBlocked -> c.soft
+            else -> c.onAccent
+        }
 
-        val installBtn = Kit.text(this, actionLabel, 12f, installFg, Kit.BOLD).apply {
+        val installBtn = Kit.text(this, actionLabel, 12.5f, installFg, Kit.BOLD).apply {
             gravity = Gravity.CENTER
-            background = rounded(installBg, dp(15f))
-            setPadding(dpi(14f), 0, dpi(14f), 0)
+            background = rounded(installBg, dp(17f))
+            setPadding(dpi(16f), 0, dpi(16f), 0)
             Kit.pressable(this)
             setOnClickListener { btn ->
                 Haptics.tap(btn)
@@ -956,12 +1229,30 @@ class ExtStoreScreen(
                 }
             }
         }
-        footer.addView(installBtn, LinearLayout.LayoutParams(-2, dpi(30f)).apply { marginStart = dpi(7f) })
+        footer.addView(installBtn, LinearLayout.LayoutParams(-2, dpi(34f)).apply { marginStart = dpi(7f) })
 
-        card.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(12f) })
+        card.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(13f) })
         return card.apply {
             layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dpi(10f) }
         }
+    }
+
+    /** Grouped card surface with a hairline edge; reads on pure black and on light grey alike. */
+    private fun cardBg(radiusDp: Float) = GradientDrawable().apply {
+        setColor(c.card)
+        cornerRadius = dp(radiusDp)
+        setStroke(dp(1f).toInt().coerceAtLeast(1), c.line)
+    }
+
+    /** Accent colours need darkening on light paper/white surfaces to stay readable as small text. */
+    private fun readable(argb: Int): Int {
+        if (c.dark) return argb
+        val f = 0.66f
+        return Color.rgb(
+            (Color.red(argb) * f).toInt(),
+            (Color.green(argb) * f).toInt(),
+            (Color.blue(argb) * f).toInt(),
+        )
     }
 
     private fun openItemInWeb(item: StoreItem) {
@@ -1005,7 +1296,7 @@ class ExtStoreScreen(
         repeat(count) {
             val card = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
-                background = rounded(c.card, dp(20f))
+                background = cardBg(20f)
                 setPadding(dpi(16f), dpi(15f), dpi(16f), dpi(15f))
             }
             fun barView(wDp: Float, hDp: Float, topDp: Float = 0f) = View(this).apply {
@@ -1018,8 +1309,24 @@ class ExtStoreScreen(
             }
             barView(96f, 18f)
             barView(-1f, 16f, topDp = 12f)
-            barView(220f, 13f, topDp = 8f)
-            barView(170f, 13f, topDp = 6f)
+            barView(220f, 13f, topDp = 9f)
+            barView(170f, 13f, topDp = 7f)
+            // Footer: author bar + two button bars, matching the real card layout
+            val foot = LinearLayout(this).apply { gravity = Gravity.CENTER_VERTICAL }
+            foot.addView(View(this).apply {
+                background = rounded(c.raised, dp(5f))
+                skeletonViews += this
+            }, LinearLayout.LayoutParams(dpi(58f), dpi(10f)))
+            foot.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
+            foot.addView(View(this).apply {
+                background = rounded(c.raised, dp(16f))
+                skeletonViews += this
+            }, LinearLayout.LayoutParams(dpi(54f), dpi(32f)))
+            foot.addView(View(this).apply {
+                background = rounded(c.raised, dp(16f))
+                skeletonViews += this
+            }, LinearLayout.LayoutParams(dpi(68f), dpi(32f)).apply { marginStart = dpi(7f) })
+            card.addView(foot, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(14f) })
             feedCol.addView(card, LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dpi(10f) })
         }
         startSkeletonPulse()
@@ -1048,51 +1355,76 @@ class ExtStoreScreen(
     }
 
     private fun addChallengeOrEmptyCard(storeIdx: Int?) {
-        val label = storeIdx?.let { STORES[it].label } ?: "stores"
+        val name = storeIdx?.let { STORES[it].label }
         val isChallenge = storeIdx != null && storeStatus[storeIdx] == "challenge"
-        val title = if (isChallenge) "$label needs quick verification" else "No cards extracted for $label"
-        val sub = if (isChallenge) {
-            "Open the live Web view to pass the browser check, or try another store tab above."
-        } else {
-            "Try another keyword below, or switch to live Web view to browse directly."
+        val isError = storeIdx != null && storeStatus[storeIdx] == "error"
+        val q = currentQuery.trim()
+        val title = when {
+            isChallenge -> "$name needs a quick verification"
+            isError -> "Couldn't load $name"
+            storeIdx != null && q.isNotEmpty() -> "No results for \"$q\" on $name"
+            storeIdx != null -> "Nothing in $name yet"
+            q.isNotEmpty() -> "No results for \"$q\""
+            else -> "No scripts found"
+        }
+        val sub = when {
+            isChallenge -> "Open the live web view to pass the browser check, then come back — results load here automatically."
+            isError -> "Check your connection, tap refresh above, or open the live web view to browse directly."
+            storeIdx != null -> "Try another keyword below, or open the live web view to browse $name directly."
+            else -> "Try another keyword, or pick a store above and browse its live web view."
         }
         val card = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             gravity = Gravity.CENTER_HORIZONTAL
-            background = rounded(c.card, dp(20f))
-            setPadding(dpi(22f), dpi(26f), dpi(22f), dpi(24f))
+            background = cardBg(20f)
+            setPadding(dpi(22f), dpi(28f), dpi(22f), dpi(26f))
         }
-        card.addView(Kit.tile(this, R.drawable.ic_globe, c.raised, 44f, 14f, c.accent))
+        card.addView(Kit.tile(this, if (isError) R.drawable.ic_alert else R.drawable.ic_globe, c.raised, 46f, 15f, if (isError) readable(0xFFF59E0B.toInt()) else c.accent))
         card.addView(
-            Kit.text(this, title, 16f, c.ink, Kit.BOLD).apply { gravity = Gravity.CENTER },
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(12f) },
+            Kit.text(this, title, 17f, c.ink, Kit.BRIC, lines = 2).apply { gravity = Gravity.CENTER },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(14f) },
         )
         card.addView(
             Kit.text(this, sub, 13.5f, c.soft, lines = 3).apply {
                 gravity = Gravity.CENTER
-                setLineSpacing(dp(2f), 1f)
+                setLineSpacing(dp(2.5f), 1f)
             },
-            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(6f) },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(7f) },
         )
-        val btnText = if (storeIdx != null) "Open ${STORES[storeIdx].label} Web" else "Retry Search"
-        val action = Kit.text(this, btnText, 13f, c.onAccent, Kit.BOLD).apply {
-            gravity = Gravity.CENTER
-            background = rounded(c.accent, dp(18f))
-            setPadding(dpi(18f), 0, dpi(18f), 0)
-            Kit.pressable(this)
-            setOnClickListener {
-                Haptics.tap(it)
-                if (storeIdx != null) setStoreWebMode(storeIdx, true) else loadAllStores()
+        val btnText: String
+        val action: () -> Unit
+        when {
+            storeIdx != null -> {
+                btnText = if (isChallenge) "Verify in Web view" else "Open ${name ?: "store"} Web"
+                action = { setStoreWebMode(storeIdx, true) }
+            }
+            q.isNotEmpty() -> {
+                btnText = "Clear search"
+                action = { search.setText(""); submitSearch("") }
+            }
+            else -> {
+                btnText = "Refresh"
+                action = { loadAllStores() }
             }
         }
-        card.addView(action, LinearLayout.LayoutParams(-2, dpi(36f)).apply { topMargin = dpi(16f) })
+        val button = pillButton(btnText, primary = true, onClick = action)
+        card.addView(button, LinearLayout.LayoutParams(-2, dpi(38f)).apply { topMargin = dpi(18f) })
         feedCol.addView(card)
     }
+
+    private fun pillButton(label: String, primary: Boolean, onClick: () -> Unit): TextView =
+        Kit.text(this, label, 13f, if (primary) c.onAccent else c.ink, Kit.BOLD).apply {
+            gravity = Gravity.CENTER
+            background = rounded(if (primary) c.accent else c.raised, dp(19f))
+            setPadding(dpi(20f), 0, dpi(20f), 0)
+            Kit.pressable(this)
+            setOnClickListener { Haptics.tap(it); onClick() }
+        }
 
     private fun buildVerifyBanner(msg: String, onClick: () -> Unit): View =
         LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
-            background = rounded(c.raised, dp(16f))
+            background = cardBg(16f)
             setPadding(dpi(14f), dpi(12f), dpi(14f), dpi(12f))
             Kit.pressable(this)
             addView(Kit.icon(this@ExtStoreScreen, R.drawable.ic_info, c.soft, 18f))
@@ -1102,7 +1434,7 @@ class ExtStoreScreen(
             )
             addView(Kit.icon(this@ExtStoreScreen, R.drawable.ic_chevron_right, c.soft, 16f))
             setOnClickListener { Haptics.tap(it); onClick() }
-        }
+        }.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dpi(10f) } }
 
     private fun updateProgress() {
         val showWeb = activeTab in 1..STORE_COUNT && (webMode[activeTab - 1] || STORES[activeTab - 1] == StoreKey.CWS)
@@ -1116,35 +1448,60 @@ class ExtStoreScreen(
         }
     }
 
+    private fun installedCaption(text: String): View =
+        Kit.text(this, text, 12f, c.soft, Kit.MEDIUM).apply {
+            setPadding(dpi(8f), dpi(2f), dpi(8f), dpi(9f))
+        }
+
     private fun rebuildInstalled() {
         if (!::installedCol.isInitialized) return
         installedCol.removeAllViews()
         val list = Extensions.list()
         if (list.isEmpty()) {
+            installedCol.addView(installedCaption("Nothing installed yet"))
             val emptyCard = LinearLayout(this).apply {
                 orientation = LinearLayout.VERTICAL
                 gravity = Gravity.CENTER_HORIZONTAL
-                background = rounded(c.card, dp(20f))
-                setPadding(dpi(24f), dpi(34f), dpi(24f), dpi(30f))
+                background = cardBg(20f)
+                setPadding(dpi(24f), dpi(32f), dpi(24f), dpi(28f))
             }
-            emptyCard.addView(Kit.tile(this, R.drawable.ic_extensions, c.raised, 44f, 14f, c.soft))
+            emptyCard.addView(Kit.tile(this, R.drawable.ic_extensions, c.raised, 46f, 15f, c.soft))
             emptyCard.addView(
-                Kit.text(this, "No extensions installed yet", 15.5f, c.ink, Kit.BOLD),
-                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(12f) },
+                Kit.text(this, "Add your first extension", 17.5f, c.ink, Kit.BRIC).apply { gravity = Gravity.CENTER },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(14f) },
             )
             emptyCard.addView(
-                Kit.text(this, "Browse any store tab or tap Import to add a .user.js or .user.css file.", 13.5f, c.soft, lines = 3)
-                    .apply { gravity = Gravity.CENTER },
-                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(6f) },
+                Kit.text(
+                    this,
+                    "Search six sources for userscripts and userstyles, or import a .user.js, .user.css, .crx or .xpi file from this device.",
+                    13.5f, c.soft, lines = 4,
+                ).apply {
+                    gravity = Gravity.CENTER
+                    setLineSpacing(dp(2.5f), 1f)
+                },
+                LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(7f) },
             )
+            val actions = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(0, dpi(18f), 0, 0)
+            }
+            actions.addView(pillButton("Browse stores", primary = true) { selectTab(TAB_ALL) }, LinearLayout.LayoutParams(-2, dpi(38f)))
+            actions.addView(
+                pillButton("Import", primary = false) {
+                    startActivityForResult(ExtUi.buildImportIntent(), REQ_IMPORT)
+                },
+                LinearLayout.LayoutParams(-2, dpi(38f)).apply { marginStart = dpi(8f) },
+            )
+            emptyCard.addView(actions)
             installedCol.addView(emptyCard)
             return
         }
         val ba = act as? BrowserActivity
         val tabs = ba?.openTabsSnapshot().orEmpty()
+        installedCol.addView(installedCaption("${list.size} extension${if (list.size == 1) "" else "s"} · toggles apply to open tabs instantly"))
         val container = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
-            background = rounded(c.card, dp(20f))
+            background = cardBg(20f)
             setPadding(0, dpi(4f), 0, dpi(4f))
         }
         list.forEachIndexed { idx, ext ->
@@ -1160,18 +1517,20 @@ class ExtStoreScreen(
                 setPadding(dpi(16f), dpi(8f), dpi(14f), dpi(8f))
                 foreground = rippleRounded(this@ExtStoreScreen, c)
             }
-            row.addView(Kit.tile(this, R.drawable.ic_extensions, c.raised, 36f, 10f, c.ink))
+            val (iconRes, tint) = kindStyle(ext.kind)
+            val tintInk = readable(tint)
+            row.addView(
+                Kit.tile(this, iconRes, (tint and 0x00FFFFFF) or 0x26000000, 36f, 11f, tintInk),
+            )
             val txt = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; setPadding(dpi(14f), 0, dpi(10f), 0) }
             txt.addView(Kit.text(this, ext.row.name, 15.5f, c.ink, Kit.MEDIUM))
             val ver = ext.row.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
             val inc = if (ext.row.incognito) " · Incognito" else ""
-            val ruleCount = ext.matches.size + ext.includes.size
-            txt.addView(Kit.text(this, "$ver$ruleCount rule(s)$inc", 12.5f, c.soft))
+            txt.addView(Kit.text(this, "$ver${scopeLabel(ext)}$inc", 12.5f, c.soft))
             row.addView(txt, LinearLayout.LayoutParams(0, -2, 1f))
             val sw = OSwitch(this, ext.row.enabled, c.accent, c.raised).apply {
                 onChange = { on ->
                     Extensions.setEnabled(ext.row.id, on)
-                    refreshUi()
                     ba?.onExtensionsChanged(ext.row.id, fromSettings = true)
                 }
             }
@@ -1186,6 +1545,39 @@ class ExtStoreScreen(
             container.addView(row)
         }
         installedCol.addView(container)
+        // One obvious way back to browsing without having to notice the header pill toggles.
+        val moreRow = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            setPadding(0, dpi(14f), 0, dpi(4f))
+        }
+        moreRow.addView(
+            pillButton("Browse stores", primary = false) { selectTab(TAB_ALL) },
+            LinearLayout.LayoutParams(-2, dpi(38f)),
+        )
+        installedCol.addView(moreRow)
+    }
+
+    /** Icon + colour for the three kinds of extension the browser can run. */
+    private fun kindStyle(kind: String): Pair<Int, Int> = when (kind) {
+        "userstyle" -> R.drawable.ic_palette to 0xFF9B6BFF.toInt()
+        "webext" -> R.drawable.ic_globe to 0xFF38BDF8.toInt()
+        else -> R.drawable.ic_file to 0xFF2FBF71.toInt()
+    }
+
+    /** Human-friendly scope: "All sites", the hostnames it applies to, or a rule count. */
+    private fun scopeLabel(ext: Extensions.LoadedExt): String {
+        val patterns = (ext.matches + ext.includes).map { it.trim() }.filter { it.isNotEmpty() }
+        if (patterns.isEmpty()) return "no site rules"
+        if (patterns.any { it == "<all_urls>" || it == "*://*/*" || it == "http://*/*" || it == "https://*/*" }) return "All sites"
+        val hosts = LinkedHashSet<String>()
+        val scheme = Regex("""^[a-z*]+://([^/]+)""", RegexOption.IGNORE_CASE)
+        for (p in patterns) {
+            val m = scheme.find(p) ?: continue
+            val host = m.groupValues[1].substringBefore(':').removePrefix("*.").trim('.')
+            if (host.isNotEmpty() && host != "*") hosts += host
+        }
+        if (hosts.isEmpty()) return "${patterns.size} site rule${if (patterns.size == 1) "" else "s"}"
+        return if (hosts.size <= 2) hosts.joinToString(", ") else hosts.take(2).joinToString(", ") + " +${hosts.size - 2}"
     }
 
     override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
@@ -1239,23 +1631,26 @@ class ExtStoreScreen(
         StoreKey.OPENUSERJS -> if (q.isNotEmpty()) "https://openuserjs.org/?q=${Uri.encode(q)}" else "https://openuserjs.org/"
         StoreKey.GITHUB -> if (q.isNotEmpty()) "https://github.com/search?q=${Uri.encode("$q userscript")}&type=repositories" else "https://github.com/search?q=userscript&type=repositories"
         StoreKey.AMO -> if (q.isNotEmpty()) "https://addons.mozilla.org/en-US/firefox/search/?q=${Uri.encode(q)}&type=extension" else "https://addons.mozilla.org/en-US/firefox/extensions/"
-        StoreKey.CWS -> if (q.isNotEmpty()) "https://chromewebstore.google.com/search/${Uri.encode(q)}" else "https://chromewebstore.google.com/"
+        StoreKey.CWS -> if (q.isNotEmpty()) "https://chromewebstore.google.com/search/${Uri.encode(q)}?itemTypes=EXTENSION" else "https://chromewebstore.google.com/category/extensions"
     }
 
-    private fun fetchHttpsText(url: String, accept: String, mobileUa: Boolean = false): String? = runCatching {
+    private fun fetchHttpsText(url: String, accept: String, mobileUa: Boolean = false, desktopUa: Boolean = false): String? = runCatching {
         val conn = (URL(url).openConnection() as HttpURLConnection).apply {
             connectTimeout = 7000
             readTimeout = 7000
             setRequestProperty("Accept", accept)
             setRequestProperty(
                 "User-Agent",
-                if (mobileUa) "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
-                else "Osiris-Browser/1.0",
+                when {
+                    desktopUa -> "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    mobileUa -> "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+                    else -> "Osiris-Browser/1.0"
+                },
             )
         }
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
-            val maxBytes = 2 * 1024 * 1024
+            val maxBytes = 4 * 1024 * 1024
             conn.inputStream.use { inp ->
                 val out = java.io.ByteArrayOutputStream()
                 val buf = ByteArray(16 * 1024)
@@ -1274,26 +1669,87 @@ class ExtStoreScreen(
         }
     }.getOrNull()
 
+    private fun makeStatusIcon(iconRes: Int, description: String, onClick: (View) -> Unit): FrameLayout =
+        FrameLayout(this).apply {
+            background = rounded(c.raised, dp(14f))
+            contentDescription = description
+            addView(Kit.icon(this@ExtStoreScreen, iconRes, c.ink, 15f), FrameLayout.LayoutParams(dpi(15f), dpi(15f), Gravity.CENTER))
+            Kit.pressable(this, 0.9f)
+            setOnClickListener { onClick(it) }
+        }
+
+    /** Plain-language guide to the store: sources, badges, preview + permissions, managing installed. */
+    private fun showHelpSheet() {
+        val s = Sheet(act, "Extension Store", "Experimental · six sources in one search")
+        s.add(helpRow(R.drawable.ic_globe, 0xFF38BDF8.toInt(), "Six sources, one search",
+            "Greasy Fork, UserStyles.world, OpenUserJS, GitHub, Firefox Add-ons and Chrome Web Store — all searched together. Pick a store tab to focus it, or switch between Cards and Web."))
+        s.add(helpRow(R.drawable.ic_file, 0xFF2FBF71.toInt(), "What the badges mean",
+            "JS = userscript, CSS = userstyle, XPI = Firefox add-on, CRX = Chrome extension. On GitHub the badge is the repo's main language — Get Script finds the .user.js or .user.css inside."))
+        s.add(helpRow(R.drawable.ic_shield, 0xFF9B6BFF.toInt(), "Compatibility check before install",
+            "Experimental: Install downloads the file, scans its manifest and JS APIs, and previews Works / Partial / Won't work with missing APIs and permissions before saving. Nothing runs until you confirm."))
+        s.add(helpRow(R.drawable.ic_alert, 0xFFF59E0B.toInt(), "Check what it can access",
+            "Scripts run on the pages they match. Prefer well-known authors and read the preview — only continue if its permissions fit the job."))
+        s.add(helpRow(R.drawable.ic_settings, 0xFF8E8E93.toInt(), "Manage anytime, privately",
+            "Installed lists everything on this phone. Toggle off/on to update open tabs, or tap for runtime missing-API reports and removal. Files stay local (no account or sync) and off in Incognito unless allowed."))
+        s.option("Hide extensions screen", "Go back to the Not Baked page", R.drawable.ic_eye_off) {
+            app.ember.browser.data.Prefs.extensionsEnabled = false
+            applyExtensionsGate(animate = true)
+        }
+        s.buttons(null, "Got it") { }
+        s.show()
+    }
+
+    private fun helpRow(iconRes: Int, tint: Int, title: String, body: String): View {
+        val row = LinearLayout(this).apply {
+            gravity = Gravity.TOP
+            setPadding(dpi(16f), dpi(10f), dpi(16f), dpi(10f))
+        }
+        val ink = readable(tint)
+        row.addView(Kit.tile(this, iconRes, (tint and 0x00FFFFFF) or 0x26000000, 34f, 11f, ink))
+        val col = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
+        col.addView(Kit.text(this@ExtStoreScreen, title, 14.5f, c.ink, Kit.BOLD))
+        col.addView(
+            Kit.text(this@ExtStoreScreen, body, 12.5f, c.soft, Kit.REGULAR, lines = 7).apply {
+                setLineSpacing(dp(2.5f), 1f)
+            },
+            LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(4f) },
+        )
+        row.addView(col, LinearLayout.LayoutParams(0, -2, 1f).apply { marginStart = dpi(12f) })
+        return row
+    }
+
+    private fun shortTabLabel(s: StoreKey): String = when (s) {
+        StoreKey.AMO -> "Firefox"
+        StoreKey.CWS -> "Chrome"
+        else -> s.label
+    }
+
     private fun makeTabChip(label: String, dotColor: Int?, onClick: () -> Unit): ChipUi {
         val box = LinearLayout(this).apply {
-            gravity = Gravity.CENTER
-            setPadding(dpi(10f), 0, dpi(10f), 0)
-            Kit.pressable(this)
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpi(1f), 0, dpi(1f), dpi(2f))
+            Kit.pressable(this, 0.94f)
             setOnClickListener { Haptics.tap(it); onClick() }
         }
         val dot = dotColor?.let { col ->
             View(this).apply {
                 background = GradientDrawable().apply {
                     shape = GradientDrawable.OVAL
-                    setColor(col)
+                    setColor(readable(col))
                 }
             }.also { d ->
-                box.addView(d, LinearLayout.LayoutParams(dpi(6f), dpi(6f)).apply { marginEnd = dpi(5f) })
+                box.addView(d, LinearLayout.LayoutParams(dpi(6f), dpi(6f)).apply { marginEnd = dpi(6f) })
             }
         }
-        val tv = Kit.text(this, label, 11.5f, c.ink, Kit.BOLD).apply { maxLines = 1 }
+        val tv = Kit.text(this, label, 13.5f, c.soft, Kit.BRIC).apply { maxLines = 1 }
         box.addView(tv)
-        return ChipUi(box, dot, tv)
+        val count = Kit.text(this, "", 11f, c.soft, Kit.MEDIUM).apply {
+            maxLines = 1
+            fontFeatureSettings = "tnum"
+            visibility = View.GONE
+        }
+        box.addView(count, LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(5f) })
+        return ChipUi(box, dot, tv, count)
     }
 
     private fun makeModeSegment(label: String, onClick: () -> Unit): TextView =

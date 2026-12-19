@@ -984,7 +984,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.flash("🧩 Checking script…")
         app.ember.browser.ui.ExtUi.installFromUrl(
             act = this, io = io, main = main, url = url,
-            onError = { island.flash(it) },
+            onError = { app.ember.browser.ui.ExtUi.showErrorSheet(this, "Couldn't install extension", it) },
             onInstalled = { ext ->
                 island.flash("Installed ${ext.row.name}")
                 onExtensionsChanged(ext.row.id, fromSettings = false)
@@ -996,7 +996,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.flash("🧩 Checking extension…")
         app.ember.browser.ui.ExtUi.installPackageFromUrl(
             act = this, io = io, main = main, url = url, storeId = storeId,
-            onError = { island.flash(it) },
+            onError = { app.ember.browser.ui.ExtUi.showErrorSheet(this, "Couldn't install extension", it) },
             onInstalled = { ext ->
                 island.flash("Installed ${ext.row.name}")
                 onExtensionsChanged(ext.row.id, fromSettings = false)
@@ -2852,7 +2852,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val uri = data?.data ?: return
             app.ember.browser.ui.ExtUi.importFromUri(
                 act = this, io = io, main = main, uri = uri,
-                onError = { island.flash(it) },
+                onError = { app.ember.browser.ui.ExtUi.showErrorSheet(this, "Couldn't install extension", it) },
                 onInstalled = { ext ->
                     island.flash("Installed ${ext.row.name}")
                     onExtensionsChanged(ext.row.id, fromSettings = false)

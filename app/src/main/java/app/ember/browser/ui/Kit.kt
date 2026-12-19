@@ -93,6 +93,12 @@ object Kit {
     private var unbounded: Typeface = Typeface.DEFAULT_BOLD
     /** The one funky word (pill title, screen titles): Unbounded, or a bold book serif on Paper. */
     val FUNKY: Typeface get() = if (paper) SERIF_BOLD else unbounded
+    private var bricolage: Typeface = SANS_BOLD
+    /** Editorial companion to Unbounded, for store/card headlines: Bricolage Grotesque (home clock face). */
+    val BRIC: Typeface get() = if (paper) SERIF_BOLD else bricolage
+    private var dmSerifItalic: Typeface = Typeface.create(Typeface.SERIF, Typeface.ITALIC)
+    /** Expressive italic serif display face (bundled assets/fonts/DMSerifItalic.ttf). */
+    val SERIF_ITALIC: Typeface get() = dmSerifItalic
     private var assets: android.content.res.AssetManager? = null
     private val funkyCache = HashMap<Int, Typeface>()
     /** Unbounded at any weight (rounded to 50), for the pill's morphing title. */
@@ -108,6 +114,12 @@ object Kit {
         unbounded = runCatching {
             Typeface.Builder(c.assets, "fonts/Unbounded.ttf").setFontVariationSettings("'wght' 600").build()
         }.getOrDefault(Typeface.DEFAULT_BOLD)
+        bricolage = runCatching {
+            Typeface.Builder(c.assets, "fonts/BricolageGrotesque.ttf").setFontVariationSettings("'wght' 650").build()
+        }.getOrDefault(SANS_BOLD)
+        dmSerifItalic = runCatching {
+            Typeface.createFromAsset(c.assets, "fonts/DMSerifItalic.ttf")
+        }.getOrDefault(Typeface.create(Typeface.SERIF, Typeface.ITALIC))
         fun inter(w: Int, fallback: Typeface) = runCatching {
             Typeface.Builder(c.assets, "fonts/Inter.ttf").setFontVariationSettings("'wght' $w").setWeight(w).build()
         }.getOrDefault(fallback)

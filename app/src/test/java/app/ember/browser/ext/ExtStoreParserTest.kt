@@ -91,4 +91,65 @@ class ExtStoreParserTest {
         assertEquals("eimadpbcbfnmbkopoojfekhnkhdbieeh", id)
         assertTrue(WebExtPkg.isPackageName(ExtStoreParser.cwsCrxDownloadUrl(id!!)))
     }
+
+    @Test fun ranksAmoByCompatibility() {
+        val amo = """
+            {
+              "results": [
+                {
+                  "name": { "en-US": "BlockedExt" },
+                  "url": "https://addons.mozilla.org/addon/blocked/",
+                  "average_daily_users": 9000000,
+                  "current_version": { "file": { "url": "https://addons.mozilla.org/a.xpi", "size": 1000, "permissions": ["webRequestBlocking", "storage"] } }
+                },
+                {
+                  "name": { "en-US": "PartialExt" },
+                  "url": "https://addons.mozilla.org/addon/partial/",
+                  "average_daily_users": 500000,
+                  "current_version": { "file": { "url": "https://addons.mozilla.org/b.xpi", "size": 1000, "permissions": ["alarms", "storage"] } }
+                },
+                {
+                  "name": { "en-US": "LikelyExt" },
+                  "url": "https://addons.mozilla.org/addon/likely/",
+                  "average_daily_users": 100000,
+                  "current_version": { "file": { "url": "https://addons.mozilla.org/c.xpi", "size": 1000, "permissions": ["storage", "https://*/*"] } }
+                }
+              ]
+            }
+        """.trimIndent()
+        val items = ExtStoreParser.parseAmoJson(amo)
+        assertEquals(listOf("LikelyExt", "PartialExt", "BlockedExt"), items.map { it.title })
+        assertEquals(listOf("likely", "partial", "blocked"), items.map { it.compatHint })
+    }
+
+    @Test fun parsesCwsHtmlForSearchAndCategoryMarkup() {
+        val html = """
+            <div data-item-id="eimadpbcbfnmbkopoojfekhnkhdbieeh">
+              <a href="./detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh"></a>
+              <h2 class="CiI2if">Dark Reader</h2>
+              <span class="cJI8ee P0ukfb">darkreader.org/</span>
+              <span class="Vq0ZA">4.3</span>
+              <p class="g3IrHd">Dark mode for every website.</p>
+            </div>
+            <div data-item-id="nkabooldphfdjcbhcodblkfmigmpchhi">
+              <a href="./detail/pinterest-love/nkabooldphfdjcbhcodblkfmigmpchhi"></a>
+              <p class="GzKZcb">Pinterest Love &amp; More</p>
+              <span class="Vq0ZA">4.5</span>
+              <p class="Uufqmb">Save screenshots quickly.</p>
+            </div>
+        """.trimIndent()
+        val items = ExtStoreParser.parseCwsHtml(html)
+        assertEquals(2, items.size)
+        assertEquals("Dark Reader", items[0].title)
+        assertEquals("darkreader.org", items[0].author)
+        assertEquals("4.3 ★", items[0].meta)
+        assertEquals("CRX", items[0].badge)
+        assertEquals("Dark mode for every website.", items[0].description)
+        assertEquals("https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh", items[0].pageUrl)
+        assertTrue(items[0].installUrl!!.contains("eimadpbcbfnmbkopoojfekhnkhdbieeh"))
+
+        assertEquals("Pinterest Love & More", items[1].title)
+        assertEquals("4.5 ★", items[1].meta)
+        assertEquals("Save screenshots quickly.", items[1].description)
+    }
 }
