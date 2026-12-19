@@ -69,12 +69,18 @@ You need Android 8 or newer. Android will ask you to allow installing apps from 
 
 ## Building
 
-You need JDK 17, Gradle 8.14, the Android SDK (platform 35) and Rust with the Android targets and NDK.
+You need JDK 17, the Android SDK (platform 35) and Rust with the Android targets and NDK.
+Gradle itself is pinned by the checked-in wrapper (8.9, for AGP 8.7.3) — no separate install needed.
 
 ```sh
 ./build-rust.sh          # builds the adblock library into app/src/main/jniLibs
-gradle assembleRelease   # APKs end up in app/build/outputs/apk/release/
+./gradlew assembleRelease   # APKs end up in app/build/outputs/apk/release/
+# or, on a PC, both steps at once (debug: ./build.sh debug):
+./build.sh
 ```
+
+`build-rust.sh` finds the NDK under `~/Android/Sdk/ndk` (or `$ANDROID_NDK_HOME`). On the
+author's phone `./build.sh` instead runs inside Alpine (see `AGENTS.md`).
 
 OSIRIS was written and built on an Android phone, inside Alpine Linux. `AGENTS.md` has the notes for that setup.
 
