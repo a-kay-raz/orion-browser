@@ -35,6 +35,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.HttpAuthHandler
@@ -291,6 +292,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** interactive = the user asked (Settings / notification): report "up to date" too. */
     fun checkForUpdate(interactive: Boolean) {
+        if (interactive && !Updater.shouldCheck(this)) {
+            island.flash("Dev build — updates only apply to the release app")
+            return
+        }
         if (interactive) island.flash("Checking for updates…")
         io.execute {
             val r = Updater.check(this)
@@ -464,7 +469,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun applyInsets(top: Int, bottom: Int, nav: Int) {
         insetTop = top; insetBottom = bottom; insetNav = nav
-        swipe.setPadding(0, top, 0, bottom)
+        // + barInsetPx: settle mode (see updateLift) reserves the site bar's height below the
+        // web content, so the page itself sits above the pill instead of the pill jumping over it.
+        swipe.setPadding(0, top, 0, bottom + barInsetPx)
         val lp = island.layoutParams as FrameLayout.LayoutParams
         val m = bottom + dp(12)
         if (lp.bottomMargin != m) { lp.bottomMargin = m; island.layoutParams = lp }
@@ -876,7 +883,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val on = liftPx == 0
                 it.host?.let { h -> Prefs.setLiftFor(h, on) }
                 updateLift()
-                island.flash(if (on) "⤒ Island sits above this site's buttons" else "⤓ Island stays down on this site")
+                island.flash(if (on) "⤒ Page sits above the pill on this site" else "⤓ Pill stays over the page on this site")
             }
             "reload" -> t?.webView?.reload()
             "translate" -> t?.let { translate(it) }
@@ -1335,6 +1342,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.addJavascriptInterface(downloads.Bridge(), PageScripts.DL)
         w.addJavascriptInterface(MediaBridge(t), PageScripts.MEDIA)
         w.addJavascriptInterface(ScrollBridge(t), PageScripts.SCROLL)
+        w.addJavascriptInterface(FocusBridge(t), PageScripts.FOCUS)
         w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         if (docStartScripts) {
             WebViewCompat.addDocumentStartJavaScript(w, PageScripts.main, setOf("*"))
@@ -1555,6 +1563,27 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Hosts whose https timed out this session (not saved: could have been a slow network). */
     private val sessionHttp = HashSet<String>()
+
+    /** Hosts the user chose "Proceed anyway" for after a certificate error (this session only). */
+    private val sslBypassHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Same document? Compares scheme/host/path (query and fragment can differ across redirects). */
+    private fun sslSameUrl(a: String?, b: String?): Boolean {
+        if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
+        val ua = runCatching { Uri.parse(a) }.getOrNull() ?: return a == b
+        val ub = runCatching { Uri.parse(b) }.getOrNull() ?: return a == b
+        return ua.scheme == ub.scheme && ua.host != null && ua.host == ub.host &&
+            (ua.path ?: "") == (ub.path ?: "")
+    }
+
+    private fun sslProblemLine(error: SslError): String = when (error.primaryError) {
+        SslError.SSL_EXPIRED -> "This site's security certificate has expired."
+        SslError.SSL_NOTYETVALID -> "This site's security certificate is not valid yet."
+        SslError.SSL_UNTRUSTED -> "This site's security certificate is not trusted."
+        SslError.SSL_IDMISMATCH -> "This site's certificate is for a different site."
+        SslError.SSL_INVALID -> "This site's security certificate is invalid."
+        else -> "This site's security certificate isn't valid."
+    }
 
     /** http:// → https:// unless the site is known not to work over https. */
     private fun upgrade(t: Tab, url: String): String {
@@ -1920,24 +1949,59 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
+    /**
+     * Called from focus.js when a genuine tap puts focus in an editable. Some sites focus
+     * their editor from a click handler (programmatic focus), which WebView does not reward
+     * with a keyboard, unlike a direct tap-focus in a plain <input>. Explicitly showing the
+     * IME for this WebView makes those editors behave like plain inputs, on every site.
+     */
+    private inner class FocusBridge(val t: Tab) {
+        @JavascriptInterface fun tapEdit() {
+            main.post {
+                val w = t.webView ?: return@post
+                w.requestFocus()
+                getSystemService(InputMethodManager::class.java)
+                    ?.showSoftInput(w, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
     private var barOffTab: Tab? = null
     private val barOff = Runnable { barOffTab?.let { it.bottomBar = 0; if (it === current) updateLift() } }
 
     /**
-     * When a page has its own buttons along the bottom (YouTube's tabs, "Add to cart", cookie
-     * banners), the island springs up to sit just above them, and drops back when they go.
+     * Settle mode: when a page has its own bar along the bottom (YouTube's tabs, a flush chat
+     * input, cookie banners — detected by scroll.js), the web content is inset by that bar's
+     * height so the page sits above the pill and the pill settles into the reserved strip,
+     * instead of the pill jumping up over the page. No bar -> no inset, pill floats as usual.
+     * The inset stays while the keyboard is open (pill strip then sits between page and IME).
      */
     private var liftPx = 0
+    private var barInsetPx = 0
+    private var barInsetAnim: android.animation.ValueAnimator? = null
     private var imeOpen = false
     private fun updateLift() {
+        // While the keyboard is open the viewport is shrunk by the IME, so bar readings are
+        // measured against the wrong height — and animating the inset now would resize the
+        // WebView under the IME (sites blur their editor on every such resize). Freeze the
+        // inset as-is until the keyboard goes away; scroll.js re-reports on the resize back.
+        if (imeOpen) return
         val t = current
-        val on = t != null && !t.isHome && customView == null && !imeOpen && (Prefs.liftFor(t.host) ?: true) && t.bottomBar > 0
-        // page px -> screen px; the gap under the pill (12dp) is already in its margin
+        val on = t != null && !t.isHome && t.internal == null && customView == null && (Prefs.liftFor(t.host) ?: true) && t.bottomBar > 0
+        // page px -> screen px
         val scale = t?.webView?.scale ?: resources.displayMetrics.density
-        val want = if (on) (t!!.bottomBar * scale).toInt() - dp(4) else 0
+        val want = if (on) (t!!.bottomBar * scale).toInt() else 0
         if (want == liftPx) return
         liftPx = want
-        island.spring(Spring.TY, -want.toFloat(), Spring.SOFT, 0.8f)
+        barInsetAnim?.cancel()
+        barInsetAnim = android.animation.ValueAnimator.ofInt(barInsetPx, want).apply {
+            duration = if (want == 0) 180 else 240
+            addUpdateListener {
+                barInsetPx = it.animatedValue as Int
+                applyInsets(insetTop, insetBottom, insetNav)
+            }
+            start()
+        }
     }
 
 
@@ -1970,6 +2034,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
             val uri = req.url
+            if (req.isForMainFrame) t.mainNavUrl = uri.toString()
+            // A genuine tap/link navigation cancels the back-bounce window below: result
+            // links often arrive via a redirect (google.com/goto?...), whose second request
+            // has no gesture flag — without this, tapping a result within 2.5s of Back was
+            // mistaken for a back-landing bounce and sent the tab straight back to Home.
+            if (req.isForMainFrame && req.hasGesture()) t.backAt = 0
             // Back landed on a redirect page that sends us straight on again (or to an app):
             // skip past it instead of looping or asking to open the app.
             if (req.isForMainFrame && !req.hasGesture() && SystemClock.uptimeMillis() - t.backAt < 2500) {
@@ -2016,7 +2086,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             app.ember.browser.ext.Extensions.onPageStarted(t)
             val sameHost = Uri.parse(url).host == t.host
-            t.url = url; t.pageUrl = url
+            t.url = url; t.pageUrl = url; t.mainNavUrl = url
             t.blocked.set(0)
             t.atTop = true
             t.art = null; t.artUrl = null
@@ -2098,6 +2168,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
+            if (req.isForMainFrame) req.url?.toString()?.let { t.mainNavUrl = it }
             app.ember.browser.ext.Extensions.intercept(req, t.incognito)?.let { return it }
             app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito)?.let { return it }
             val r = Adblock.intercept(req, t.pageUrl) ?: return null
@@ -2138,9 +2209,29 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            val errUrl = error.url ?: ""
+            val host = runCatching { Uri.parse(errUrl).host }.getOrNull()
+            // The user already chose "Proceed anyway" for this host: accept and load.
+            if (!host.isNullOrEmpty() && host in sslBypassHosts) { handler.proceed(); return }
             handler.cancel()
-            if (error.url == t.pageUrl && httpsFailed(t, view, error.url)) return
-            if (t === current) errorPage(view, error.url, "Not safe", "This site's security certificate isn't valid, so OSIRIS didn't open it.", "Go back")
+            // SSL errors also fire for subresources (images/scripts/iframes on other hosts with
+            // bad certificates). Those must only block that resource — never replace the page.
+            // (This was the "first open says Not safe, go back and reopen works" bug: the retry
+            // usually hit a cached/blocked subresource. Main-frame-ness is judged against the
+            // latest main-frame request, recorded in shouldInterceptRequest/shouldOverride.)
+            val isMain = sslSameUrl(errUrl, t.mainNavUrl) || sslSameUrl(errUrl, view.url)
+            if (!isMain) return
+            // We upgraded this host http->https ourselves and https is broken: fall back to http.
+            if (httpsFailed(t, view, errUrl)) return
+            if (t !== current) return
+            val what = sslProblemLine(error)
+            errorPage(view, errUrl, "Not safe", "OSIRIS didn't open it. $what", "Go back")
+            island.ask("⚠", "Not secure", "${host ?: errUrl}\n$what\n\nProceed anyway? Your connection won't be private or authenticated.", "Back", "Proceed anyway") { yes ->
+                if (yes) {
+                    host?.let { sslBypassHosts += it }
+                    view.loadUrl(errUrl)
+                }
+            }
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {

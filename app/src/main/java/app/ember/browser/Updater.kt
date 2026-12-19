@@ -11,6 +11,7 @@ import android.app.job.JobService
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
+import android.content.pm.ApplicationInfo
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.core.content.FileProvider
@@ -37,6 +38,20 @@ object Updater {
     fun installedVersion(c: Context): String =
         runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() ?: "0"
 
+    /**
+     * Dev builds never check for updates: they carry a different applicationId (".dev") and a
+     * "-dev" versionName, so offering the release APK would install a second, separate app —
+     * and semver (release > prerelease) makes a dev build of the current version look outdated.
+     */
+    fun shouldCheck(packageName: String, debuggable: Boolean, versionName: String): Boolean =
+        !debuggable && !packageName.endsWith(".dev") && !versionName.contains("-dev")
+
+    fun shouldCheck(c: Context): Boolean = shouldCheck(
+        c.packageName,
+        c.applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0,
+        installedVersion(c),
+    )
+
     /** a > b for dotted versions ("0.10.0" > "0.9.1", release > prerelease). */
     fun isNewer(a: String, b: String): Boolean {
         fun parse(v: String): Pair<List<Int>, String> {
@@ -55,7 +70,9 @@ object Updater {
     }
 
     /** Latest release if it's newer than what's installed. Blocking: call off the main thread. */
-    fun check(c: Context): Release? = runCatching {
+    fun check(c: Context): Release? {
+        if (!shouldCheck(c)) return null
+        return runCatching {
         val conn = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
         conn.connectTimeout = 8000; conn.readTimeout = 8000
         conn.setRequestProperty("Accept", "application/vnd.github+json")
@@ -72,7 +89,8 @@ object Updater {
             ?: names.firstOrNull { it.getString("name").contains("universal") }
             ?: return null
         Release(version, o.optString("body"), pick.getString("browser_download_url"), pick.optLong("size"))
-    }.getOrNull()
+        }.getOrNull()
+    }
 
     /** Download into the cache. progress: 0..1. Blocking. */
     fun download(c: Context, r: Release, progress: (Float) -> Unit): File? = runCatching {

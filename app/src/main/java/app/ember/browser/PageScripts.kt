@@ -27,6 +27,7 @@ object PageScripts {
     val AB = name()
     val MEDIA = name()
     val SCROLL = name()
+    val FOCUS = name()
     /** Fixed name: home.html is ours and reads it directly; removed from every other page. */
     const val HOME = "__emberHome"
     val DL = name()
@@ -43,8 +44,8 @@ object PageScripts {
         fun asset(n: String) = c.assets.open(n).bufferedReader().use { it.readText() }
         paper = asset("paper.js")
         main = """(function(){var w=window;if(w['$RAN'])return;try{Object.defineProperty(w,'$RAN',{value:1})}catch(e){}
-var __emberAb=w['$AB'],__emberMedia=w['$MEDIA'],__emberScroll=w['$SCROLL'],__emberToggleKey='$TOGGLE';
-try{delete w['$AB'];delete w['$MEDIA'];delete w['$SCROLL'];
+var __emberAb=w['$AB'],__emberMedia=w['$MEDIA'],__emberScroll=w['$SCROLL'],__emberFocus=w['$FOCUS'],__emberToggleKey='$TOGGLE';
+try{delete w['$AB'];delete w['$MEDIA'];delete w['$SCROLL'];delete w['$FOCUS'];
 if(location.href.indexOf('file:///android_asset/')!==0)delete w['$HOME']}catch(e){}
 // Names pages give downloads (<a download="…">), also for links that are never in the page (FileSaver.js).
 try{var dn=Object.create(null);Object.defineProperty(w,'${DL}n',{value:function(u){return dn[u]||''}});
