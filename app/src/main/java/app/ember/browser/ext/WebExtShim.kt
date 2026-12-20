@@ -119,7 +119,15 @@ object WebExtShim {
   const _CTX = "$ctxEsc";
   const _MANIFEST = (function(){ try { return JSON.parse("${jsEsc(manifestJson)}"); } catch(_) { return {}; } })();
   const _LOCALES = $locObj;
-  const _FK = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const _FK = (function(){
+    try {
+      const b = new Uint8Array(12);
+      crypto.getRandomValues(b);
+      return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    } catch (_) {
+      return Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+  })();
   let _seq = 1;
   const _pending = new Map();
   const _ports = new Map();
@@ -299,6 +307,10 @@ object WebExtShim {
       if (typeof extIdOrMsg === 'string' && extIdOrMsg === _ID) {
         msg = msgOrCb;
         cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+      } else if (typeof extIdOrMsg === 'string' && typeof msgOrCb !== 'function' && msgOrCb !== undefined) {
+        const errP = Promise.reject(new Error('Cross-extension messaging is not supported'));
+        const fcb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
+        return _withCb(errP, typeof fcb === 'function' ? () => fcb(undefined) : undefined);
       } else if (typeof msgOrCb !== 'function' && typeof optsOrCb === 'function') {
         cb = optsOrCb;
       }
@@ -432,8 +444,8 @@ object WebExtShim {
       if (v === undefined) return '';
       if (subs !== undefined) {
         const arr = Array.isArray(subs) ? subs : [subs];
-        for (let i = 0; i < arr.length; i++) {
-          v = v.replace(new RegExp('\\$' + (i + 1), 'g'), String(arr[i]));
+        for (let i = arr.length - 1; i >= 0; i--) {
+          v = v.replace(new RegExp('\\$' + (i + 1) + '(?![0-9])', 'g'), () => String(arr[i]));
         }
       }
       return v;
@@ -450,7 +462,7 @@ object WebExtShim {
       return _withCb(_rpc('wx.tabs.create', createProps || {}), cb);
     },
     update(tabId, props, cb) {
-      if (typeof tabId === 'object') { cb = props; props = tabId; }
+      if (typeof tabId === 'object' && tabId !== null) { cb = props; props = tabId; tabId = null; }
       return _withCb(Promise.resolve({ id: tabId || 1, url: props && props.url }), cb);
     },
     reload(tabId, props, cb) {
@@ -597,17 +609,28 @@ object WebExtShim {
           Object.assign(hdrs, opts.headers);
         }
       }
-      const bodyStr = opts.body != null ? String(opts.body) : null;
+      let bodyStr = null;
+      if (opts.body != null) {
+        if (typeof opts.body === 'string') bodyStr = opts.body;
+        else if (typeof URLSearchParams !== 'undefined' && opts.body instanceof URLSearchParams) bodyStr = opts.body.toString();
+        else if (opts.body instanceof ArrayBuffer || ArrayBuffer.isView(opts.body)) {
+          const view = opts.body instanceof ArrayBuffer ? new Uint8Array(opts.body) : new Uint8Array(opts.body.buffer, opts.body.byteOffset, opts.body.byteLength);
+          bodyStr = new TextDecoder('latin1').decode(view);
+        } else bodyStr = String(opts.body);
+      }
       return _rpc('wx.http.fetch', {
         url: absUrl,
         method: (opts.method || 'GET').toUpperCase(),
         headers: hdrs,
         body: bodyStr
       }).then(res => {
+        const st = res.status || 200;
+        const nullBody = st === 101 || st === 204 || st === 205 || st === 304;
+        if (nullBody) return new Response(null, { status: st, statusText: res.statusText || '', headers: res.headers || {} });
         const bin = atob(res.bodyBase64 || '');
         const bytes = new Uint8Array(bin.length);
         for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        return new Response(bytes, { status: res.status || 200, statusText: res.statusText || '', headers: res.headers || {} });
+        return new Response(bytes, { status: st, statusText: res.statusText || '', headers: res.headers || {} });
       });
     }
     return _origFetch(input, init);

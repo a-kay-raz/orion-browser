@@ -47,11 +47,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private val extMain = android.os.Handler(android.os.Looper.getMainLooper())
     private val onStatus: () -> Unit = { if (visible && !act.isFinishing && !act.isDestroyed) build() }
 
-    // tile colours, One UI-ish
-    private val BLUE = 0xFF3E82F7.toInt(); private val GREEN = 0xFF34B35B.toInt(); private val ORANGE = 0xFFF5862D.toInt()
-    private val PURPLE = 0xFF8C62F2.toInt(); private val RED = 0xFFF0503F.toInt(); private val GREY = 0xFF8A8A92.toInt()
-    private val TEAL = 0xFF1FA9B8.toInt(); private val PINK = 0xFFE9548E.toInt(); private val YELLOW = 0xFFE8A92A.toInt()
-
+    // Keep only the unused-free palette slots; baseRow renders neutral graphite tiles.
     override fun create() {
         c = Kit.Colors(this)
         val frame = FrameLayout(this).apply { background = c.background() }
@@ -97,16 +93,16 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         })
 
         section()
-        row(R.drawable.ic_palette, PURPLE, "Theme", Prefs.theme.label) { pickTheme() }
-        toggle(R.drawable.ic_reader, ORANGE, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
-        toggle(R.drawable.ic_play, ORANGE, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
-        toggle(R.drawable.ic_moon, GREY, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it }
-        toggle(R.drawable.ic_fullscreen, GREY, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }
+        row(R.drawable.ic_palette, "Theme", Prefs.theme.label) { pickTheme() }
+        toggle(R.drawable.ic_reader, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
+        toggle(R.drawable.ic_play, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
+        toggle(R.drawable.ic_moon, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it }
+        toggle(R.drawable.ic_fullscreen, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }
 
         section()
-        row(R.drawable.ic_search, BLUE, "Search engine", Prefs.searchEngine.label) { pickEngine() }
-        toggle(R.drawable.ic_sparkles, TEAL, "Search suggestions", Prefs.searchSuggestions) { Prefs.searchSuggestions = it }
-        row(R.drawable.ic_phone, ORANGE, "User client", UserClient.Preset.fromId(Prefs.userClientId).label) {
+        row(R.drawable.ic_search, "Search engine", Prefs.searchEngine.label) { pickEngine() }
+        toggle(R.drawable.ic_sparkles, "Search suggestions", Prefs.searchSuggestions) { Prefs.searchSuggestions = it }
+        row(R.drawable.ic_phone, "User client", UserClient.Preset.fromId(Prefs.userClientId).label) {
             UserClient.openPickerSheet(act, null) { _, _ ->
                 build()
                 (act as? BrowserActivity)?.applyGlobalUserClient()
@@ -114,20 +110,20 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         }
 
         section()
-        toggle(R.drawable.ic_shield, GREEN, "Block ads & trackers", Prefs.adblockEnabled) { Prefs.adblockEnabled = it }
-        toggle(R.drawable.ic_cookie, YELLOW, "Hide cookie banners", Prefs.hideCookieBanners) { Prefs.hideCookieBanners = it; Adblock.update() }
-        toggle(R.drawable.ic_lock, BLUE, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
-        toggle(R.drawable.ic_eye_off, PURPLE, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
-        row(R.drawable.ic_key, BLUE, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
-        row(R.drawable.ic_extensions, TEAL, "Extensions", extSummary()) { (act as? BrowserActivity)?.openExtStore() ?: openExtensions() }
-        row(R.drawable.ic_refresh, GREEN, "Filter lists", listsStatus()) { Adblock.update(); build(); toast("Updating filter lists…") }
-        row(R.drawable.ic_trash, RED, "Clear browsing data", null) { clearData() }
+        toggle(R.drawable.ic_shield, "Block ads & trackers", Prefs.adblockEnabled) { Prefs.adblockEnabled = it }
+        toggle(R.drawable.ic_cookie, "Hide cookie banners", Prefs.hideCookieBanners) { Prefs.hideCookieBanners = it; Adblock.update() }
+        toggle(R.drawable.ic_lock, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
+        toggle(R.drawable.ic_eye_off, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
+        row(R.drawable.ic_key, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
+        row(R.drawable.ic_extensions, "Extensions", extSummary()) { (act as? BrowserActivity)?.openExtStore() ?: openExtensions() }
+        row(R.drawable.ic_refresh, "Filter lists", listsStatus()) { Adblock.update(); build(); toast("Updating filter lists…") }
+        row(R.drawable.ic_trash, "Clear browsing data", null) { clearData() }
 
         section()
-        toggle(R.drawable.ic_home, ORANGE, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
-        toggle(R.drawable.ic_tabs, TEAL, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
-        row(R.drawable.ic_app, BLUE, "Default browser", null) { makeDefault() }
-        row(R.drawable.ic_download, GREEN, "Updates", if (Prefs.updateNotify) "Notify me" else "Off") { pickUpdates() }
+        toggle(R.drawable.ic_home, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
+        toggle(R.drawable.ic_tabs, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
+        row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
+        row(R.drawable.ic_download, "Updates", if (Prefs.updateNotify) "Notify me" else "Off") { pickUpdates() }
 
         // about: the OSIRIS mark, then one quiet line
         col.addView(Kit.text(this, "OSIRIS", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
@@ -196,10 +192,10 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         col.addView(group, LinearLayout.LayoutParams(-1, -2).apply { marginStart = dpi(14f); marginEnd = dpi(14f); topMargin = dpi(14f) })
     }
 
-    private fun baseRow(icon: Int, tint: Int, title: String): LinearLayout {
+    private fun baseRow(icon: Int, title: String): LinearLayout {
         val g = group!!
         if (g.childCount > 0) g.addView(View(this).apply { setBackgroundColor(c.line) },
-            LinearLayout.LayoutParams(-1, 1).apply { marginStart = dpi(72f); marginEnd = dpi(18f) })
+            LinearLayout.LayoutParams(-1, dpi(1f)).apply { marginStart = dpi(72f); marginEnd = dpi(18f) })
         val r = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = dpi(60f)
             setPadding(dpi(16f), dpi(6f), dpi(14f), dpi(6f))
@@ -213,15 +209,17 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         return r
     }
 
-    private fun row(icon: Int, tint: Int, title: String, value: String?, onClick: () -> Unit) {
-        val r = baseRow(icon, tint, title)
-        if (!value.isNullOrEmpty()) r.addView(Kit.text(this, value, 14.5f, c.soft).apply { setPadding(0, 0, dpi(6f), 0) })
+    private fun row(icon: Int, title: String, value: String?, onClick: () -> Unit) {
+        val r = baseRow(icon, title)
+        if (!value.isNullOrEmpty()) r.addView(Kit.text(this, value, 14.5f, c.soft).apply {
+            maxWidth = dpi(140f); setPadding(0, 0, dpi(6f), 0)
+        })
         r.addView(Kit.icon(this, R.drawable.ic_chevron_right, c.soft, 17f))
         r.setOnClickListener { Haptics.tap(it); onClick() }
     }
 
-    private fun toggle(icon: Int, tint: Int, title: String, value: Boolean, onChange: (Boolean) -> Unit) {
-        val r = baseRow(icon, tint, title)
+    private fun toggle(icon: Int, title: String, value: Boolean, onChange: (Boolean) -> Unit) {
+        val r = baseRow(icon, title)
         val sw = OSwitch(this, value, Kit.sky()[1], c.raised)
         sw.onChange = onChange
         r.addView(sw)
@@ -235,7 +233,8 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val s = Sheet(act, "Theme", "The pill, your tabs and every OSIRIS page follow it")
         Theme.values().forEach { t ->
             val sw = when (t) { Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt(); Theme.PAPER -> 0xFFE9D8B4.toInt() }
-            s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme) {
+            val fg = if (t == Theme.BLACK) Color.WHITE else 0xFF111113.toInt()
+            s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme, iconTint = fg) {
                 if (t != Prefs.theme) { Prefs.theme = t; EmberApp.applyTheme(this); host.screenThemeChanged() }
             }
         }
@@ -257,18 +256,16 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     }
 
     private fun customEngine() {
-        val input = EditText(this).apply {
-            hint = "https://example.com/search?q=%s"; setText(Prefs.customSearch); setSingleLine()
+        val input = Kit.editText(this, "https://example.com/search?q=%s", Prefs.customSearch, 15f, c.ink, c.soft).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setTextColor(c.ink); setHintTextColor(c.soft); textSize = 15f
             background = rounded(c.raised, dp(18f)); setPadding(dpi(16f), 0, dpi(16f), 0)
         }
         Sheet(act, "Custom search", "Use %s where the search words go")
             .add(input, LinearLayout.LayoutParams(-1, dpi(52f)).apply { setMargins(dpi(16f), dpi(8f), dpi(16f), 0) })
             .buttons("Cancel", "Save") {
                 val v = input.text.toString().trim()
-                if (v.contains("%s")) { Prefs.customSearch = v; Prefs.searchEngine = SearchEngine.CUSTOM; build() }
-                else toast("The address needs %s")
+                if (Prefs.isValidCustomSearch(v)) { Prefs.customSearch = v; Prefs.searchEngine = SearchEngine.CUSTOM; build() }
+                else toast("Use an http(s):// address with %s")
             }.show()
     }
 
@@ -279,9 +276,9 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             .check("Cookies & site data", checked[1]) { checked[1] = it }
             .check("Cache", checked[2]) { checked[2] = it }
             .buttons("Cancel", "Clear") {
-                if (checked[0]) Db.clearHistory()
+                if (checked[0]) Thread { Db.clearHistory() }.start()
                 if (checked[1]) { CookieManager.getInstance().apply { removeAllCookies(null); flush() }; WebStorage.getInstance().deleteAllData() }
-                if (checked[2]) WebView(this).apply { clearCache(true); destroy() }
+                if (checked[2]) runCatching { WebView(this).apply { clearCache(true); destroy() } }
                 toast("Cleared")
             }.show()
     }
@@ -290,10 +287,10 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun makeDefault() {
         if (Build.VERSION.SDK_INT >= 29) {
             val rm = getSystemService(RoleManager::class.java)
-            if (rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
                 startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER), 1); return
             }
-            if (rm.isRoleHeld(RoleManager.ROLE_BROWSER)) { toast("OSIRIS is already your default browser"); return }
+            if (rm != null && rm.isRoleHeld(RoleManager.ROLE_BROWSER)) { toast("OSIRIS is already your default browser"); return }
         }
         runCatching { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
     }

@@ -73,9 +73,17 @@ class FunkyText(ctx: Context) : TextView(ctx) {
     private fun buildOutline() {
         contours.clear(); lengths.clear(); total = 0f
         val p = paint
-        val str = shown.toString()
-        // where TextView really puts the line (works for centred or left text)
         val l = layout
+        val raw = shown.toString()
+        val str = if (l != null && l.lineCount > 0) {
+            val end = l.getLineEnd(0)
+            val ellip = l.getEllipsisCount(0)
+            if (ellip > 0) {
+                val start = l.getLineStart(0)
+                val ellStart = (start + l.getEllipsisStart(0)).coerceIn(start, raw.length)
+                raw.substring(start, ellStart) + "…"
+            } else raw.substring(l.getLineStart(0).coerceAtLeast(0), end.coerceAtMost(raw.length))
+        } else raw
         if (l != null) {
             ox = totalPaddingLeft + l.getLineLeft(0)
             oy = extendedPaddingTop + l.getLineBaseline(0).toFloat() + if (gravity and android.view.Gravity.VERTICAL_GRAVITY_MASK == android.view.Gravity.CENTER_VERTICAL)
@@ -110,7 +118,7 @@ class FunkyText(ctx: Context) : TextView(ctx) {
         if (reach <= 0f) return
         pen.color = col; pen.strokeWidth = textSize * 0.055f
         pen.alpha = (255 * (1f - fill * 0.85f)).toInt()
-        c.save(); c.translate(scrollX + ox, oy)
+        c.save(); c.clipRect(scrollX, 0, scrollX + width, height); c.translate(scrollX + ox, oy)
         var acc = 0f
         for (i in contours.indices) {
             if (acc >= reach) break
@@ -126,19 +134,40 @@ class FunkyText(ctx: Context) : TextView(ctx) {
     // ------------------------------------------------------------------ wave
 
     private fun wave(text: CharSequence) {
-        val n = text.length
+        val raw = text.toString()
+        val starts = ArrayList<Int>(raw.length)
+        val ends = ArrayList<Int>(raw.length)
+        var idx = 0
+        while (idx < raw.length) {
+            val step = Character.charCount(Character.codePointAt(raw, idx))
+            starts.add(idx); ends.add((idx + step).coerceAtMost(raw.length))
+            idx += step
+        }
+        val n = starts.size
+        if (n == 0) return
+        val lastWeights = IntArray(n) { -1 }
+        val s = SpannableString(text)
+        val spans = arrayOfNulls<TypefaceSpan>(n)
         val stagger = 38f; val each = 520f
         val total = each + stagger * (n - 1).coerceAtMost(24)
         anim = ValueAnimator.ofFloat(0f, total).apply {
             duration = total.toLong(); interpolator = LinearInterpolator()
             addUpdateListener { a ->
                 val ms = a.animatedValue as Float
-                val s = SpannableString(text)
+                var changed = false
                 for (i in 0 until n) {
                     val t = ((ms - stagger * i.coerceAtMost(24)) / each).coerceIn(0f, 1f)
-                    s.setSpan(TypefaceSpan(Kit.funky(weightAt(t))), i, i + 1, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                    val w = (weightAt(t) / 50) * 50
+                    if (w != lastWeights[i]) {
+                        lastWeights[i] = w
+                        spans[i]?.let { s.removeSpan(it) }
+                        val sp = TypefaceSpan(Kit.funky(w))
+                        spans[i] = sp
+                        s.setSpan(sp, starts[i], ends[i], Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        changed = true
+                    }
                 }
-                setText(s)
+                if (changed) setText(s)
             }
             addListener(object : AnimatorListenerAdapter() {
                 var cancelled = false

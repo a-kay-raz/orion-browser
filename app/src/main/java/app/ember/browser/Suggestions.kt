@@ -46,6 +46,10 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
             notifyDataSetChanged(); onResult(items); return
         }
         if (q.isBlank()) {
+            if (incognito) {
+                items.clear(); notifyDataSetChanged(); onResult(items)
+                return
+            }
             // Nothing typed yet: recent sites, so the panel is never an empty sheet.
             io.execute {
                 val recent = Db.history("", 40).filter { it.url.startsWith("http") }.distinctBy { it.url }.take(5)
@@ -75,10 +79,24 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
     private fun fetchRemote(q: String): List<String> = runCatching {
         val tpl = Prefs.searchEngine.suggest.ifBlank { return emptyList() }
         val c = URL(tpl.replace("%s", URLEncoder.encode(q, "UTF-8"))).openConnection() as HttpURLConnection
-        c.connectTimeout = 3000; c.readTimeout = 3000
-        val body = c.inputStream.bufferedReader().use { it.readText() }
-        val arr = org.json.JSONArray(body).getJSONArray(1)
-        List(arr.length()) { arr.getString(it) }
+        try {
+            c.connectTimeout = 3000; c.readTimeout = 3000
+            val out = java.io.ByteArrayOutputStream()
+            val buf = ByteArray(4096)
+            var total = 0
+            c.inputStream.use { inp ->
+                while (true) {
+                    val n = inp.read(buf); if (n < 0) break
+                    total += n; if (total > 256 * 1024) return emptyList()
+                    out.write(buf, 0, n)
+                }
+            }
+            val body = out.toString(Charsets.UTF_8.name())
+            val arr = org.json.JSONArray(body).getJSONArray(1)
+            List(arr.length()) { arr.getString(it) }
+        } finally {
+            c.disconnect()
+        }
     }.getOrDefault(emptyList())
 
     fun destroy() {

@@ -166,18 +166,20 @@ class ExtStoreScreen(
         top.addView(titleCol, LinearLayout.LayoutParams(0, -2, 1f))
         instChip = Kit.text(this, installedLabel(), 12.5f, c.ink, Kit.BOLD).apply {
             gravity = Gravity.CENTER
-            setPadding(dpi(12f), 0, dpi(12f), 0)
+            minimumHeight = dpi(34f)
+            setPadding(dpi(12f), dpi(6f), dpi(12f), dpi(6f))
             Kit.pressable(this)
             setOnClickListener {
                 Haptics.tap(it)
                 selectTab(if (activeTab == TAB_INSTALLED) TAB_ALL else TAB_INSTALLED)
             }
         }
-        top.addView(instChip, LinearLayout.LayoutParams(-2, dpi(34f)).apply { marginEnd = dpi(8f) })
+        top.addView(instChip, LinearLayout.LayoutParams(-2, -2).apply { marginEnd = dpi(8f) })
         val importBtn = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL
+            minimumHeight = dpi(34f)
             background = rounded(c.raised, dp(17f))
-            setPadding(dpi(11f), 0, dpi(12f), 0)
+            setPadding(dpi(11f), dpi(6f), dpi(12f), dpi(6f))
             Kit.pressable(this)
             addView(Kit.icon(this@ExtStoreScreen, R.drawable.ic_plus, c.ink, 14f))
             addView(Kit.text(this@ExtStoreScreen, "Import", 12.5f, c.ink, Kit.BOLD).apply { setPadding(dpi(5f), 0, 0, 0) })
@@ -186,7 +188,7 @@ class ExtStoreScreen(
                 startActivityForResult(ExtUi.buildImportIntent(), REQ_IMPORT)
             }
         }
-        top.addView(importBtn, LinearLayout.LayoutParams(-2, dpi(34f)))
+        top.addView(importBtn, LinearLayout.LayoutParams(-2, -2))
         root.addView(top)
 
         // Store provider tabs: anchored editorial strip with sliding store-accent bar & inline counts
@@ -239,10 +241,10 @@ class ExtStoreScreen(
         statusStrip.addView(statusText, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dpi(8f) })
 
         infoBtn = makeStatusIcon(R.drawable.ic_info, "How the store works") { Haptics.tap(it); showHelpSheet() }
-        statusStrip.addView(infoBtn, LinearLayout.LayoutParams(dpi(28f), dpi(28f)).apply { marginEnd = dpi(6f) })
+        statusStrip.addView(infoBtn, LinearLayout.LayoutParams(dpi(36f), dpi(36f)).apply { marginEnd = dpi(4f) })
 
         refreshBtn = makeStatusIcon(R.drawable.ic_reload, "Refresh results") { Haptics.tap(it); loadAllStores() }
-        statusStrip.addView(refreshBtn, LinearLayout.LayoutParams(dpi(28f), dpi(28f)).apply { marginEnd = dpi(6f) })
+        statusStrip.addView(refreshBtn, LinearLayout.LayoutParams(dpi(36f), dpi(36f)).apply { marginEnd = dpi(4f) })
 
         modeToggle = LinearLayout(this).apply {
             background = rounded(c.raised, dp(14f))
@@ -266,6 +268,12 @@ class ExtStoreScreen(
             setFadingEdgeLength(dpi(18f))
             setPadding(dpi(12f), 0, dpi(12f), 0)
             clipToPadding = false
+            setOnScrollChangeListener { _, _, _, _, _ ->
+                if (::search.isInitialized && search.hasFocus()) {
+                    search.clearFocus()
+                    getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(search.windowToken, 0)
+                }
+            }
         }
         feedCol = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -346,6 +354,7 @@ class ExtStoreScreen(
         }
         field.addView(search, LinearLayout.LayoutParams(0, -1, 1f))
         clearSearchBtn = Kit.icon(this, R.drawable.ic_close, c.soft, 18f).apply {
+            contentDescription = "Clear search"
             visibility = if (search.text.isNullOrEmpty()) View.GONE else View.VISIBLE
             setPadding(dpi(6f), dpi(6f), dpi(6f), dpi(6f))
             Kit.pressable(this)
@@ -355,7 +364,7 @@ class ExtStoreScreen(
                 submitSearch("")
             }
         }
-        field.addView(clearSearchBtn, LinearLayout.LayoutParams(dpi(30f), dpi(30f)))
+        field.addView(clearSearchBtn, LinearLayout.LayoutParams(dpi(40f), dpi(40f)))
         search.addTextChangedListener(object : TextWatcher {
             override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
             override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
@@ -492,6 +501,7 @@ class ExtStoreScreen(
                 notBakedGate.visibility = View.GONE
             }.start()
         } else {
+            stopSkeletonPulse()
             notBakedGate.alpha = 0f
             notBakedGate.visibility = View.VISIBLE
             notBakedGate.animate().alpha(1f).setDuration(220).setInterpolator(Kit.EASE).start()
@@ -522,7 +532,16 @@ class ExtStoreScreen(
         storeViews.forEach { it?.onPause() }
     }
 
+    private fun runIo(task: () -> Unit) {
+        if (act.isDestroyed || io.isShutdown) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
+
     override fun onDestroy() {
+        searchGen.incrementAndGet()
         stopSkeletonPulse()
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
@@ -609,12 +628,12 @@ class ExtStoreScreen(
         // Store 1 (UserStyles): fast direct SSR fetch, falling back to WebView DOM if empty
         val uswUrl = urlFor(StoreKey.USERSTYLES, q, site)
         storeUrls[1] = uswUrl
-        storeViews[1]?.loadUrl(uswUrl)
-        io.execute {
+        if (webMode[1]) storeViews[1]?.loadUrl(uswUrl)
+        runIo {
             val html = fetchHttpsText(uswUrl, "text/html,application/xhtml+xml", mobileUa = true)
             val parsed = if (html != null) ExtStoreParser.parseUserStylesHtml(html) else emptyList()
             main.post {
-                if (gen != searchGen.get()) return@post
+                if (gen != searchGen.get() || act.isFinishing || act.isDestroyed) return@post
                 if (parsed.isNotEmpty()) {
                     storeLoading[1] = false
                     storeItems[1] = parsed
@@ -633,8 +652,8 @@ class ExtStoreScreen(
         // Store 3 (GitHub): fetch via official REST Search API in background (fast, clean JSON)
         val ghSearchUrl = urlFor(StoreKey.GITHUB, q, site)
         storeUrls[3] = ghSearchUrl
-        storeViews[3]?.loadUrl(ghSearchUrl)
-        io.execute {
+        if (webMode[3]) storeViews[3]?.loadUrl(ghSearchUrl)
+        runIo {
             val ghQuery = if (q.isNotEmpty()) "$q userscript" else "userscript"
             val apiUrl = "https://api.github.com/search/repositories?q=${Uri.encode(ghQuery)}&sort=stars&per_page=20"
             val body = fetchHttpsText(apiUrl, "application/vnd.github+json")
@@ -652,8 +671,8 @@ class ExtStoreScreen(
         // Store 4 (Firefox Add-ons / AMO): direct public v5 REST JSON search with 1-tap .xpi install
         val amoPageUrl = urlFor(StoreKey.AMO, q, site)
         storeUrls[4] = amoPageUrl
-        storeViews[4]?.loadUrl(amoPageUrl)
-        io.execute {
+        if (webMode[4]) storeViews[4]?.loadUrl(amoPageUrl)
+        runIo {
             val apiUrl = if (q.isNotEmpty()) {
                 "https://addons.mozilla.org/api/v5/addons/search/?q=${Uri.encode(q)}&type=extension&page_size=40&sort=users"
             } else {
@@ -674,8 +693,8 @@ class ExtStoreScreen(
         // Store 5 (Chrome Web Store): SSR HTML cards with direct CRX3 install + live WebView fallback
         val cwsUrl = urlFor(StoreKey.CWS, q, site)
         storeUrls[5] = cwsUrl
-        storeViews[5]?.loadUrl(cwsUrl)
-        io.execute {
+        if (webMode[5]) storeViews[5]?.loadUrl(cwsUrl)
+        runIo {
             val body = fetchHttpsText(cwsUrl, "text/html,application/xhtml+xml", desktopUa = true)
             val parsed = if (body != null) ExtStoreParser.parseCwsHtml(body) else emptyList()
             main.post {
@@ -694,6 +713,10 @@ class ExtStoreScreen(
     }
 
     private fun selectTab(tabIdx: Int) {
+        if (::search.isInitialized && search.hasFocus()) {
+            search.clearFocus()
+            getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(search.windowToken, 0)
+        }
         activeTab = tabIdx
         updateTabChips(animateIndicator = true)
         if (tabIdx in 0..STORE_COUNT) {
@@ -922,8 +945,15 @@ class ExtStoreScreen(
 
                 override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                     val u = req.url?.toString() ?: return false
+                    if (req.isForMainFrame && !u.startsWith("https://", ignoreCase = true)) {
+                        return true
+                    }
                     if (req.isForMainFrame && (ExtMeta.isUserScriptUrl(u) || WebExtPkg.isPackageName(u))) {
-                        (act as? BrowserActivity)?.installExtensionFromStore(u)
+                        if (ExtStoreParser.isAllowedStoreUrl(STORES[idx], u)) {
+                            (act as? BrowserActivity)?.installExtensionFromStore(u)
+                        } else {
+                            toast("Blocked untrusted extension link")
+                        }
                         return true
                     }
                     if (req.isForMainFrame && STORES[idx] == StoreKey.CWS) {
@@ -1177,15 +1207,16 @@ class ExtStoreScreen(
 
         val pageBtn = Kit.text(this, "Page", 12.5f, c.ink, Kit.BOLD).apply {
             gravity = Gravity.CENTER
+            minimumHeight = dpi(34f)
             background = rounded(c.raised, dp(17f))
-            setPadding(dpi(14f), 0, dpi(14f), 0)
+            setPadding(dpi(14f), dpi(6f), dpi(14f), dpi(6f))
             Kit.pressable(this)
             setOnClickListener {
                 Haptics.tap(it)
                 openItemInWeb(item)
             }
         }
-        footer.addView(pageBtn, LinearLayout.LayoutParams(-2, dpi(34f)))
+        footer.addView(pageBtn, LinearLayout.LayoutParams(-2, -2))
 
         val existing = findMatchingInstalled(item, installed)
         val actionLabel = when {
@@ -1208,8 +1239,9 @@ class ExtStoreScreen(
 
         val installBtn = Kit.text(this, actionLabel, 12.5f, installFg, Kit.BOLD).apply {
             gravity = Gravity.CENTER
+            minimumHeight = dpi(34f)
             background = rounded(installBg, dp(17f))
-            setPadding(dpi(16f), 0, dpi(16f), 0)
+            setPadding(dpi(16f), dpi(6f), dpi(16f), dpi(6f))
             Kit.pressable(this)
             setOnClickListener { btn ->
                 Haptics.tap(btn)
@@ -1256,6 +1288,10 @@ class ExtStoreScreen(
     }
 
     private fun openItemInWeb(item: StoreItem) {
+        if (!ExtStoreParser.isAllowedStoreUrl(item.store, item.pageUrl)) {
+            toast("Blocked untrusted store URL")
+            return
+        }
         val sIdx = STORES.indexOf(item.store)
         if (sIdx !in 0 until STORE_COUNT) return
         val w = ensureStoreWebView(sIdx)
@@ -1267,13 +1303,13 @@ class ExtStoreScreen(
     }
 
     private fun resolveAndInstallGitHub(btn: TextView, item: StoreItem) {
-        if (item.fullName.isBlank()) {
+        if (!ExtStoreParser.isValidGitHubRepo(item.fullName)) {
             openItemInWeb(item)
             return
         }
         btn.isEnabled = false
         btn.text = "Checking…"
-        io.execute {
+        runIo {
             val json = fetchHttpsText(
                 "https://api.github.com/repos/${item.fullName}/contents",
                 "application/vnd.github+json",
@@ -1415,8 +1451,9 @@ class ExtStoreScreen(
     private fun pillButton(label: String, primary: Boolean, onClick: () -> Unit): TextView =
         Kit.text(this, label, 13f, if (primary) c.onAccent else c.ink, Kit.BOLD).apply {
             gravity = Gravity.CENTER
+            minimumHeight = dpi(38f)
             background = rounded(if (primary) c.accent else c.raised, dp(19f))
-            setPadding(dpi(20f), 0, dpi(20f), 0)
+            setPadding(dpi(20f), dpi(8f), dpi(20f), dpi(8f))
             Kit.pressable(this)
             setOnClickListener { Haptics.tap(it); onClick() }
         }
@@ -1437,7 +1474,7 @@ class ExtStoreScreen(
         }.apply { layoutParams = LinearLayout.LayoutParams(-1, -2).apply { bottomMargin = dpi(10f) } }
 
     private fun updateProgress() {
-        val showWeb = activeTab in 1..STORE_COUNT && (webMode[activeTab - 1] || STORES[activeTab - 1] == StoreKey.CWS)
+        val showWeb = activeTab in 1..STORE_COUNT && webMode[activeTab - 1]
         val p = if (showWeb) storeProgress[activeTab - 1] else 100
         if (p in 1..99) {
             progressBar.visibility = View.VISIBLE
@@ -1635,21 +1672,43 @@ class ExtStoreScreen(
     }
 
     private fun fetchHttpsText(url: String, accept: String, mobileUa: Boolean = false, desktopUa: Boolean = false): String? = runCatching {
-        val conn = (URL(url).openConnection() as HttpURLConnection).apply {
-            connectTimeout = 7000
-            readTimeout = 7000
-            setRequestProperty("Accept", accept)
-            setRequestProperty(
-                "User-Agent",
-                when {
-                    desktopUa -> "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
-                    mobileUa -> "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
-                    else -> "Osiris-Browser/1.0"
-                },
-            )
-        }
+        var currentUrl = URL(url)
+        var conn: HttpURLConnection? = null
         try {
-            if (conn.responseCode !in 200..299) return@runCatching null
+            var hops = 0
+            while (true) {
+                if (!currentUrl.protocol.equals("https", ignoreCase = true)) return@runCatching null
+                val host = currentUrl.host ?: return@runCatching null
+                val addrs = java.net.InetAddress.getAllByName(host)
+                if (addrs.isEmpty() || addrs.any { ExtMeta.isBlockedIp(it.address) }) return@runCatching null
+                val next = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 7000
+                    readTimeout = 7000
+                    setRequestProperty("Accept", accept)
+                    setRequestProperty(
+                        "User-Agent",
+                        when {
+                            desktopUa -> "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                            mobileUa -> "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
+                            else -> "Osiris-Browser/1.0"
+                        },
+                    )
+                }
+                val code = next.responseCode
+                if (code in 300..399) {
+                    val loc = next.getHeaderField("Location")
+                    next.disconnect()
+                    if (loc.isNullOrBlank() || ++hops > 5) return@runCatching null
+                    val target = URL(currentUrl, loc)
+                    if (!target.protocol.equals("https", ignoreCase = true)) return@runCatching null
+                    currentUrl = target
+                    continue
+                }
+                conn = next
+                if (code !in 200..299) return@runCatching null
+                break
+            }
             val maxBytes = 4 * 1024 * 1024
             conn.inputStream.use { inp ->
                 val out = java.io.ByteArrayOutputStream()
@@ -1665,7 +1724,7 @@ class ExtStoreScreen(
                 out.toString(Charsets.UTF_8.name())
             }
         } finally {
-            conn.disconnect()
+            conn?.disconnect()
         }
     }.getOrNull()
 

@@ -8,9 +8,8 @@
     '*,*::before,*::after{color:#111!important;background-color:#F1E6CC!important;text-shadow:none!important;box-shadow:none!important}' +
     // icons drawn as a colour through a CSS mask stay as black ink (skip icon fonts so they don't turn into solid boxes)
     'span:empty[style*="mask"],[class*="icon" i]:empty[style*="mask"],[class*="icon" i][style*="mask-image"]{background-color:#111!important}' +
-    // a book's typeface for reading text (icon fonts and code are left alone)
-    'body,p,li,dd,dt,td,th,blockquote,figcaption,article,section,main,h1,h2,h3,h4,h5,h6,label,input,textarea,' +
-    'a:not([class*="icon" i]),span:not([class*="icon" i]):not([class*="symbol" i]):not([class*="material" i]),div:not([class*="icon" i])' +
+    // a book's typeface for reading prose (leave icon fonts, UI spans, and code untouched)
+    'body,p,li,dd,dt,td,th,blockquote,figcaption,h1,h2,h3,h4,h5,h6,label,input,textarea' +
     '{font-family:"Noto Serif",Georgia,"Droid Serif",serif!important}' +
     'h1,h2,h3,h4{letter-spacing:-.01em!important}' +
     'p,li,dd{line-height:1.6!important}' +

@@ -55,22 +55,23 @@ object ExtUi {
         tabs: List<Tab>,
         onChanged: (reloadExtId: String?) -> Unit,
     ) {
-        val desc = ext.row.description.ifBlank { (ext.matches + ext.includes).take(3).joinToString(", ") }
-        val s = Sheet(act, ext.row.name, desc)
-        var enabled = ext.row.enabled
-        var incog = ext.row.incognito
+        val live = Extensions.list().firstOrNull { it.row.id == ext.row.id } ?: ext
+        val desc = live.row.description.ifBlank { (live.matches + live.includes).take(3).joinToString(", ") }
+        val s = Sheet(act, live.row.name, desc)
+        var enabled = live.row.enabled
+        var incog = live.row.incognito
         s.check("Enabled", enabled) { on ->
             enabled = on
-            Extensions.setEnabled(ext.row.id, on)
-            onChanged(ext.row.id)
+            Extensions.setEnabled(live.row.id, on)
+            onChanged(live.row.id)
         }
         s.check("Allow in Incognito", incog) { on ->
             incog = on
-            Extensions.setIncognito(ext.row.id, on)
-            onChanged(ext.row.id)
+            Extensions.setIncognito(live.row.id, on)
+            onChanged(live.row.id)
         }
-        if (ext.kind == "webext") {
-            val (missing, errs) = Extensions.runtimeReport(ext.row.id)
+        if (live.kind == "webext") {
+            val (missing, errs) = Extensions.runtimeReport(live.row.id)
             when {
                 missing.isNotEmpty() || errs.isNotEmpty() -> {
                     val lines = buildList {
@@ -83,14 +84,14 @@ object ExtUi {
                     "Experimental WebExtension · no missing APIs or errors seen yet")
             }
         }
-        if (ext.warnings.isNotEmpty()) {
-            addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), ext.warnings.joinToString("\n"))
+        if (live.warnings.isNotEmpty()) {
+            addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), live.warnings.joinToString("\n"))
         }
         s.option("Remove", "Deletes script and saved extension storage", R.drawable.ic_trash) {
-            Sheet(act, "Remove ${ext.row.name}?", "This removes the script and its stored data.")
+            Sheet(act, "Remove ${live.row.name}?", "This removes the script and its stored data.")
                 .buttons("Cancel", "Remove") {
-                    Extensions.uninstall(ext.row.id)
-                    onChanged(ext.row.id)
+                    Extensions.uninstall(live.row.id)
+                    onChanged(live.row.id)
                 }.show()
         }
         s.show()
@@ -454,17 +455,21 @@ object ExtUi {
                 s.check("Allow in Incognito", allowIncognito) { allowIncognito = it }
                 s.buttons("Cancel", if (preview.existingId != null) "Update" else "Install") {
                     committed = true
-                    io.execute {
-                        val saved = runCatching { Extensions.commitPackageInstall(preview, incognito = allowIncognito) }
-                        main.post {
-                            if (act.isFinishing || act.isDestroyed) return@post
-                            saved.onFailure { onError("Install failed: ${it.message ?: "error"}") }
-                                .onSuccess { ext -> onInstalled(ext) }
+                    if ((io as? java.util.concurrent.ExecutorService)?.isShutdown != true) runCatching {
+                        io.execute {
+                            val saved = runCatching { Extensions.commitPackageInstall(preview, incognito = allowIncognito) }
+                            main.post {
+                                if (act.isFinishing || act.isDestroyed) return@post
+                                saved.onFailure { onError("Install failed: ${it.message ?: "error"}") }
+                                    .onSuccess { ext -> onInstalled(ext) }
+                            }
                         }
                     }
                 }
                 s.onClose {
-                    if (!committed) io.execute { Extensions.discardPackagePreview(preview) }
+                    if (!committed && (io as? java.util.concurrent.ExecutorService)?.isShutdown != true) {
+                        runCatching { io.execute { Extensions.discardPackagePreview(preview) } }
+                    }
                 }
                 s.show()
             }

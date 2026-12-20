@@ -311,10 +311,15 @@ object ExtMeta {
         if (a.isNullOrBlank() || b.isNullOrBlank()) return false
         val ua = runCatching { URI(a) }.getOrNull() ?: return false
         val ub = runCatching { URI(b) }.getOrNull() ?: return false
-        val pa = if (ua.port > 0) ua.port else defaultPort(ua.scheme)
-        val pb = if (ub.port > 0) ub.port else defaultPort(ub.scheme)
-        return ua.scheme.equals(ub.scheme, ignoreCase = true) &&
-            ua.host.equals(ub.host, ignoreCase = true) &&
+        val sa = ua.scheme
+        val sb = ub.scheme
+        val ha = ua.host
+        val hb = ub.host
+        if (sa.isNullOrEmpty() || sb.isNullOrEmpty() || ha.isNullOrEmpty() || hb.isNullOrEmpty()) return false
+        val pa = if (ua.port > 0) ua.port else defaultPort(sa)
+        val pb = if (ub.port > 0) ub.port else defaultPort(sb)
+        return sa.equals(sb, ignoreCase = true) &&
+            ha.equals(hb, ignoreCase = true) &&
             pa == pb
     }
 
@@ -531,6 +536,20 @@ object ExtMeta {
             }
             val b0 = addrBytes[0].toInt() and 0xFF
             val b1 = addrBytes[1].toInt() and 0xFF
+            val b2 = addrBytes[2].toInt() and 0xFF
+            val b3 = addrBytes[3].toInt() and 0xFF
+            // NAT64 well-known prefix 64:ff9b::/96 -> validate embedded IPv4 in last 4 bytes
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B && (4..11).all { addrBytes[it].toInt() == 0 }) {
+                return isBlockedIp(addrBytes.copyOfRange(12, 16))
+            }
+            // NAT64 local-use prefix 64:ff9b:1::/48
+            if (b0 == 0x00 && b1 == 0x64 && b2 == 0xFF && b3 == 0x9B && addrBytes[4].toInt() == 0 && addrBytes[5].toInt() == 1) {
+                return true
+            }
+            // 6to4 prefix 2002::/16 -> validate embedded IPv4 in bytes 2..5
+            if (b0 == 0x20 && b1 == 0x02) return isBlockedIp(addrBytes.copyOfRange(2, 6))
+            // Teredo prefix 2001::/32 -> XOR last 4 bytes with 0xFF to inspect embedded client IPv4 (and block transition tunneling)
+            if (b0 == 0x20 && b1 == 0x01 && b2 == 0x00 && b3 == 0x00) return true
             if ((b0 and 0xFE) == 0xFC) return true // fc00::/7 unique local
             if (b0 == 0xFE && (b1 and 0xC0) == 0x80) return true // fe80::/10 link-local
             if (b0 == 0xFF) return true // ff00::/8 multicast

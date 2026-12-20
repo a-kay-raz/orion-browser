@@ -69,7 +69,7 @@ object Palette {
             }
             Theme.WHITE -> {
                 SOLID = 0xFFFFFFFF.toInt(); BORDER = 0x17000000; RAISED = 0x0F000000
-                INK = 0xFF111113.toInt(); SOFT = 0xFF8E8E93.toInt()
+                INK = 0xFF111113.toInt(); SOFT = 0xFF5E5E66.toInt()
                 WALLET_BG = 0xFFF2F2F4.toInt(); WALLET_INK = 0xFF111113.toInt(); BRACKET = 0x59000000; light = true
                 SOLID_BIG = 0xFFFFFFFF.toInt(); CARD = 0xFF1C1C1E.toInt(); ACCENT = 0xFF2C2C2E.toInt()
             }
@@ -178,6 +178,8 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
     private fun near(a: Int, b: Int) =
         Math.abs(Color.red(a) - Color.red(b)) + Math.abs(Color.green(a) - Color.green(b)) + Math.abs(Color.blue(a) - Color.blue(b)) < 120
 
+    private var customLetterColor: Int? = null
+
     fun set(color: Int, text: String, icon: Bitmap?) {
         // An icon with its own solid background (e.g. Wikipedia's white square) gets a tile of that
         // colour, so the icon melts into the tile instead of sitting in it as a box.
@@ -195,9 +197,9 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         if (img.clipToOutline) img.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, v.width * 0.24f)
         }
-        letter.text = text; letter.setTextColor(Color.WHITE)
+        letter.text = text; letter.setTextColor(customLetterColor ?: Color.WHITE)
         img.setImageBitmap(icon)
-        img.visibility = if (icon != null) VISIBLE else GONE
+        if (icon != null) img.visibility = VISIBLE else img.visibility = GONE
         letter.visibility = if (icon != null) GONE else VISIBLE
         lastIcon = icon
         art.visibility = GONE
@@ -205,7 +207,7 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
 
     /** A white line icon on [color] (downloads, done, prompts). */
     /** The initial's colour (white by default). */
-    fun letterColor(c: Int) { letter.setTextColor(c) }
+    fun letterColor(c: Int) { customLetterColor = c; letter.setTextColor(c) }
 
     fun setIcon(color: Int, res: Int, tint: Int = Color.WHITE) {
         bg.setColor(color)
@@ -237,17 +239,19 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
 class RingView(ctx: Context) : View(ctx) {
     var progress = 0f; set(v) { field = v; invalidate() }
     var glyph = "⬇"; set(v) { field = v; invalidate() }
-    var color = Palette.ACCENT; set(v) { field = v; invalidate() }
+    var color = if (!Palette.light && Palette.ACCENT == 0xFF2C2C2E.toInt()) 0xFFF5F5F7.toInt() else Palette.ACCENT; set(v) { field = v; invalidate() }
     private val track = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val arc = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE; strokeCap = Paint.Cap.ROUND }
-    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.INK; textAlign = Paint.Align.CENTER }
+    private val text = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.INK; textAlign = Paint.Align.CENTER; typeface = Kit.BOLD }
     private val r = RectF()
 
     override fun onDraw(c: Canvas) {
         val s = dp(3.5f)
         track.strokeWidth = s; arc.strokeWidth = s; arc.color = color
-        track.color = Palette.RAISED or 0x10000000; text.color = Palette.INK
-        r.set(s, s, width - s, height - s)
+        track.color = if (Palette.light) 0x1F000000 else 0x26FFFFFF
+        text.color = Palette.INK
+        val inset = s / 2f + dp(0.5f)
+        r.set(inset, inset, width - inset, height - inset)
         c.drawOval(r, track)
         c.drawArc(r, -90f, 360f * progress.coerceIn(0f, 1f), false, arc)
         text.textSize = height * 0.38f
@@ -291,14 +295,22 @@ class BracketView(ctx: Context, private val left: Boolean) : View(ctx) {
 class TopCropImageView(ctx: Context) : ImageView(ctx) {
     init { scaleType = ScaleType.MATRIX }
 
+    private fun updateMatrix() {
+        val d = drawable ?: return
+        if (width > 0 && d.intrinsicWidth > 0) {
+            val s = width.toFloat() / d.intrinsicWidth
+            imageMatrix = Matrix().apply { setScale(s, s) }
+        }
+    }
+
+    override fun setImageDrawable(drawable: android.graphics.drawable.Drawable?) {
+        super.setImageDrawable(drawable)
+        updateMatrix()
+    }
+
     override fun setFrame(l: Int, t: Int, r: Int, b: Int): Boolean {
         val changed = super.setFrame(l, t, r, b)
-        drawable?.let { d ->
-            if (d.intrinsicWidth > 0) {
-                val s = (r - l).toFloat() / d.intrinsicWidth
-                imageMatrix = Matrix().apply { setScale(s, s) }
-            }
-        }
+        updateMatrix()
         return changed
     }
 }
@@ -307,19 +319,24 @@ class TopCropImageView(ctx: Context) : ImageView(ctx) {
 /** A pill that fills from the left with [color]; [animateTo] glides to the new value. */
 class FillView(ctx: Context) : View(ctx) {
     var p = 0f; set(v) { field = v; invalidate() }
-    var color = Palette.ACCENT; set(v) { field = v; invalidate() }
+    var color = if (!Palette.light && Palette.ACCENT == 0xFF2C2C2E.toInt()) 0x33FFFFFF else Palette.ACCENT; set(v) { field = v; invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
-    private val rr = RectF()
     private var anim: android.animation.ValueAnimator? = null
 
     fun animateTo(target: Float) {
-        if (kotlin.math.abs(target - p) < 0.002f) return
+        if (kotlin.math.abs(target - p) < 0.002f) { anim?.cancel(); return }
         anim?.cancel()
         anim = android.animation.ValueAnimator.ofFloat(p, target).apply {
             duration = 260; interpolator = android.view.animation.DecelerateInterpolator()
             addUpdateListener { p = it.animatedValue as Float }
             start()
         }
+    }
+
+    override fun onDetachedFromWindow() {
+        anim?.cancel()
+        anim = null
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(c: Canvas) {

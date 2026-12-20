@@ -45,6 +45,6 @@ addEventListener('resize',onResize,true);
 if(window.visualViewport)visualViewport.addEventListener('resize',onResize,true);
 try{var _blur=HTMLElement.prototype.blur;HTMLElement.prototype.blur=function(){
 var now=Date.now();
-if(tapEl&&this===tapEl&&(now-tapT<2500||(now-tapT<8000&&now-rszT<1500)))return;
+if(tapEl&&this===tapEl&&now-tapT<4000&&now-rszT<800)return;
 return _blur.call(this)}}catch(_){}
 })();

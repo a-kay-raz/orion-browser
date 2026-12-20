@@ -46,8 +46,17 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private lateinit var empty: View
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
-    private val thumbs = HashMap<Long, Bitmap?>()
+    private val thumbs = android.util.LruCache<Long, Bitmap>(64)
+    private val failedThumbs = HashSet<Long>()
     private var loadGen = 0
+
+    private fun runIo(task: () -> Unit) {
+        if (act.isDestroyed || io.isShutdown) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
 
     override fun create() {
         c = Kit.Colors(this)
@@ -88,26 +97,37 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     override fun onShow() { reload() }
     override fun onHide() { loadGen++; main.removeCallbacks(tick) }
-    override fun onDestroy() { loadGen++; main.removeCallbacksAndMessages(null); io.shutdownNow() }
+    override fun onDestroy() { loadGen++; main.removeCallbacksAndMessages(null); io.shutdownNow(); thumbs.evictAll(); failedThumbs.clear() }
 
     private val tick = Runnable { reload() }
 
     private fun reload() {
         val g = ++loadGen
-        io.execute {
+        runIo {
             val list = ArrayList<Item>()
             runCatching {
                 dm.query(DownloadManager.Query()).use { q ->
                     fun col(n: String) = q.getColumnIndex(n)
+                    val idCol = col(DownloadManager.COLUMN_ID)
+                    val statusCol = col(DownloadManager.COLUMN_STATUS)
+                    val titleCol = col(DownloadManager.COLUMN_TITLE)
+                    val sizeCol = col(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                    val doneCol = col(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                    val timeCol = col(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)
+                    val mimeCol = col(DownloadManager.COLUMN_MEDIA_TYPE)
                     val uriCol = col(DownloadManager.COLUMN_URI)
                     while (q.moveToNext()) {
-                        val id = q.getLong(col(DownloadManager.COLUMN_ID))
-                        val status = q.getInt(col(DownloadManager.COLUMN_STATUS))
+                        if (idCol < 0 || statusCol < 0) continue
+                        val id = q.getLong(idCol)
+                        val status = q.getInt(statusCol)
                         list += Item(
-                            id, q.getString(col(DownloadManager.COLUMN_TITLE)) ?: "Download",
-                            q.getLong(col(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)), q.getLong(col(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
-                            status, q.getLong(col(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)),
-                            q.getString(col(DownloadManager.COLUMN_MEDIA_TYPE)) ?: "*/*",
+                            id,
+                            if (titleCol >= 0) q.getString(titleCol) ?: "Download" else "Download",
+                            if (sizeCol >= 0) q.getLong(sizeCol) else 0L,
+                            if (doneCol >= 0) q.getLong(doneCol) else 0L,
+                            status,
+                            if (timeCol >= 0) q.getLong(timeCol) else 0L,
+                            if (mimeCol >= 0) q.getString(mimeCol) ?: "*/*" else "*/*",
                             if (status == DownloadManager.STATUS_SUCCESSFUL) dm.getUriForDownloadedFile(id) else null,
                             if (uriCol >= 0) q.getString(uriCol) else null,
                         )
@@ -130,14 +150,19 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private inner class Cell(ctx: android.content.Context) : FrameLayout(ctx) {
         val pic = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
+        val scrim = View(ctx).apply {
+            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x00000000, 0xB3000000.toInt()))
+            visibility = View.GONE
+        }
         val fill = FillView(ctx)
         val type = Kit.text(ctx, "", 30f, android.graphics.Color.WHITE, Kit.FUNKY).apply { letterSpacing = -0.01f }
         val name = Kit.text(ctx, "", 13f, android.graphics.Color.WHITE, Kit.MEDIUM, lines = 2).apply { ellipsize = TextUtils.TruncateAt.MIDDLE; maxLines = 2 }
-        val meta = Kit.text(ctx, "", 11.5f, 0x99FFFFFF.toInt())
+        val meta = Kit.text(ctx, "", 11.5f, 0xCCFFFFFF.toInt())
         var forId = -1L
         init {
             clipToOutline = true
             addView(pic, LayoutParams(-1, -1))
+            addView(scrim, LayoutParams(-1, -1))
             addView(fill, LayoutParams(-1, -1))
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), dpi(14f), dpi(14f), dpi(14f))
@@ -164,8 +189,8 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val v = cv ?: Cell(this)
         v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (w * 1.05f).toInt())
         val color = typeColor(i)
-        v.background = CardArt(color, i.ext.hashCode(), dp(22f))
-        v.foreground = rounded(0, dp(22f)).apply { setStroke(1, 0x1FFFFFFF) }
+        v.background = CardArt(color, i.ext.hashCode(), dp(22f), cardBase = 0xFF1C1C1E.toInt())
+        v.foreground = rounded(0, dp(22f)).apply { setStroke(dpi(1f), 0x1FFFFFFF) }
         v.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(view: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, view.width, view.height, dp(22f))
         }
@@ -178,7 +203,8 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         v.meta.text = when {
             i.failed -> "Didn't finish · tap to retry"
             i.running -> "${if (i.size > 0) (100 * i.done / i.size) else 0}% · ${Formatter.formatShortFileSize(this, i.done)}"
-            else -> "${Formatter.formatShortFileSize(this, i.size)} · ${DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
+            i.size > 0 -> "${Formatter.formatShortFileSize(this, i.size)} · ${DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
+            else -> DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
         }
         // progress: the card fills with light, like the pill
         v.fill.color = 0x26FFFFFF
@@ -186,23 +212,26 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         // pictures show themselves
         v.forId = i.id
         if (i.mime.startsWith("image/") && i.uri != null) {
-            val cached = thumbs[i.id]
-            if (cached != null) { v.pic.setImageBitmap(cached); v.pic.visibility = View.VISIBLE }
+            val cached = thumbs.get(i.id)
+            if (cached != null) { v.pic.setImageBitmap(cached); v.pic.visibility = View.VISIBLE; v.scrim.visibility = View.VISIBLE }
             else {
-                v.pic.visibility = View.GONE
-                if (!thumbs.containsKey(i.id)) {
-                    thumbs[i.id] = null
-                    io.execute {
+                v.pic.visibility = View.GONE; v.scrim.visibility = View.GONE
+                if (i.id !in failedThumbs) {
+                    failedThumbs += i.id
+                    runIo {
                         val bmp = runCatching {
                             contentResolver.openInputStream(i.uri)?.use { s ->
                                 BitmapFactory.decodeStream(s, null, BitmapFactory.Options().apply { inSampleSize = 4 })
                             }
                         }.getOrNull()
-                        main.post { if (bmp != null) { thumbs[i.id] = bmp; adapter.notifyDataSetChanged() } }
+                        main.post {
+                            if (act.isDestroyed) return@post
+                            if (bmp != null) { failedThumbs.remove(i.id); thumbs.put(i.id, bmp); adapter.notifyDataSetChanged() }
+                        }
                     }
                 }
             }
-        } else v.pic.visibility = View.GONE
+        } else { v.pic.visibility = View.GONE; v.scrim.visibility = View.GONE }
         return v
     }
 

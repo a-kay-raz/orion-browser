@@ -2,7 +2,7 @@
     <color name="bg">#FFFFFF</color>
     <color name="surface">#FFFFFF</color>
     <color name="ink">#1C1C1E</color>
-    <color name="soft">#8E8E93</color>
+    <color name="soft">#5E5E66</color>
     <color name="accent">#2C2C2E</color>
     <color name="field">#F2F2F4</color>
 </resources>

@@ -34,13 +34,14 @@ class Peek(
     top: Int, bottom: Int,
     chips: List<Triple<Int, String, () -> Unit>>,
     private val popupMode: Boolean = false,
+    incognito: Boolean = false,
 ) : FrameLayout(ctx) {
 
     /** 0 dropped, 1 opened as a tab, 2 kept in the background. Called once the card has gone. */
     var onDone: (Int) -> Unit = {}
     var leaving = false; private set
 
-    private val col = Kit.Colors(ctx)
+    private val col = Kit.Colors(ctx, incognito = incognito)
     private val scrim = View(ctx).apply { setBackgroundColor(0x8C000000.toInt()); alpha = 0f }
     private val icon = ImageView(ctx).apply { scaleType = ImageView.ScaleType.FIT_CENTER }
     private val site = Kit.text(ctx, "", 13.5f, col.ink, Kit.FUNKY)
@@ -115,7 +116,7 @@ class Peek(
         addView(scrim, LayoutParams(-1, -1))
         // flipped bottom bar: the site and link actions sit right above the pill in thumb reach
         head.addView(View(ctx).apply { setBackgroundColor((col.ink and 0x00FFFFFF) or 0x1A000000) },
-            LinearLayout.LayoutParams(-1, 1))
+            LinearLayout.LayoutParams(-1, ctx.dp(1f).toInt().coerceAtLeast(1)))
         val row = LinearLayout(ctx).apply { gravity = Gravity.CENTER_VERTICAL; setPadding(ctx.dp(16f).toInt(), ctx.dp(6f).toInt(), ctx.dp(8f).toInt(), ctx.dp(2f).toInt()) }
         row.addView(icon, LinearLayout.LayoutParams(ctx.dp(18f).toInt(), ctx.dp(18f).toInt()).apply { rightMargin = ctx.dp(9f).toInt() })
         row.addView(site, LinearLayout.LayoutParams(0, -2, 1f))
@@ -139,6 +140,17 @@ class Peek(
             setMargins(side, top + ctx.dp(14f).toInt(), side, bottom + ctx.dp(84f).toInt())
         })
         scrim.setOnClickListener { leave(0) }
+    }
+
+    fun updateInsets(top: Int, bottom: Int, left: Int = 0, right: Int = 0) {
+        val lp = card.layoutParams as? LayoutParams ?: return
+        val side = dp(8f).toInt()
+        val l = side + left; val t = top + dp(14f).toInt()
+        val r = side + right; val b = bottom + dp(84f).toInt()
+        if (lp.leftMargin != l || lp.topMargin != t || lp.rightMargin != r || lp.bottomMargin != b) {
+            lp.setMargins(l, t, r, b)
+            card.layoutParams = lp
+        }
     }
 
     fun setSite(icon: Bitmap?, site: String) {
@@ -228,14 +240,21 @@ class Peek(
                     2 -> if (!popupMode) { card.translationX = dx; card.rotation = dx / 40f; card.alpha = 1f - (abs(dx) / w).coerceIn(0f, 0.6f) }
                 }
             }
-            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+            MotionEvent.ACTION_CANCEL -> {
+                intercepting = false; webClaimed = false
+                vt?.recycle(); vt = null
+                card.spring(Spring.TY, 0f); card.spring(Spring.TX, 0f); card.spring(Spring.ROT, 0f)
+                card.spring(Spring.SCALE_X, 1f); card.spring(Spring.SCALE_Y, 1f); card.spring(Spring.ALPHA, 1f)
+                scrim.animate().alpha(1f).setDuration(150).start()
+            }
+            MotionEvent.ACTION_UP -> {
                 intercepting = false; webClaimed = false
                 vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
                 val vx = vt?.xVelocity ?: 0f; val vy = vt?.yVelocity ?: 0f
                 vt?.recycle(); vt = null
                 val fling = dp(750f)
                 when {
-                    axis == 0 && e.actionMasked == MotionEvent.ACTION_UP -> {}
+                    axis == 0 -> {}
                     axis == 1 && (dy > dp(80f) || vy > fling) -> return leave(0, vy)
                     !popupMode && axis == 1 && (dy < -dp(56f) || vy < -fling) -> return leave(1)
                     !popupMode && axis == 2 && (abs(dx) > dp(80f) || abs(vx) > fling) -> return leave(2)
@@ -278,15 +297,18 @@ fun growFrom(page: View, r: Rect, pad: Int, done: () -> Unit) {
             page.clipBounds = Rect(0, (pad * (1f - f)).toInt(), page.width, (hh + (page.height - hh) * f).toInt())
         }
     }
+    var cancelled = false
     val detach = object : View.OnAttachStateChangeListener {
         override fun onViewAttachedToWindow(v: View) {}
-        override fun onViewDetachedFromWindow(v: View) { anim.cancel() }
+        override fun onViewDetachedFromWindow(v: View) { cancelled = true; anim.cancel() }
     }
     page.addOnAttachStateChangeListener(detach)
     anim.addListener(object : android.animation.AnimatorListenerAdapter() {
+        override fun onAnimationCancel(a: android.animation.Animator) { cancelled = true }
         override fun onAnimationEnd(a: android.animation.Animator) {
             page.removeOnAttachStateChangeListener(detach)
-            page.clipBounds = null; page.translationY = 0f; page.scaleX = 1f; page.scaleY = 1f; done()
+            page.clipBounds = null; page.translationY = 0f; page.scaleX = 1f; page.scaleY = 1f
+            if (!cancelled) done()
         }
     })
     anim.start()
