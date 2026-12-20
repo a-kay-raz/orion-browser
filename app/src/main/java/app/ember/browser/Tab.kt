@@ -63,6 +63,8 @@ class Tab(
     @Volatile var atTop = true
     /** The page has its own buttons fixed along the bottom (nav bar, "Buy", cookie banner). */
     var bottomBar = 0
+    /** Background color reported for the detected bottom bar (or page bottom). */
+    var bottomBarColor: Int? = null
     /** Small screenshot for the tab cards. */
     var thumb: Bitmap? = null
     /** Estimated reading time of the current page, in minutes. */

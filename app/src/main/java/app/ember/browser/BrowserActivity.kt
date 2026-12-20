@@ -114,6 +114,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private lateinit var swipe: SwipeRefreshLayout
     private lateinit var scrim: View
     private lateinit var fullscreen: FrameLayout
+    private lateinit var bottomStrip: FrameLayout
+    private lateinit var bottomStripLine: View
     private lateinit var island: Island
     private lateinit var wallet: Wallet
 
@@ -166,6 +168,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         scrim = findViewById(R.id.scrim)
         fullscreen = findViewById(R.id.fullscreen)
 
+        bottomStripLine = View(this)
+        bottomStrip = FrameLayout(this).apply {
+            visibility = View.GONE
+            addView(bottomStripLine, FrameLayout.LayoutParams(-1, dp(1).coerceAtLeast(1), Gravity.TOP))
+        }
+        root.addView(bottomStrip, FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM))
         island = Island(this, this)
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         wallet = Wallet(this, this)
@@ -501,6 +509,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.layoutParams = lp
         }
         island.setAvailableHeight(root.height - top - m - dp(16))
+        if (::bottomStrip.isInitialized) {
+            val stripH = if (!imeOpen && barInsetPx > 0) nav + barInsetPx else 0
+            val blp = bottomStrip.layoutParams as FrameLayout.LayoutParams
+            if (blp.height != stripH) { blp.height = stripH; bottomStrip.layoutParams = blp }
+            val vis = if (stripH > 0) View.VISIBLE else View.GONE
+            if (bottomStrip.visibility != vis) bottomStrip.visibility = vis
+        }
         wallet.setInsets(top, nav)
         peek?.updateInsets(top, nav, left, right)
     }
@@ -1493,12 +1508,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             )) { introOpen = false; askNotifications() }
             return
         }
-        tileSheet("What's new", "OSIRIS $v", "Let's go", listOf(
-            Triple(R.drawable.ic_more, "Orion is now OSIRIS", "New name and icon, after NASA's mission to the asteroid Bennu. Same browser"),
-            Triple(R.drawable.ic_pin, "A better hold menu", "Hold the pill: page switches on top, text size right there, pin tabs, Save PDF. Edit hides what you don't use"),
-            Triple(R.drawable.ic_download, "Faster video downloads", "Asks right away and saves as it goes, with progress in the pill"),
-            Triple(R.drawable.ic_fullscreen, "Full screen", "Settings → Full screen hides the status and navigation bars"),
-        ))
+        app.ember.browser.ui.Changelog.show(this, v)
+        Haptics.confirm(island)
     }
 
     /** A sheet of icon tiles, each a step further along the sky gradient (What's new, first-run intro). */
@@ -1825,10 +1836,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun parseCssColor(s: String): Int? {
         val v = s.trim()
-        if (v.isEmpty()) return null
-        Regex("rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)").find(v)?.let {
-            val (r, g, b) = it.destructured
-            return Color.rgb(r.toInt(), g.toInt(), b.toInt())
+        if (v.isEmpty() || v.equals("transparent", ignoreCase = true)) return null
+        Regex("rgba?\\(\\s*(\\d+)\\s*,\\s*(\\d+)\\s*,\\s*(\\d+)(?:\\s*,\\s*([0-9.]+))?").find(v)?.let {
+            val r = it.groupValues[1].toInt()
+            val g = it.groupValues[2].toInt()
+            val b = it.groupValues[3].toInt()
+            val a = it.groupValues[4].takeIf { s -> s.isNotEmpty() }?.toFloatOrNull() ?: 1f
+            if (a < 0.85f) return null
+            return Color.rgb(r.coerceIn(0, 255), g.coerceIn(0, 255), b.coerceIn(0, 255))
         }
         return runCatching { Color.parseColor(if (v.length == 4 && v.startsWith("#")) "#" + v.drop(1).map { "$it$it" }.joinToString("") else v) }.getOrNull()
     }
@@ -2023,6 +2038,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 else if (t.bottomBar > 0) { barOffTab = t; main.postDelayed(barOff, 1200) }
             }
         }
+        @JavascriptInterface fun barColor(css: String) {
+            val col = parseCssColor(css) ?: return
+            runOnUiThread {
+                t.bottomBarColor = col
+                if (t === current && liftPx > 0) updateBottomStripColor(true)
+            }
+        }
     }
 
     /**
@@ -2043,18 +2065,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private var barOffTab: Tab? = null
-    private val barOff = Runnable { barOffTab?.let { it.bottomBar = 0; if (it === current) updateLift() } }
+    private val barOff = Runnable { barOffTab?.let { it.bottomBar = 0; it.bottomBarColor = null; if (it === current) updateLift() } }
 
     /**
-     * Settle mode: when a page has its own bar along the bottom (YouTube's tabs, a flush chat
-     * input, cookie banners — detected by scroll.js), the web content is inset by that bar's
-     * height so the page sits above the pill and the pill settles into the reserved strip,
-     * instead of the pill jumping up over the page. No bar -> no inset, pill floats as usual.
-     * The inset stays while the keyboard is open (pill strip then sits between page and IME).
+     * Settle mode: only when a page has a compact real bottom bar (nav, chat input, cookie bar —
+     * detected by scroll.js; modals/sheets are ignored), we reserve a sleek pill-height strip
+     * colored to match the site's bottom background so the webpage sits cleanly above the pill.
+     * No bar -> no strip, webpage runs edge-to-edge under the floating pill.
      */
     private var liftPx = 0
     private var barInsetPx = 0
     private var barInsetAnim: android.animation.ValueAnimator? = null
+    private var bottomStripColor = 0
+    private var bottomStripAnim: android.animation.ValueAnimator? = null
     private var imeOpen = false
     private fun updateLift() {
         // While the keyboard is open the viewport is shrunk by the IME, so bar readings are
@@ -2064,9 +2087,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (imeOpen) return
         val t = current
         val on = t != null && !t.isHome && t.internal == null && customView == null && (Prefs.liftFor(t.host) ?: true) && t.bottomBar > 0
-        // page px -> screen px
-        val scale = t?.webView?.scale ?: resources.displayMetrics.density
-        val want = if (on) (t!!.bottomBar * scale).toInt() else 0
+        // Keep the reserved strip compact & balanced around the 38dp pill (12dp bottom + 10dp top = 60dp).
+        val want = if (on) dp(60) else 0
+        updateBottomStripColor(on)
         if (want == liftPx) return
         liftPx = want
         barInsetAnim?.cancel()
@@ -2076,6 +2099,31 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 barInsetPx = it.animatedValue as Int
                 applyInsets(insetTop, insetBottom, insetNav)
             }
+            start()
+        }
+    }
+
+    private fun updateBottomStripColor(visible: Boolean) {
+        if (!::bottomStrip.isInitialized) return
+        val t = current
+        val target = if (visible) (t?.bottomBarColor ?: Palette.SOLID) else Palette.SOLID
+        val lightStrip = Kit.luminance(target) > 0.6
+        if (::bottomStripLine.isInitialized) {
+            bottomStripLine.setBackgroundColor(if (lightStrip) 0x1A000000 else 0x1FFFFFFF)
+        }
+        // Keep the system gesture bar icon contrast aligned with the bottom strip (or app theme when hidden).
+        val navLight = if (visible && !imeOpen) lightStrip else Palette.light
+        if (Build.VERSION.SDK_INT >= 30) {
+            val m = android.view.WindowInsetsController.APPEARANCE_LIGHT_NAVIGATION_BARS
+            window.insetsController?.setSystemBarsAppearance(if (navLight) m else 0, m)
+        }
+        if (bottomStripColor == target) return
+        val from = if (bottomStripColor == 0) target else bottomStripColor
+        bottomStripColor = target
+        bottomStripAnim?.cancel()
+        bottomStripAnim = android.animation.ValueAnimator.ofArgb(from, target).apply {
+            duration = 200
+            addUpdateListener { bottomStrip.setBackgroundColor(it.animatedValue as Int) }
             start()
         }
     }
@@ -2174,7 +2222,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             t.reader = false
             t.readMinutes = 0
             // a new page starts with no bottom bar: the last page's bar must not keep the pill up
-            if (t.bottomBar > 0) { t.bottomBar = 0; if (barOffTab === t) main.removeCallbacks(barOff); if (t === current) updateLift() }
+            if (t.bottomBar > 0 || t.bottomBarColor != null) {
+                t.bottomBar = 0; t.bottomBarColor = null
+                if (barOffTab === t) main.removeCallbacks(barOff)
+                if (t === current) updateLift()
+            }
             if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
             val wantDesktop = Prefs.isDesktopFor(t.host)
             val resolved = resolveClient(t.host, wantDesktop)
