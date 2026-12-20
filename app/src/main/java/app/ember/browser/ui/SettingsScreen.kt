@@ -128,9 +128,12 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         // about: the OSIRIS mark, then one quiet line
         col.addView(Kit.text(this, "OSIRIS", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(32f) })
-        col.addView(Kit.text(this, "${Updater.installedVersion(this)} · WebView ${webViewVersion().substringBefore('.')}", 12f, c.soft).apply {
-            gravity = Gravity.CENTER; alpha = 0.7f
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(4f) })
+        col.addView(Kit.text(this, "${Updater.installedVersion(this)} · WebView ${webViewVersion().substringBefore('.')} · What's new", 12f, c.soft).apply {
+            gravity = Gravity.CENTER; alpha = 0.78f
+            setPadding(dpi(16f), dpi(4f), dpi(16f), dpi(12f))
+            Kit.pressable(this)
+            setOnClickListener { Haptics.tap(it); Changelog.show(act) }
+        }, LinearLayout.LayoutParams(-1, -2))
         scroll.post { scroll.scrollTo(0, y) }
     }
 
@@ -175,6 +178,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun pickUpdates() {
         Sheet(act, "Updates", "OSIRIS ${Updater.installedVersion(this)} · new versions come from GitHub")
+            .option("What's new", "See everything added in this update", R.drawable.ic_sparkles) { Changelog.show(act) }
             .check("Tell me when there's a new version", Prefs.updateNotify) { Prefs.updateNotify = it; Updater.schedule(this); build() }
             .buttons(null, "Check now") {
                 startActivity(Intent(this, BrowserActivity::class.java).setAction(Updater.ACTION_UPDATE).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP))

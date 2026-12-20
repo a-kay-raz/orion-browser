@@ -3,106 +3,157 @@
 </p>
 
 <h1 align="center">OSIRIS</h1>
-<p align="center">A small Android browser with one control at the bottom of the screen.</p>
+<p align="center">A fast, minimal Android browser controlled by a single pill at the bottom of the screen.</p>
+
+<p align="center">
+  <a href="../../releases"><img src="https://img.shields.io/badge/Android-8.0%2B-111113?style=flat-square" alt="Android 8.0+"></a>
+  <img src="https://img.shields.io/badge/Adblock-adblock--rust-orange?style=flat-square" alt="adblock-rust">
+  <img src="https://img.shields.io/badge/Themes-Black%20%C2%B7%20White%20%C2%B7%20Paper-6E8BFF?style=flat-square" alt="Themes">
+  <img src="https://img.shields.io/badge/Accounts-None-2FBF71?style=flat-square" alt="No accounts">
+</p>
 
 ---
 
-OSIRIS is about 3 MB. It uses the Android System WebView that is already on your phone and blocks ads with Brave's adblock engine. It has no toolbar. You control it with a single pill at the bottom of the screen, styled after Samsung's One UI live notification pill.
+OSIRIS runs on your phone's Android System WebView, blocks ads and trackers natively with Brave's Rust adblock engine, and replaces traditional toolbars with one floating capsule (**the pill**) styled for effortless one-handed use.
 
-## Using it
+No accounts. No sync. No bloat.
+
+## Demo
 
 <p align="center">
   <img src="docs/demo.gif" width="270" alt="OSIRIS demo">
-  <br><a href="docs/demo.mp4">Watch the full demo (MP4, with smooth playback)</a>
+  <br><a href="docs/demo.mp4">Watch the full demo (MP4)</a>
 </p>
 
+## One Pill, Every Control
 
-The pill shows the site you're on. Gestures on it:
+The pill sits in thumb reach and adapts to whatever you're doing: idle title, search & address bar, reading progress bar, media controls, download ring, permission/SSL prompts, and find-in-page.
 
 | Gesture | What it does |
 |---|---|
-| Tap | Search or type an address |
-| Swipe down | Search |
-| Swipe left / right | Previous / next tab |
-| Swipe up | All tabs, as a stack of cards |
-| Hold | Quick actions: a grid of buttons (bookmark, share, reader, translate, text size, settings…) |
+| **Tap** | Search or enter an address |
+| **Swipe down** | Save the current page to Read later (or search on Home) |
+| **Swipe left / right** | Switch to previous / next tab |
+| **Swipe up** | Open all tabs as a stacked card deck (**Wallet**) |
+| **Hold** | Quick actions: bookmark, share, reader, translate, text size, pin, PDF, shield, settings… |
 
-The round `+` beside the pill opens a new tab; hold it for an incognito tab.
-
-The `( )` arcs next to the pill appear when there is another tab to swipe to. Each one takes the colour of that tab.
-
-While you read, the pill shrinks and fills with the site's colour as you scroll down the page. It also turns into a media control when something is playing, and shows download progress.
-
-In the tab view, tap a card to open it, swipe it sideways to close it, or hold and drag to reorder.
+- The round **`+`** beside the pill opens a new tab; hold it for an **Incognito** tab.
+- The **`( )`** arcs on either side appear when neighboring tabs exist, tinted to each tab's color.
+- **Smart site-colored bottom strip:** On normal pages and big modals, the pill floats edge-to-edge over the page with no bar behind it. Only when a compact site toolbar or chat input would be covered does a sleek `60dp` strip appear in the site's bottom background color, keeping those controls unobstructed.
 
 ## Features
 
-- Ad and tracker blocking with [adblock-rust](https://github.com/brave/adblock-rust), using EasyList, EasyPrivacy, Peter Lowe's list and uBlock Origin's filter lists, including uBlock's scriptlets (`##+js(...)`), redirect stubs and procedural rules (`:has-text()`, `:upward()`, `:remove()`…)
-- Cookie banners hidden with the uBlock and EasyList cookie lists (can be switched off)
-- Reader view, translate (through Google Translate) and text size per site, from the quick actions
-- HTTPS first: sites that link with http:// open securely when they can
-- Dark pages: bright sites are darkened when the phone is in dark mode (optional)
-- Tabs you haven't used lately are put to sleep to save memory, and wake with their history
-- Incognito tabs that keep their cookies and storage separate and clear them when the last one closes
-- A plain home screen, with optional widgets in Settings → Home screen widgets (clock and sky, your most visited sites, open tabs, blocking stats, moon phase, a note)
-- Bookmarks and history, with import and export in the format Chrome and Firefox use
-- Downloads, find in page, desktop mode remembered per site, popup blocking
-- Fullscreen video and picture-in-picture
-- Google, DuckDuckGo, Brave Search, Bing, Startpage or a custom search engine
-- Passkeys, where Android allows them for third-party browsers
+### Tabs, Navigation & Reading
+- **Wallet tab deck:** Stacked cards tinted by each site's color, with smooth pill-to-card animation, pull-to-spread, swipe-to-close, long-press drag reorder, gather/close-all, tab pinning (swipe-protected), and a dedicated **Saved** read-later shelf.
+- **Peek link previews:** Preview links in a bottom-anchored floating sheet with one-tap open in tab, open in Incognito, share, and drag-to-dismiss.
+- **Smart tab sleeping:** Idle tabs sleep to save RAM and restore with back/forward history intact.
+- **Three crafted themes:** **Black**, **White**, and **Paper** (textured grain, vignette, and serif book typography), plus optional **Dark pages** and **Full screen** modes.
+- **Theme-aware Reader view:** Distraction-free reading that matches Black, White, or Paper with unified serif headings, plus Google Translate and per-site text zoom.
+- **Home screen & widgets:** 7 animated clock styles with sky-gradient colors, favorite site arc, and optional swipeable widgets (ads crushed, moon phase, sticky note with checklists, jump back in, read later).
 
-There are no accounts and no sync.
+### Browsing & Power Tools
+- **User client switcher:** Built-in browser presets or custom User-Agent with Client Hints, desktop mode remembered per site, and improved web-app compatibility.
+- **Bookmarks & History:** One-handed bottom search bar with clear button, tree-structured history, and Chrome/Firefox HTML import & export (`osiris-bookmarks.html`).
+- **Downloads & Media:** Built-in Downloads shelf with progress cards and image previews, background audio/video playback, fullscreen video, and Picture-in-Picture (Android 12–15 safe lifecycle).
+- **Search engines:** Google, DuckDuckGo, Brave Search, Bing, Startpage, or a validated custom `https://…%s` search URL.
+- **Built-in updates & changelog:** Checks GitHub Releases (with HTTPS, optional SHA-256 digest, and signing-certificate verification) and shows a **"What's new"** sheet after updates (also accessible in **Settings → Updates**).
+- **Passkeys & QR scanner:** System passkey support where Android permits third-party browsers, plus a built-in QR scanner with strict scheme validation.
 
-Icons are from [Lucide](https://lucide.dev) (ISC). The home clock uses Unbounded, Fredoka and Bricolage Grotesque (SIL Open Font License, licences in `app/src/main/assets/fonts/`).
+### Privacy & Security
+- **Native ad & tracker blocking:** Powered by [adblock-rust](https://github.com/brave/adblock-rust) via JNI (panic/exception-hardened) with EasyList, EasyPrivacy, Peter Lowe's list, uBlock Origin filters, scriptlets (`##+js(...)`), redirect stubs, and procedural rules.
+- **Cookie banner hiding:** Optional uBlock & EasyList cookie rules.
+- **Stronger Incognito isolation:** Separate WebView cookie profile (where supported), mode-scoped SSL exceptions, permissions, and extension session storage, plus no history or preview leaks.
+- **HTTPS first:** Upgrades `http://` links when possible, falling back gracefully on sites without working HTTPS (only remembered outside Incognito).
+- **Hardened internals:** Strict URL/QR/store scheme validation, bounded stream readers, WAL-safe SQLite transactions, and atomic filter-list writes.
 
-uBlock Origin's scriptlets and redirect resources (`app/src/main/assets/adblock-resources.json`) are © Raymond Hill and contributors, GPLv3, generated from [uBlock Origin](https://github.com/gorhill/uBlock) by `tools/gen-resources.mjs`.
+### Extensions *(Experimental)*
+OSIRIS includes an experimental extension runtime supporting userscripts (`.user.js`), userstyles (`.user.css` with Stylus & `@-moz-document`), and WebExtension packages (`.xpi` / `.crx`) with `declarativeNetRequest`, background host, and a unified 6-store browser with compatibility ranking.
+
+Because WebExtension support is still actively evolving, the Extensions store sits behind a **"Not Baked"** screen with a quick toggle when you want to experiment.
 
 ## Install
 
 Download the APK from [Releases](../../releases):
 
-- `orion-arm64-v8a.apk` works on almost every phone from the last several years
-- `orion-armeabi-v7a.apk` is for older 32-bit phones
-- `orion-universal.apk` works on anything but is larger
+- **`arm64-v8a`** — recommended for almost every modern Android phone
+- **`armeabi-v7a`** — for older 32-bit phones
+- **`universal`** — works on any ABI (larger file)
 
-You need Android 8 or newer. Android will ask you to allow installing apps from this source.
+Requires **Android 8.0 (API 26)** or newer.
 
-## Building
+> Dev builds use `app.ember.browser.dev` (`-dev` suffix), so they install side-by-side with release builds without overwriting your data.
 
-You need JDK 17, the Android SDK (platform 35) and Rust with the Android targets and NDK.
-Gradle itself is pinned by the checked-in wrapper (8.9, for AGP 8.7.3) — no separate install needed.
+## Building from Source
+
+You need **JDK 17**, **Android SDK (Platform 35)**, **NDK**, and **Rust** with Android targets. Gradle (`8.9` / AGP `8.7.3`) is included via the wrapper.
 
 ```sh
-./build-rust.sh          # builds the adblock library into app/src/main/jniLibs
-./gradlew assembleRelease   # APKs end up in app/build/outputs/apk/release/
-# or, on a PC, both steps at once (debug: ./build.sh debug):
-./build.sh
+# 1. Build the native Rust adblock library into app/src/main/jniLibs/
+./build-rust.sh
+
+# 2. Build debug APKs (app/build/outputs/apk/debug/)
+./gradlew assembleDebug
+
+# 3. Build release APKs (app/build/outputs/apk/release/)
+./gradlew assembleRelease
 ```
 
-`build-rust.sh` finds the NDK under `~/Android/Sdk/ndk` (or `$ANDROID_NDK_HOME`). On the
-author's phone `./build.sh` instead runs inside Alpine (see `AGENTS.md`).
+`build-rust.sh` locates the NDK under `$ANDROID_NDK_HOME` or `~/Android/Sdk/ndk`. You can also run `./build.sh` (or `./build.sh debug`) to run both steps together. See [AGENTS.md](AGENTS.md) for the phone-based Alpine Linux build workflow.
 
-OSIRIS was written and built on an Android phone, inside Alpine Linux. `AGENTS.md` has the notes for that setup.
+### Release signing
 
-## Layout
+Release builds fail fast if signing credentials aren't configured. Provide them via `keystore.properties` (git-ignored), `~/.gradle/gradle.properties`, or environment variables:
 
+```properties
+orionKeystore=/path/to/release.keystore
+orionStorePassword=...
+orionKeyAlias=...
+orionKeyPassword=...
 ```
+
+*(Environment variable equivalents: `ORION_KEYSTORE`, `ORION_STORE_PASSWORD`, `ORION_KEY_ALIAS`, `ORION_KEY_PASSWORD`.)*
+
+## Project Layout
+
+```text
 app/src/main/java/app/ember/browser/
-  BrowserActivity.kt   tabs, WebView setup, everything the browser does
-  ui/Island.kt         the pill and its states
-  ui/Wallet.kt         the tab cards
-  adblock/             JNI bridge to the Rust engine
-  data/                history, bookmarks, settings
+  BrowserActivity.kt     tabs, WebView lifecycle, gestures, bottom strip, updates
+  UserClient.kt          browser presets, custom User-Agent & Client Hints
+  Downloads.kt           download manager, notifications & safe file naming
+  MediaService.kt        background playback & Picture-in-Picture controls
+  Updater.kt             GitHub Releases checker, digest & cert verifier
+  adblock/               JNI bridge to adblock-rust
+  data/                  SQLite DB (WAL), bookmarks, history & preferences
+  ext/                   experimental userscript, userstyle & WebExtension runtime
+  ui/
+    Island.kt            the bottom pill and all its morphing faces
+    Wallet.kt            stacked tab cards, pinning & saved shelf
+    Peek.kt              floating link preview & extension popup sheet
+    Changelog.kt         categorized "What's new" update sheet
+    ExtStoreScreen.kt    6-store extension browser & Not Baked gate
+    SettingsScreen.kt    grouped One UI-style settings
+    ListScreen.kt        bookmarks & tree history
+    DownloadsScreen.kt   downloads grid with image previews
+    Kit.kt               shared typography, colors, sheets & Paper grain
+    FunkyText.kt         animated Unbounded pill titles
+    CardArt.kt           per-site glowing card artwork
+    Widgets.kt           FavView, RingView, FillView, TopCropImageView
 app/src/main/assets/
-  home.html            home screen and widgets
-  cosmetic.js          hides ad elements, runs scriptlets and procedural rules
-  reader.js            reader view
-tools/gen-resources.mjs  builds uBlock's scriptlets into adblock-resources.json
-rust/adblock-jni/      adblock-rust exposed through JNI
+  home.html              new-tab clock, widgets & favorites arc
+  scroll.js              scroll-top & compact bottom-bar detection/coloring
+  cosmetic.js            element hiding, scriptlets & procedural rules
+  reader.js              theme-aware reader view
+  paper.js               paper-theme website styling
+  media.js / focus.js    playback & keyboard focus helpers
+rust/adblock-jni/        adblock-rust exposed via hardened JNI
+tools/gen-resources.mjs  builds uBlock scriptlets into adblock-resources.json
 ```
 
-The package name is still `app.ember.browser` because the project started under the name Ember. Keeping it lets new versions install over old ones.
+The package ID remains `app.ember.browser` (from the project's original name, Ember) so updates install cleanly over existing versions.
 
----
+## Credits & Licenses
 
-<sub>Ad blocking by adblock-rust (MPL-2.0). Filter lists belong to their authors.</sub>
+- Ad blocking engine: [adblock-rust](https://github.com/brave/adblock-rust) (MPL-2.0). Filter lists belong to their respective authors.
+- uBlock Origin scriptlets & redirect resources (`app/src/main/assets/adblock-resources.json`): © Raymond Hill and contributors, GPLv3, generated from [uBlock Origin](https://github.com/gorhill/uBlock) via `tools/gen-resources.mjs`.
+- Icons: [Lucide](https://lucide.dev) (ISC).
+- Fonts: Inter, Unbounded, Fredoka, Bricolage Grotesque, Monoton, DM Serif Display/Italic, Major Mono Display, Shrikhand (SIL Open Font License, licenses in `app/src/main/assets/fonts/`).
