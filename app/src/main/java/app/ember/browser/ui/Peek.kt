@@ -34,7 +34,12 @@ class Peek(
     top: Int, bottom: Int,
     chips: List<Triple<Int, String, () -> Unit>>,
     private val popupMode: Boolean = false,
+    /** Extension action popup: the card fits the page's own size instead of filling the screen. */
+    private val autoSize: Boolean = false,
 ) : FrameLayout(ctx) {
+
+    private val topInset = top
+    private val bottomInset = bottom
 
     /** 0 dropped, 1 opened as a tab, 2 kept in the background. Called once the card has gone. */
     var onDone: (Int) -> Unit = {}
@@ -136,10 +141,21 @@ class Peek(
         card.addView(web, LinearLayout.LayoutParams(-1, 0, 1f))
         card.addView(head)
         // ends above the pill, which stays visible: it drives the peek too
-        addView(card, LayoutParams(-1, -1).apply {
-            val side = ctx.dp(8f).toInt()
-            setMargins(side, top + ctx.dp(14f).toInt(), side, bottom + ctx.dp(84f).toInt())
-        })
+        if (autoSize) {
+            // Extension popups are sized by their content (Chrome caps them at 800x600 CSS px):
+            // start at a typical popup size, then fitPopup() shrinks/grows to the page itself.
+            val dm = ctx.resources.displayMetrics
+            val w = minOf(dm.widthPixels - ctx.dp(16f).toInt(), ctx.dp(420f).toInt())
+            val h = minOf(dm.heightPixels - top - bottom - ctx.dp(98f).toInt(), ctx.dp(600f).toInt())
+            addView(card, LayoutParams(w, h, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply {
+                setMargins(ctx.dp(8f).toInt(), top + ctx.dp(14f).toInt(), ctx.dp(8f).toInt(), bottom + ctx.dp(84f).toInt())
+            })
+        } else {
+            addView(card, LayoutParams(-1, -1).apply {
+                val side = ctx.dp(8f).toInt()
+                setMargins(side, top + ctx.dp(14f).toInt(), side, bottom + ctx.dp(84f).toInt())
+            })
+        }
         scrim.setOnClickListener { leave(0) }
     }
 
@@ -147,6 +163,26 @@ class Peek(
         if (icon != null) this.icon.setImageBitmap(icon)
         this.icon.visibility = if (icon != null) VISIBLE else GONE
         this.site.text = site
+    }
+
+    /**
+     * Fit an extension popup card to its page: [cssW]/[cssH] are the page's own size in CSS px
+     * (1 CSS px = 1dp in the WebView). Capped to the space above the pill; a taller page scrolls
+     * inside the card instead of stretching it over the whole screen.
+     */
+    fun fitPopup(cssW: Float, cssH: Float) {
+        if (!autoSize || leaving || width == 0 || height == 0) return
+        val side = dp(8f).toInt()
+        val maxW = width - side * 2
+        val maxH = height - topInset - bottomInset - dp(98f).toInt()
+        if (maxW <= 0 || maxH <= 0) return
+        val w = dp(cssW.coerceIn(240f, 800f)).toInt().coerceIn(minOf(dp(240f).toInt(), maxW), maxW)
+        val h = (dp(cssH.coerceIn(80f, 600f)).toInt() + head.height).coerceIn(minOf(dp(140f).toInt(), maxH), maxH)
+        val lp = card.layoutParams as LayoutParams
+        if (abs(lp.width - w) <= dp(2f) && abs(lp.height - h) <= dp(2f)) return
+        lp.width = w; lp.height = h
+        lp.gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+        card.layoutParams = lp
     }
 
     private val showCard = Runnable {

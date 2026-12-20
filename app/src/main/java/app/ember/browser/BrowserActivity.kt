@@ -2719,7 +2719,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.flash("Enable ${ext.row.name} in Incognito first")
             return
         }
-        val pagePath = ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+        val popupPath = ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+        val pagePath = popupPath
             ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
             ?: return
         app.ember.browser.ext.WebExtBgHost.ensureStarted(ext)
@@ -2734,6 +2735,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             settings.allowFileAccess = false
             settings.allowContentAccess = false
             settings.setSupportMultipleWindows(false)
+            // Popup pages are laid out in CSS px for a small panel: no wide viewport, no
+            // overview zoom-out, no per-site text zoom carried over.
+            settings.useWideViewPort = false
+            settings.loadWithOverviewMode = false
+            settings.textZoom = 100
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             val listener = app.ember.browser.ext.Extensions.makeExtensionPageListener(ext, incog, popupTabId)
@@ -2759,7 +2765,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 return true
             }
         }
-        val p = Peek(this, swipe, w, insetTop, insetBottom, chips = emptyList(), popupMode = true)
+        // An action popup is a small panel sized by its own page; an options page is a full page.
+        val p = Peek(this, swipe, w, insetTop, insetBottom, chips = emptyList(), popupMode = true, autoSize = popupPath != null)
         p.setSite(null, app.ember.browser.ext.Extensions.actionTitle(ext.row.id, ext.row.name))
         p.onDone = {
             app.ember.browser.ext.Extensions.onTabClosed(popupTabId)
@@ -2775,6 +2782,38 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.takeover = { p.leave(0); true }
         w.loadUrl("$origin/$pagePath")
         p.show()
+        if (popupPath != null) {
+            // The page fills in async (storage, tab state), so keep fitting while it is up:
+            // the card follows the popup's own size as sections appear or collapse.
+            val fit = object : Runnable {
+                override fun run() {
+                    if (peek !== p || p.leaving) return
+                    measurePopup(w, p)
+                    main.postDelayed(this, 600)
+                }
+            }
+            main.postDelayed(fit, 250)
+        }
+    }
+
+    /** Measure an extension popup page's natural size and fit its card to it (see [Peek.fitPopup]). */
+    private fun measurePopup(w: WebView, p: Peek) {
+        // Height is read with html/body forced to auto: popup pages often stretch to 100vh,
+        // which would report the whole card instead of the content. The override is undone in
+        // the same synchronous script, so nothing paints in between.
+        val js = "(function(){try{var d=document.documentElement,b=document.body;if(!b)return '';" +
+            "var bw=b.getBoundingClientRect().width;" +
+            "var ds=d.style.cssText,bs=b.style.cssText;" +
+            "d.style.setProperty('height','auto','important');b.style.setProperty('height','auto','important');" +
+            "d.style.setProperty('min-height','0','important');b.style.setProperty('min-height','0','important');" +
+            "var h=Math.max(b.scrollHeight,d.scrollHeight,b.getBoundingClientRect().height);" +
+            "d.style.cssText=ds;b.style.cssText=bs;return bw+','+h;}catch(e){return ''}})()"
+        runCatching { w.evaluateJavascript(js) { v ->
+            val parts = v?.trim('"')?.split(',') ?: return@evaluateJavascript
+            val cssW = parts.getOrNull(0)?.toFloatOrNull() ?: return@evaluateJavascript
+            val cssH = parts.getOrNull(1)?.toFloatOrNull() ?: return@evaluateJavascript
+            if (cssW > 0f && cssH > 0f) p.fitPopup(cssW, cssH)
+        } }
     }
 
     private fun openPeek(parent: Tab, url: String) {
