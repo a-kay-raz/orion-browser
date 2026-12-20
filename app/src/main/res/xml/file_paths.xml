@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Downloaded updates, shared with Android's package installer. -->
+<!-- Downloaded updates and temporary camera captures shared via FileProvider. -->
 <paths>
     <cache-path name="updates" path="updates/" />
+    <cache-path name="camera" path="camera/" />
 </paths>
