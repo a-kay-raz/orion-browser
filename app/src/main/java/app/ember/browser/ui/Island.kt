@@ -251,6 +251,34 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val backdropSettle = Runnable { sampleBackdrop() }
     private var lastCaptureAt = 0L
 
+    // Collapse guard (Glass only): closing a menu/dialog face used to drop
+    // the hard blur, raise the backdrop strength and lighten the tint the
+    // moment the face changed, while the card was still menu-sized and
+    // springing down — page text formed readable through the still-big
+    // surface for the whole collapse. The guard keeps the expanded face's
+    // hard blur, low strength and dark tint until the card is pill-sized
+    // again; only then does the idle pill's halka live blur fade back in.
+    private var collapseGuard = false
+    private var collapseGuardAt = 0L
+    private val releaseCollapse = object : Runnable {
+        override fun run() {
+            if (!collapseGuard) return
+            val settled = card.curH <= dp(PILL_H + 6f) && card.curW <= target(face).first + dp(24f)
+            if (!settled && SystemClock.uptimeMillis() - collapseGuardAt < 700) {
+                postOnAnimation(this); return
+            }
+            collapseGuard = false
+            cardBackdrop.hardBlur = face.big
+            tintCard()
+            if (Palette.glass) {
+                cardBackdrop.fadeToAlpha(backdropAlpha())
+                bubbleBackdrop.fadeToAlpha(backdropAlpha())
+                plusBackdrop.fadeToAlpha(backdropAlpha())
+            }
+            scheduleBackdrop(60)  // fresh frame at the settled pill size
+        }
+    }
+
     /** Page is scrolling: keep the pill backdrop live until it settles.
      *  The settle capture is re-armed on every scroll, so one final frame
      *  always lands after the page stops — before, a capture still in
@@ -701,15 +729,26 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (prev.big && !f.big) hideIme()
             host.islandFaceChanged(f)
         }
+        if (prev.big != f.big) {
+            removeCallbacks(releaseCollapse)
+            collapseGuard = Palette.glass && prev.big && !f.big
+            if (collapseGuard) {
+                collapseGuardAt = SystemClock.uptimeMillis()
+                postOnAnimation(releaseCollapse)
+            }
+        }
         resize()
         updateBrackets()
         updateBubble()
         updatePlus()
         tintCard()
         // Menu/dialog face: backdrop strength eases down to the frozen
-        // blur-theme level (and back up on close) instead of popping, and
-        // the blur goes hard so page text behind the menu never forms.
-        if (prev.big != f.big) cardBackdrop.hardBlur = f.big
+        // blur-theme level instead of popping, and the blur goes hard the
+        // moment the morph starts so page text behind the menu never
+        // forms. On close the hard blur, low strength and dark tint all
+        // stay until the collapse guard releases at pill size (above) —
+        // easing back up only then, never mid-collapse.
+        if (prev.big != f.big) cardBackdrop.hardBlur = f.big || collapseGuard
         if (Palette.glass && prev.big != f.big) cardBackdrop.fadeToAlpha(backdropAlpha())
         // Face size changed: re-sample once the morph settles, not mid-spring.
         // One static frame for the expanded face — no live loop while open.
@@ -719,7 +758,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var cardColor = 0
     private var tintAnim: ValueAnimator? = null
     private fun tintCard() {
-        val to = pillFill(face.big)
+        val to = pillFill(face.big || collapseGuard)
         if (to == cardColor) return
         val from = if (cardColor == 0) to else cardColor
         cardColor = to
@@ -1124,7 +1163,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
      *  with hard blur: frozen frame, dissolved colour only, page text
      *  behind the menu never forms. */
     private fun backdropAlpha() =
-        (1f - KyantGlass.pillTintAlpha(Palette.clarity)) * if (face.big) 0.35f else 1f
+        (1f - KyantGlass.pillTintAlpha(Palette.clarity)) * if (face.big || collapseGuard) 0.35f else 1f
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {
@@ -1192,6 +1231,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         super.onAttachedToWindow()
         // Sampling exists in Glass theme only; other themes never capture.
         main.removeCallbacks(backdropTick); backdropLooping = false
+        // A detach mid-collapse killed the guard's release: never leave the
+        // idle pill stuck on the menu's hard blur after a re-attach.
+        if (!face.big) { collapseGuard = false; cardBackdrop.hardBlur = false }
         scheduleBackdrop(0)
     }
 
@@ -1200,6 +1242,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         main.removeCallbacks(backdropSettle)
         cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
         backdropActive = false
+        collapseGuard = false
         pendingCmd = null
         main.removeCallbacksAndMessages(null)
         tintAnim?.cancel()

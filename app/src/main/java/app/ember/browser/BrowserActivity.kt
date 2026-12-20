@@ -741,7 +741,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // used to leave two animators fighting over the effect (blur pulse).
         blurAnim?.cancel()
         blurAnim = android.animation.ValueAnimator.ofFloat(blurT, if (on) 1f else 0f).apply {
-            duration = if (on) 260 else 180
+            // Glass: the page blur must be hard before the menu has grown,
+            // and must stay hard until the collapse is nearly done — the
+            // old symmetric ramp left page text readable around the menu
+            // for the first/last part of every expand/collapse. Other
+            // themes keep the upstream timing.
+            duration = if (Palette.glass) (if (on) 90 else 180) else (if (on) 260 else 180)
+            startDelay = if (Palette.glass && !on) 240 else 0
             addUpdateListener {
                 blurT = it.animatedValue as Float
                 // Glass: hard blur, page text behind the menu never forms.
