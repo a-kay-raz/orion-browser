@@ -526,7 +526,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (refreshingTab != null && refreshingTab !== t) stopRefreshing()
         if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
-        else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
+        else island.setSite(t.color, t.letter, t.favicon, line, t.incognito)
         suggestions.ink = island.ink; suggestions.soft = island.soft; suggestions.raised = island.raised
         suggestions.accent = island.accent; suggestions.onAccent = island.onAccent
         if (tabs.size > 1) {

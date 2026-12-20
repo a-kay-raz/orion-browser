@@ -1200,6 +1200,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         main.removeCallbacks(backdropSettle)
         cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
         backdropActive = false
+        pendingCmd = null
+        main.removeCallbacksAndMessages(null)
+        tintAnim?.cancel()
         super.onDetachedFromWindow()
     }
 
@@ -1589,13 +1592,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             pendingCmd = r
             main.postDelayed(r, 170)
         }
-    }
-
-    override fun onDetachedFromWindow() {
-        super.onDetachedFromWindow()
-        pendingCmd = null
-        main.removeCallbacksAndMessages(null)
-        tintAnim?.cancel()
     }
 
     /**
