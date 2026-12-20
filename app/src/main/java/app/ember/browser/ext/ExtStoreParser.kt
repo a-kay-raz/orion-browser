@@ -81,12 +81,17 @@ object ExtStoreParser {
             val fileObj = curVer?.get("file") as? Map<*, *>
             val xpiUrl = (fileObj?.get("url") as? String)?.trim()?.takeIf { it.startsWith("https://", true) }
             val (compatHint, compatRank) = classifyAmoFile(fileObj)
+            val sizeBytes = (fileObj?.get("size") as? Number)?.toLong() ?: 0L
+            val sizeMeta = if (sizeBytes >= 1024 * 1024) "${sizeBytes / (1024 * 1024)} MB" else ""
             out += StoreItem(
                 store = StoreKey.AMO,
                 title = name,
                 description = summary,
                 author = author,
-                meta = if (users > 0) "${formatCount(users)} users" else "",
+                meta = listOf(
+                    if (users > 0) "${formatCount(users)} users" else "",
+                    sizeMeta,
+                ).filter { it.isNotEmpty() }.joinToString(" · "),
                 badge = "XPI",
                 pageUrl = pageUrl,
                 installUrl = xpiUrl,

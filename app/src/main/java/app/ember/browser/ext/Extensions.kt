@@ -59,8 +59,9 @@ object Extensions {
     // Lets Greasy Fork / Sleazy Fork skip their "install Tampermonkey first" modal on mobile.
     // Registered ONLY on those store origins (never exposed to general websites).
     private const val STORE_HELPER_JS = """(function(){try{var e=window.external=window.external||{};if(!e.Tampermonkey)e.Tampermonkey={isInstalled:function(n,ns,cb){if(typeof cb==='function')cb({installed:false});}};if(!e.FireMonkey)e.FireMonkey={};}catch(_){}})();"""
-    private const val MAX_SCRIPT_BYTES = 2 * 1024 * 1024
-    private const val MAX_RESOURCE_BYTES = 4 * 1024 * 1024
+    // Large store scripts/styles and @resource assets pass the old 2/4 MB caps.
+    private const val MAX_SCRIPT_BYTES = 8 * 1024 * 1024
+    private const val MAX_RESOURCE_BYTES = 16 * 1024 * 1024
     private const val MAX_XHR_BYTES = 4 * 1024 * 1024
     private const val MAX_PROXIES_PER_TAB_EXT = 32
     private const val MAX_REDIRECTS = 5
@@ -1728,7 +1729,7 @@ object Extensions {
         val resMap = LinkedHashMap<String, Pair<String, String>>(ext.resources.size)
         for (res in ext.resources) {
             val rf = File(dir, res.localFile)
-            val txt = if (rf.isFile && rf.length() <= 512 * 1024) rf.readText() else ""
+            val txt = if (rf.isFile && rf.length() <= 2 * 1024 * 1024) rf.readText() else ""
             val vUrl = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/${res.localFile}"
             resMap[res.name] = txt to vUrl
         }
@@ -1878,7 +1879,7 @@ object Extensions {
                 val n = stream.read(buf)
                 if (n < 0) break
                 total += n
-                if (total > maxBytes) throw SecurityException("Payload exceeds limit ($maxBytes bytes)")
+                if (total > maxBytes) throw SecurityException("Download exceeds ${maxBytes / (1024 * 1024)} MB limit")
                 out.write(buf, 0, n)
             }
             out.toByteArray()
@@ -1919,7 +1920,7 @@ object Extensions {
                     }
                     if (code !in 200..299) throw IllegalStateException("HTTP $code for $curUrl")
                     val declared = conn.contentLengthLong
-                    if (declared > maxBytes) throw SecurityException("Payload exceeds limit ($maxBytes bytes)")
+                    if (declared > maxBytes) throw SecurityException("Download exceeds ${maxBytes / (1024 * 1024)} MB limit")
                     val bytes = readBounded(conn.inputStream, maxBytes)
                     if (expectedSha256 != null) {
                         val got = ExtMeta.sha256Hex(bytes)

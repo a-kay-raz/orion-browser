@@ -25,7 +25,7 @@ object ExtCompat {
         val notes: List<String> = emptyList(),
     )
 
-    private const val MAX_SCAN_FILE_BYTES = 512 * 1024
+    private const val MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024
     private const val MAX_SCAN_FILES = 25
 
     /** Working or stubbed members currently exposed on `chrome.*` / `browser.*` by [WebExtShim]. */

@@ -14,7 +14,8 @@ import java.util.Locale
 object WebExtDnr {
 
     private const val MAX_RULES_PER_EXT = 5_000
-    private const val MAX_JSON_BYTES = 4 * 1024 * 1024
+    // Aligned with WebExtPkg single-file cap; big rulesets pass 4 MB and were silently skipped.
+    private const val MAX_JSON_BYTES = 32 * 1024 * 1024
 
     enum class ActionType { BLOCK, ALLOW, REDIRECT, UPGRADE_SCHEME }
 

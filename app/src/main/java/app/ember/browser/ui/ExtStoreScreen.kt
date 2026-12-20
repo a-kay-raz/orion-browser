@@ -1650,7 +1650,8 @@ class ExtStoreScreen(
         }
         try {
             if (conn.responseCode !in 200..299) return@runCatching null
-            val maxBytes = 4 * 1024 * 1024
+            // Listing HTML/JSON only (CWS category pages run past 4 MB); installs use WebExtPkg caps.
+            val maxBytes = 16 * 1024 * 1024
             conn.inputStream.use { inp ->
                 val out = java.io.ByteArrayOutputStream()
                 val buf = ByteArray(16 * 1024)

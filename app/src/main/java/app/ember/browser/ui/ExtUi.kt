@@ -16,7 +16,7 @@ import app.ember.browser.ext.WebExtPkg
 /** Shared One UI bottom sheets for managing, toggling, and preview-installing extensions. */
 object ExtUi {
 
-    private const val MAX_IMPORT_BYTES = 2 * 1024 * 1024
+    private const val MAX_IMPORT_BYTES = 8 * 1024 * 1024
 
     fun openManagerSheet(
         act: Activity,
@@ -351,7 +351,7 @@ object ExtUi {
             } else {
                 if (bytes.size > MAX_IMPORT_BYTES) {
                     main.post {
-                        if (!act.isFinishing && !act.isDestroyed) onError("Install failed: File exceeds 2 MB limit")
+                        if (!act.isFinishing && !act.isDestroyed) onError("Install failed: File exceeds ${MAX_IMPORT_BYTES / (1024 * 1024)} MB limit")
                     }
                     return@execute
                 }
@@ -553,7 +553,7 @@ object ExtUi {
                 val n = inp.read(buf)
                 if (n < 0) break
                 total += n
-                if (total > MAX_IMPORT_BYTES) throw SecurityException("File exceeds 2 MB limit")
+                if (total > MAX_IMPORT_BYTES) throw SecurityException("File exceeds ${MAX_IMPORT_BYTES / (1024 * 1024)} MB limit")
                 out.write(buf, 0, n)
             }
             out.toByteArray()
