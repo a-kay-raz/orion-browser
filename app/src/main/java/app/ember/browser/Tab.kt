@@ -61,9 +61,7 @@ class Tab(
     var artUrl: String? = null
     /** Reported by the page: true when nothing under the finger is scrolled (pull-to-refresh allowed). */
     @Volatile var atTop = true
-    /** The page has its own buttons fixed along the bottom (nav bar, "Buy", cookie banner). */
-    var bottomBar = 0
-    /** Background color reported for the detected bottom bar (or page bottom). */
+    /** Background color reported for the page bottom edge. */
     var bottomBarColor: Int? = null
     /** Small screenshot for the tab cards. */
     var thumb: Bitmap? = null
