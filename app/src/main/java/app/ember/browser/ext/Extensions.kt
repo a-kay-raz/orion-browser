@@ -334,7 +334,7 @@ object Extensions {
         )
     }
 
-    /** Fetch a remote `.crx`/`.xpi`/`.zip` package over HTTPS with SSRF IP pinning and 25 MB cap. */
+    /** Fetch a remote `.crx`/`.xpi`/`.zip` package over HTTPS with SSRF IP pinning and size cap. */
     fun fetchPackageBytes(url: String): ByteArray =
         fetchVerifiedHttps(url, WebExtPkg.MAX_ARCHIVE_BYTES, expectedSha256 = null)
 

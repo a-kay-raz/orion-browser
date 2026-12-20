@@ -16,10 +16,14 @@ import java.util.zip.ZipInputStream
  */
 object WebExtPkg {
 
-    const val MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
-    const val MAX_UNPACKED_BYTES = 25 * 1024 * 1024
-    const val MAX_SINGLE_FILE_BYTES = 8 * 1024 * 1024
-    const val MAX_FILE_COUNT = 1_000
+    // Sized for real large extensions (uBlock Origin / AdGuard class: filter-list
+    // assets unpack well past 25 MB, DNR rulesets/wasm pass 8 MB in one file, and
+    // _locales push file counts past 1,000), while still bounding zip-bomb disk
+    // use. The archive cap is lower because the package is held in RAM to unpack.
+    const val MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
+    const val MAX_UNPACKED_BYTES = 128 * 1024 * 1024
+    const val MAX_SINGLE_FILE_BYTES = 32 * 1024 * 1024
+    const val MAX_FILE_COUNT = 5_000
     private const val MAX_CRX_HEADER_BYTES = 2 * 1024 * 1024
 
     /** Permissions / manifest keys that cannot work cleanly on Android WebView and must be rejected. */
