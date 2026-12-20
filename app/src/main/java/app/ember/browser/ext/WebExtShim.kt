@@ -3,6 +3,34 @@ package app.ember.browser.ext
 /**
  * Pure-Kotlin generator for the Tier 2 WebExtension `chrome.*` / `browser.*` API shim
  * and per-extension content-script injection bundle.
+ *
+ * Host RPC ops (implemented in Extensions.kt) used by the shim JS:
+ *  - wx.tabs.action {action, tabId, props}, wx.tabs.capture {tabId, format, quality}
+ *  - wx.cookies.get/getAll/set/remove {details}
+ *  - wx.downloads.download {options}, search {query}, pause/resume/cancel {id}, erase {query}
+ *  - wx.notifications.create {id, options}, clear {id}, getAll
+ *  - wx.contextMenus.create {props}, update {id, props}, remove {id}, removeAll
+ *  - wx.management.getAll/getSelf/setEnabled {id, enabled}/uninstall {id}/uninstallSelf
+ *  - wx.history.search {query}/getVisits {url}/addUrl {url}/deleteUrl/deleteRange/deleteAll
+ *  - wx.bookmarks.getTree/getChildren {id}/get {ids}/search {query}/create {bookmark}/
+ *    remove {id}/update {id, changes}/move {id, destination}
+ *  - wx.topSites.get, wx.sessions.getRecentlyClosed/restore {sessionId}
+ *  - wx.alarms.create {name, info}/clear {name}/clearAll/get {name}/getAll
+ *  - wx.permissions.remove {perms}
+ *  - wx.action.set {kind, details}, wx.action.get {kind, details}, wx.action.openPopup {options}
+ *  - wx.runtime.reload, wx.sidePanel.open/setOptions/getOptions/setPanelBehavior
+ *  - wx.offscreen.create {options}/has/close
+ *  - wx.userScripts.register {scripts}/get {filter}/unregister {filter}/update {scripts}/
+ *    configureWorld {properties}
+ *  - wx.search.query {text, disposition}, wx.tts.speak {utterance, options}/stop/getVoices
+ *  - wx.webRequest.register {stage, filter, extraInfoSpec}, wx.webRequest.unregister {stage}
+ *  - wx.scripting.result {execId, ok, result, error} (reply to wx.scripting.exec push)
+ * Pushes handled: wx.storage.changed, wx.runtime.message/installed/startup,
+ *  wx.port.connect/message/disconnect, wx.tabs.created/removed/moved/activated/updated,
+ *  wx.webNavigation.*, wx.permissions.added/removed, wx.alarms.fire,
+ *  wx.contextMenus.clicked/shown/hidden, wx.commands.command, wx.cookies.changed,
+ *  wx.downloads.*, wx.notifications.*, wx.action.clicked, wx.dnr.matched,
+ *  wx.scripting.exec, wx.bookmarks.*, wx.history.*, wx.management.*, wx.tts.event.
  */
 object WebExtShim {
 
@@ -13,6 +41,11 @@ object WebExtShim {
         val runAt: String,
         val cssBodies: List<String>,
         val jsBodies: List<String>,
+        val matchAboutBlank: Boolean = false,
+        val matchOriginAsFallback: Boolean = false,
+        val includeGlobs: List<String> = emptyList(),
+        val excludeGlobs: List<String> = emptyList(),
+        val inlineCode: List<String> = emptyList(),
     )
 
     /** Escape a string as a JS string literal (without surrounding quotes). */
@@ -36,40 +69,80 @@ object WebExtShim {
         return sb.toString()
     }
 
-    // Convert a WebExtension match pattern (e.g. "*://*.example.com/*" or "<all_urls>") into a JS RegExp literal.
+    // Convert a WebExtension match pattern (e.g. "*://*.example.com/*" or "<all_urls>")
+    // into a JS RegExp literal. Supports http/https/file/ftp/ws/wss schemes, an optional
+    // host port ("example.com:8080" or "example.com:*"), and <all_urls> incl. file/ftp/ws.
     fun matchPatternToJsRegex(pattern: String): String {
         val p = pattern.trim()
-        if (p == "<all_urls>" || p == "*") return "/^https?:\\/\\//i"
+        if (p == "<all_urls>" || p == "*") return "/^(?:https?|file|ftp|wss?):\\/\\//i"
         val schemeIdx = p.indexOf("://")
         if (schemeIdx <= 0) return "/^(?!)$/"
-        val scheme = p.substring(0, schemeIdx)
+        val scheme = p.substring(0, schemeIdx).lowercase()
         val rest = p.substring(schemeIdx + 3)
         val slashIdx = rest.indexOf('/')
-        val host = if (slashIdx < 0) rest else rest.substring(0, slashIdx)
+        val hostPort = if (slashIdx < 0) rest else rest.substring(0, slashIdx)
         val path = if (slashIdx < 0) "/*" else rest.substring(slashIdx)
 
         val schemeRx = when (scheme) {
             "*" -> "https?"
-            "http" -> "http"
-            "https" -> "https"
+            "http", "https", "file", "ftp", "ws", "wss" -> scheme
             else -> return "/^(?!)$/"
+        }
+        // Split host and port; keep IPv6 literals ([::1]:8080) intact.
+        var host = hostPort
+        var port: String? = null
+        if (hostPort.startsWith("[")) {
+            val close = hostPort.indexOf(']')
+            if (close >= 0 && close + 1 < hostPort.length && hostPort[close + 1] == ':') {
+                host = hostPort.substring(0, close + 1)
+                port = hostPort.substring(close + 2)
+            }
+        } else {
+            val colon = hostPort.lastIndexOf(':')
+            if (colon >= 0) {
+                host = hostPort.substring(0, colon)
+                port = hostPort.substring(colon + 1)
+            }
         }
         val hostRx = when {
             host == "*" -> "[^/]+"
+            host.isEmpty() -> "" // file:///path
             host.startsWith("*.") -> "(?:[^/]+\\.)?" + escapeRegexForJs(host.substring(2))
             else -> escapeRegexForJs(host)
         }
+        val portRx = when {
+            port == null -> "(?::\\d+)?"
+            port == "*" -> "(?::\\d+)?"
+            port.all { it.isDigit() } && port.isNotEmpty() -> ":$port"
+            else -> return "/^(?!)$/"
+        }
         val pathRx = escapeRegexForJs(path).replace("\\*", ".*")
-        return "/^$schemeRx:\\/\\/$hostRx(?::\\d+)?$pathRx$/i"
+        return "/^$schemeRx:\\/\\/$hostRx$portRx$pathRx$/i"
     }
 
     private fun escapeRegexForJs(s: String): String {
         val sb = StringBuilder(s.length + 8)
         for (c in s) {
-            if (c in "\\^$.|+?()[]{}/") sb.append('\\')
+            if (c in "\\^$.|+?()[]{}/" || c == '*') sb.append('\\')
             sb.append(c)
         }
         return sb.toString()
+    }
+
+    // Convert a glob (includeGlobs/excludeGlobs: * = any chars, ? = one char) to a JS RegExp literal.
+    fun globToJsRegex(glob: String): String {
+        val sb = StringBuilder(glob.length + 8)
+        for (c in glob) {
+            when (c) {
+                '*' -> sb.append(".*")
+                '?' -> sb.append('.')
+                else -> {
+                    if (c in "\\^$.|+()[]{}/") sb.append('\\')
+                    sb.append(c)
+                }
+            }
+        }
+        return "/^$sb$/i"
     }
 
     private fun jsArrayOfStrings(items: List<String>): String =
@@ -78,14 +151,28 @@ object WebExtShim {
     private fun jsArrayOfRegexes(patterns: List<String>): String =
         patterns.joinToString(",", "[", "]") { matchPatternToJsRegex(it) }
 
+    private fun jsArrayOfGlobRegexes(globs: List<String>): String =
+        globs.joinToString(",", "[", "]") { globToJsRegex(it) }
+
     private fun jsObjectOfStrings(map: Map<String, String>): String =
         map.entries.joinToString(",", "{", "}") { (k, v) -> "\"${jsEsc(k)}\":\"${jsEsc(v)}\"" }
+
+    // Replace __MSG_name__ in CSS with the locale message (placeholders part stripped).
+    private fun substituteCssMessages(css: String, locales: Map<String, String>): String {
+        if (!css.contains("__MSG_")) return css
+        val byLower = HashMap<String, String>()
+        for ((k, v) in locales) byLower[k.lowercase()] = v.substringBefore('\u0001')
+        return Regex("__MSG_([A-Za-z0-9_@]+)__").replace(css) { m ->
+            byLower[m.groupValues[1].lowercase()] ?: m.value
+        }
+    }
 
     /**
      * Build the `chrome.*` / `browser.*` API shim for an extension context
      * (content script isolated world, background host, popup, or options page).
      *
      * [contextKind] is `"content"`, `"background"`, `"popup"`, or `"options"`.
+     * [locales] values may be `"message"` or `"message\u0001{placeholdersJson}"`.
      */
     fun buildApiShim(
         bridgeName: String,
@@ -120,6 +207,7 @@ object WebExtShim {
   const _MANIFEST = (function(){ try { return JSON.parse("${jsEsc(manifestJson)}"); } catch(_) { return {}; } })();
   const _LOCALES = $locObj;
   const _FK = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const _D = String.fromCharCode(36); // dollar sign, kept out of the Kotlin raw string
   let _seq = 1;
   const _pending = new Map();
   const _ports = new Map();
@@ -145,10 +233,6 @@ object WebExtShim {
     };
   }
 
-  const _onStorageChanged = _makeEvent();
-  const _onMessage = _makeEvent();
-  const _onConnect = _makeEvent();
-
   function _rpc(op, args) {
     return new Promise((resolve, reject) => {
       const id = _seq++;
@@ -166,15 +250,87 @@ object WebExtShim {
     });
   }
 
+  // Callback style: runtime.lastError is set only for the duration of the callback.
   function _withCb(promise, cb) {
     if (typeof cb === 'function') {
       promise.then(
         val => { _runtime.lastError = undefined; try { cb(val); } catch(_) {} },
-        err => { _runtime.lastError = { message: String(err && err.message || err || 'Error') }; try { cb(undefined); } catch(_) {} _runtime.lastError = undefined; }
+        err => {
+          _runtime.lastError = { message: String(err && err.message || err || 'Error') };
+          try { cb(undefined); } catch(_) {}
+          _runtime.lastError = undefined;
+        }
       );
       return undefined;
     }
     return promise;
+  }
+
+  function _notSup(name) {
+    return Promise.reject(new Error(name + ' is not supported on this browser'));
+  }
+  // Method that cleanly rejects (or reports lastError to a trailing callback).
+  function _rejectMethod(name) {
+    return function(...args) {
+      const cb = args.length && typeof args[args.length - 1] === 'function' ? args[args.length - 1] : undefined;
+      return _withCb(_notSup(name), cb);
+    };
+  }
+  function _resolveMethod(value) {
+    return function(...args) {
+      const cb = args.length && typeof args[args.length - 1] === 'function' ? args[args.length - 1] : undefined;
+      return _withCb(Promise.resolve(typeof value === 'function' ? value() : value), cb);
+    };
+  }
+  // chrome.*.Setting object (proxy/contentSettings/privacy/browserSettings) that rejects cleanly.
+  function _makeSetting(name) {
+    return {
+      get(details, cb) {
+        if (typeof details === 'function') cb = details;
+        return _withCb(_notSup(name), cb);
+      },
+      set(details, cb) { return _withCb(_notSup(name), cb); },
+      clear(details, cb) {
+        if (typeof details === 'function') cb = details;
+        return _withCb(_notSup(name), cb);
+      },
+      onChange: _makeEvent()
+    };
+  }
+  // Namespace whose named methods all reject cleanly; events listed get real event objects.
+  function _stubNs(name, methods, events) {
+    const out = {};
+    for (const m of methods || []) out[m] = _rejectMethod(name + '.' + m);
+    for (const e of events || []) out[e] = _makeEvent();
+    return out;
+  }
+
+  // JS-side match-pattern test (webRequest filters, permissions helpers).
+  function _matchPatternTest(pattern, url) {
+    try {
+      const p = String(pattern || '').trim();
+      if (p === '<all_urls>' || p === '*') return /^(?:https?|file|ftp|wss?):\/\//i.test(url);
+      const idx = p.indexOf('://');
+      if (idx <= 0) return false;
+      const scheme = p.substring(0, idx).toLowerCase();
+      const rest = p.substring(idx + 3);
+      const slash = rest.indexOf('/');
+      const hostPort = slash < 0 ? rest : rest.substring(0, slash);
+      const path = slash < 0 ? '/*' : rest.substring(slash);
+      const esc = s => s.replace(/[\\^$.|+?()[\]{}\/*]/g, '\\' + _D + '&');
+      const schemeRx = scheme === '*' ? 'https?' : esc(scheme);
+      let host = hostPort, port = null;
+      const colon = hostPort.lastIndexOf(':');
+      if (colon >= 0 && !hostPort.startsWith('[')) { host = hostPort.substring(0, colon); port = hostPort.substring(colon + 1); }
+      let hostRx;
+      if (host === '*') hostRx = '[^/]+';
+      else if (host === '') hostRx = '';
+      else if (host.startsWith('*.')) hostRx = '(?:[^/]+\\.)?' + esc(host.substring(2));
+      else hostRx = esc(host);
+      const portRx = (port && port !== '*') ? ':' + esc(port) : '(?::\\d+)?';
+      const pathRx = esc(path).split('\\*').join('.*');
+      return new RegExp('^' + schemeRx + ':\\/\\/' + hostRx + portRx + pathRx + _D, 'i').test(url);
+    } catch (_) { return false; }
   }
 
   function _makePort(portId, name, sender) {
@@ -200,114 +356,43 @@ object WebExtShim {
     _ports.set(portId, port);
     return port;
   }
-
-  _B.onmessage = function(ev) {
-    let m;
-    try { m = JSON.parse(ev.data); } catch(_) { return; }
-    if (!m) return;
-    if (m.replyId && _pending.has(m.replyId)) {
-      const p = _pending.get(m.replyId);
-      _pending.delete(m.replyId);
-      if (m.err) p.reject(new Error(m.err));
-      else p.resolve(m.res);
-      return;
-    }
-    if (m.sec !== _SEC) return;
-    if (m.push === 'wx.storage.changed') {
-      _onStorageChanged._fire(m.changes || {}, m.area || 'local');
-    } else if (m.push === 'wx.runtime.message') {
-      const msgId = m.msgId;
-      let replied = false;
-      const sendResponse = (resp) => {
-        if (replied) return;
-        replied = true;
-        _rpc('wx.runtime.reply', { msgId, resp }).catch(() => {});
-      };
-      let asyncFlag = false;
-      for (const fn of _onMessage._list()) {
-        try {
-          const r = fn(m.msg, m.sender || { id: _ID }, sendResponse);
-          if (r === true) asyncFlag = true;
-          else if (r && typeof r.then === 'function') {
-            asyncFlag = true;
-            r.then(val => sendResponse(val), () => sendResponse(undefined));
-          }
-        } catch (_) {}
-      }
-      if (!asyncFlag && !replied) {
-        _rpc('wx.runtime.noReply', { msgId }).catch(() => {});
-      }
-    } else if (m.push === 'wx.port.connect') {
-      const port = _makePort(m.portId, m.name, m.sender);
-      _onConnect._fire(port);
-    } else if (m.push === 'wx.port.message') {
-      const port = _ports.get(m.portId);
-      if (port) port.onMessage._fire(m.msg, port);
-    } else if (m.push === 'wx.runtime.installed') {
-      _runtime.onInstalled._fire(m.details || { reason: 'install' });
-    } else if (m.push === 'wx.runtime.startup') {
-      _runtime.onStartup._fire();
-    } else if (m.push === 'wx.tabs.updated') {
-      _tabs.onUpdated._fire(m.tabId, m.changeInfo || {}, m.tab || {});
-    } else if (m.push === 'wx.tabs.activated') {
-      _tabs.onActivated._fire({ tabId: m.tabId, windowId: 1 });
-    } else if (m.push === 'wx.webNavigation.committed') {
-      _webNavigation.onCommitted._fire(m.details || {});
-      _webNavigation.onCompleted._fire(m.details || {});
-    } else if (m.push === 'wx.permissions.added') {
-      _permissions.onAdded._fire(m.perms || {});
-    } else if (m.push === 'wx.port.disconnect') {
-      const port = _ports.get(m.portId);
-      if (port) {
-        _ports.delete(m.portId);
-        port.onDisconnect._fire(port);
-      }
-    }
-  };
-
-  function _makeStorageArea(area) {
-    return {
-      get(keys, cb) {
-        if (typeof keys === 'function') { cb = keys; keys = null; }
-        let reqKeys = null, defaults = null;
-        if (typeof keys === 'string') reqKeys = [keys];
-        else if (Array.isArray(keys)) reqKeys = keys;
-        else if (keys && typeof keys === 'object') { reqKeys = Object.keys(keys); defaults = keys; }
-        const p = _rpc('wx.storage.get', { area, keys: reqKeys }).then(data => {
-          const out = Object.assign({}, defaults || {}, data || {});
-          return out;
-        });
-        return _withCb(p, cb);
-      },
-      set(items, cb) {
-        const p = _rpc('wx.storage.set', { area, items: items || {} }).then(() => undefined);
-        return _withCb(p, cb);
-      },
-      remove(keys, cb) {
-        const arr = typeof keys === 'string' ? [keys] : (Array.isArray(keys) ? keys : []);
-        const p = _rpc('wx.storage.remove', { area, keys: arr }).then(() => undefined);
-        return _withCb(p, cb);
-      },
-      clear(cb) {
-        const p = _rpc('wx.storage.clear', { area }).then(() => undefined);
-        return _withCb(p, cb);
-      },
-      getBytesInUse(keys, cb) {
-        if (typeof keys === 'function') { cb = keys; }
-        return _withCb(Promise.resolve(0), cb);
-      },
-      setAccessLevel(opts, cb) { return _withCb(Promise.resolve(), cb); }
-    };
+  function _connectPort(name, extra) {
+    const portId = _FK + ':' + (_seq++);
+    const port = _makePort(portId, name || '', { id: _ID });
+    _rpc('wx.port.connect', Object.assign({ portId, name: name || '' }, extra || {})).catch(() => {});
+    return port;
   }
 
   function _getURL(path) {
     const clean = String(path || '').replace(/^\/+/, '');
     return _ORIGIN + '/' + clean;
   }
+  function _isTopFrame() {
+    try { return typeof window !== 'undefined' && window === window.top; } catch (_) { return false; }
+  }
+
+  const _onMessage = _makeEvent();
+  const _onConnect = _makeEvent();
+  const _onStorageChanged = _makeEvent();
+  const _storageAreaEvents = {
+    local: _makeEvent(), sync: _makeEvent(), session: _makeEvent(), managed: _makeEvent()
+  };
 
   const _runtime = {
     id: _ID,
     lastError: undefined,
+    ContextType: {
+      TAB: 'TAB', POPUP: 'POPUP', BACKGROUND: 'BACKGROUND',
+      OFFSCREEN_DOCUMENT: 'OFFSCREEN_DOCUMENT', SIDE_PANEL: 'SIDE_PANEL', DEVTOOLS: 'DEVTOOLS'
+    },
+    OnInstalledReason: {
+      INSTALL: 'install', UPDATE: 'update',
+      CHROME_UPDATE: 'chrome_update', SHARED_MODULE_UPDATE: 'shared_module_update'
+    },
+    OnRestartRequiredReason: { APP_UPDATE: 'app_update', OS_UPDATE: 'os_update', PERIODIC: 'periodic' },
+    PlatformOs: { ANDROID: 'android', MAC: 'mac', WIN: 'win', LINUX: 'linux', CROS: 'cros' },
+    PlatformArch: { ARM: 'arm', ARM64: 'arm64', X86_32: 'x86-32', X86_64: 'x86-64' },
+    RequestUpdateCheckStatus: { THROTTLED: 'throttled', NO_UPDATE: 'no_update', UPDATE_AVAILABLE: 'update_available' },
     getURL: _getURL,
     getManifest() { return JSON.parse(JSON.stringify(_MANIFEST)); },
     setUninstallURL(url, cb) { return _withCb(Promise.resolve(), cb); },
@@ -315,26 +400,94 @@ object WebExtShim {
     getPlatformInfo(cb) {
       return _withCb(Promise.resolve({ os: 'android', arch: 'arm64', nacl_arch: 'arm64' }), cb);
     },
-    getBackgroundPage(cb) { return _withCb(Promise.resolve(null), cb); },
-    reload() {},
-    requestUpdateCheck(cb) { return _withCb(Promise.resolve({ status: 'no_update' }), cb); },
-    sendMessage(extIdOrMsg, msgOrCb, optsOrCb, maybeCb) {
-      let msg = extIdOrMsg, cb = msgOrCb;
-      if (typeof extIdOrMsg === 'string' && extIdOrMsg === _ID) {
-        msg = msgOrCb;
-        cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
-      } else if (typeof msgOrCb !== 'function' && typeof optsOrCb === 'function') {
-        cb = optsOrCb;
-      }
-      const p = _rpc('wx.runtime.sendMessage', { msg });
-      return _withCb(p, typeof cb === 'function' ? cb : undefined);
+    getBrowserInfo(cb) {
+      return _withCb(Promise.resolve({
+        name: 'Osiris', vendor: 'Osiris',
+        version: String(_MANIFEST.version || ''), buildID: ''
+      }), cb);
     },
-    connect(extIdOrInfo, maybeInfo) {
-      const info = (typeof extIdOrInfo === 'string' ? maybeInfo : extIdOrInfo) || {};
-      const portId = _FK + ':' + (_seq++);
-      const port = _makePort(portId, info.name || '', { id: _ID });
-      _rpc('wx.port.connect', { portId, name: info.name || '' }).catch(() => {});
-      return port;
+    getBackgroundPage(cb) { return _withCb(Promise.resolve(null), cb); },
+    getContexts(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = null; }
+      const typeMap = {
+        background: 'BACKGROUND', popup: 'POPUP', options: 'TAB',
+        content: 'TAB', sidepanel: 'SIDE_PANEL', offscreen: 'OFFSCREEN_DOCUMENT'
+      };
+      const ctx = {
+        contextId: _FK,
+        contextType: typeMap[_CTX] || 'TAB',
+        documentId: _FK,
+        documentOrigin: _ORIGIN,
+        documentUrl: (typeof location !== 'undefined' && location.href) ? location.href : _ORIGIN + '/',
+        frameId: 0,
+        incognito: false,
+        tabId: -1,
+        windowId: 1
+      };
+      let list = [ctx];
+      if (filter && typeof filter === 'object') {
+        if (Array.isArray(filter.contextTypes) && filter.contextTypes.length &&
+            !filter.contextTypes.includes(ctx.contextType)) list = [];
+        if (Array.isArray(filter.contextIds) && filter.contextIds.length &&
+            !filter.contextIds.includes(ctx.contextId)) list = [];
+        if (Array.isArray(filter.documentUrls) && filter.documentUrls.length &&
+            !filter.documentUrls.includes(ctx.documentUrl)) list = [];
+        if (Array.isArray(filter.documentOrigins) && filter.documentOrigins.length &&
+            !filter.documentOrigins.includes(ctx.documentOrigin)) list = [];
+        if (Array.isArray(filter.tabIds) && filter.tabIds.length &&
+            !filter.tabIds.includes(ctx.tabId)) list = [];
+        if (Array.isArray(filter.windowIds) && filter.windowIds.length &&
+            !filter.windowIds.includes(ctx.windowId)) list = [];
+        if (Array.isArray(filter.frameIds) && filter.frameIds.length &&
+            !filter.frameIds.includes(ctx.frameId)) list = [];
+      }
+      return _withCb(Promise.resolve(list), cb);
+    },
+    getFrameId(target) {
+      if (!target) return -1;
+      try {
+        if (typeof window !== 'undefined' && target === window) return _isTopFrame() ? 0 : -1;
+      } catch (_) {}
+      return -1;
+    },
+    reload() { _rpc('wx.runtime.reload', {}).catch(() => {}); },
+    restart() { _rpc('wx.runtime.reload', {}).catch(() => {}); },
+    requestUpdateCheck(cb) { return _withCb(Promise.resolve({ status: 'no_update' }), cb); },
+    sendNativeMessage(...args) {
+      const cb = args.length && typeof args[args.length - 1] === 'function' ? args[args.length - 1] : undefined;
+      return _withCb(_notSup('runtime.sendNativeMessage (native messaging)'), cb);
+    },
+    connectNative(name) {
+      throw new Error('runtime.connectNative (native messaging) is not supported on this browser');
+    },
+    getPackageDirectoryEntry(cb) { return _withCb(_notSup('runtime.getPackageDirectoryEntry'), cb); },
+    sendMessage(...args) {
+      let msg, cb;
+      if (typeof args[0] === 'string') {
+        if (args[0] !== _ID) {
+          cb = args.find(a => typeof a === 'function');
+          return _withCb(
+            Promise.reject(new Error('Messaging other extensions is not supported on this browser')), cb);
+        }
+        msg = args[1];
+        cb = args.slice(2).find(a => typeof a === 'function');
+      } else {
+        msg = args[0];
+        cb = args.slice(1).find(a => typeof a === 'function');
+      }
+      return _withCb(_rpc('wx.runtime.sendMessage', { msg }), cb);
+    },
+    connect(...args) {
+      let info = {};
+      if (typeof args[0] === 'string') {
+        if (args[0] !== _ID) {
+          throw new Error('Messaging other extensions is not supported on this browser');
+        }
+        info = args[1] || {};
+      } else {
+        info = args[0] || {};
+      }
+      return _connectPort(info.name || '', {});
     },
     onMessage: _onMessage,
     onConnect: _onConnect,
@@ -343,129 +496,228 @@ object WebExtShim {
     onInstalled: _makeEvent(),
     onStartup: _makeEvent(),
     onSuspend: _makeEvent(),
-    onUpdateAvailable: _makeEvent()
+    onSuspendCanceled: _makeEvent(),
+    onUpdateAvailable: _makeEvent(),
+    onBrowserUpdateAvailable: _makeEvent(),
+    onRestartRequired: _makeEvent()
   };
 
-  const _alarmMap = new Map();
+  function _makeStorageArea(area) {
+    const managed = area === 'managed';
+    const areaObj = {
+      QUOTA_BYTES: 10485760,
+      QUOTA_BYTES_PER_ITEM: 8192,
+      MAX_ITEMS: 512,
+      MAX_WRITE_OPERATIONS_PER_HOUR: 1800,
+      MAX_WRITE_OPERATIONS_PER_MINUTE: 120,
+      MAX_SUSTAINED_WRITE_OPERATIONS_PER_MINUTE: 1000000,
+      onChanged: _storageAreaEvents[area],
+      get(keys, cb) {
+        if (typeof keys === 'function') { cb = keys; keys = null; }
+        let reqKeys = null, defaults = null;
+        if (typeof keys === 'string') reqKeys = [keys];
+        else if (Array.isArray(keys)) reqKeys = keys;
+        else if (keys && typeof keys === 'object') { reqKeys = Object.keys(keys); defaults = keys; }
+        if (managed) return _withCb(Promise.resolve(Object.assign({}, defaults || {})), cb);
+        const p = _rpc('wx.storage.get', { area, keys: reqKeys }).then(data =>
+          Object.assign({}, defaults || {}, data || {}));
+        return _withCb(p, cb);
+      },
+      set(items, cb) {
+        if (managed) return _withCb(Promise.reject(new Error('Managed storage is read-only')), cb);
+        return _withCb(_rpc('wx.storage.set', { area, items: items || {} }).then(() => undefined), cb);
+      },
+      remove(keys, cb) {
+        if (managed) return _withCb(Promise.reject(new Error('Managed storage is read-only')), cb);
+        const arr = typeof keys === 'string' ? [keys] : (Array.isArray(keys) ? keys : []);
+        return _withCb(_rpc('wx.storage.remove', { area, keys: arr }).then(() => undefined), cb);
+      },
+      clear(cb) {
+        if (managed) return _withCb(Promise.reject(new Error('Managed storage is read-only')), cb);
+        return _withCb(_rpc('wx.storage.clear', { area }).then(() => undefined), cb);
+      },
+      getKeys(cb) {
+        if (managed) return _withCb(Promise.resolve([]), cb);
+        return _withCb(
+          _rpc('wx.storage.get', { area, keys: null }).then(data => Object.keys(data || {})), cb);
+      },
+      getBytesInUse(keys, cb) {
+        if (typeof keys === 'function') { cb = keys; keys = null; }
+        if (managed) return _withCb(Promise.resolve(0), cb);
+        const reqKeys = typeof keys === 'string' ? [keys] : (Array.isArray(keys) ? keys : null);
+        const p = _rpc('wx.storage.get', { area, keys: reqKeys })
+          .then(data => { try { return JSON.stringify(data || {}).length; } catch (_) { return 0; } })
+          .catch(() => 0);
+        return _withCb(p, cb);
+      },
+      setAccessLevel(opts, cb) { return _withCb(Promise.resolve(), cb); }
+    };
+    if (area === 'session') {
+      areaObj.QUOTA_BYTES = 10485760;
+      delete areaObj.MAX_ITEMS;
+      delete areaObj.QUOTA_BYTES_PER_ITEM;
+    }
+    return areaObj;
+  }
+  const _storage = {
+    AccessLevel: { TRUSTED_CONTEXTS: 'TRUSTED_CONTEXTS', TRUSTED_AND_UNTRUSTED_CONTEXTS: 'TRUSTED_AND_UNTRUSTED_CONTEXTS' },
+    local: _makeStorageArea('local'),
+    sync: _makeStorageArea('sync'),
+    session: _makeStorageArea('session'),
+    managed: _makeStorageArea('managed'),
+    onChanged: _onStorageChanged
+  };
+
+  // Alarms are host-scheduled (survive background teardown); no JS timers here.
   const _onAlarm = _makeEvent();
   const _alarms = {
-    create(nameOrInfo, maybeInfo) {
-      let name = '', info = nameOrInfo;
+    create(nameOrInfo, maybeInfo, cb) {
+      let name = '', info = {};
       if (typeof nameOrInfo === 'string') { name = nameOrInfo; info = maybeInfo || {}; }
-      else { info = nameOrInfo || {}; name = info.name || ''; }
-      _alarms.clear(name);
-      const delayMin = Number(info.delayInMinutes || info.periodInMinutes || 0);
-      const periodMin = Number(info.periodInMinutes || 0);
-      const delayMs = info.when ? Math.max(0, Number(info.when) - Date.now()) : Math.max(100, delayMin * 60000);
-      const entry = { name, scheduledTime: Date.now() + delayMs, periodInMinutes: periodMin > 0 ? periodMin : undefined, _t: null };
-      const fire = () => {
-        if (!_alarmMap.has(name)) return;
-        const alarmObj = { name: entry.name, scheduledTime: entry.scheduledTime, periodInMinutes: entry.periodInMinutes };
-        if (entry.periodInMinutes) {
-          entry.scheduledTime = Date.now() + entry.periodInMinutes * 60000;
-          entry._t = setTimeout(fire, entry.periodInMinutes * 60000);
-        } else {
-          _alarmMap.delete(name);
-        }
-        _onAlarm._fire(alarmObj);
-      };
-      entry._t = setTimeout(fire, delayMs);
-      _alarmMap.set(name, entry);
+      else if (nameOrInfo && typeof nameOrInfo === 'object') { info = nameOrInfo; name = info.name || ''; }
+      if (typeof maybeInfo === 'function') cb = maybeInfo;
+      return _withCb(_rpc('wx.alarms.create', { name, info }).then(() => undefined), cb);
     },
     get(name, cb) {
       if (typeof name === 'function') { cb = name; name = ''; }
-      const e = _alarmMap.get(name || '');
-      return _withCb(Promise.resolve(e ? { name: e.name, scheduledTime: e.scheduledTime, periodInMinutes: e.periodInMinutes } : undefined), cb);
+      return _withCb(_rpc('wx.alarms.get', { name: name || '' }), cb);
     },
-    getAll(cb) {
-      const list = Array.from(_alarmMap.values()).map(e => ({ name: e.name, scheduledTime: e.scheduledTime, periodInMinutes: e.periodInMinutes }));
-      return _withCb(Promise.resolve(list), cb);
-    },
+    getAll(cb) { return _withCb(_rpc('wx.alarms.getAll', {}), cb); },
     clear(name, cb) {
       if (typeof name === 'function') { cb = name; name = ''; }
-      const key = name || '';
-      const e = _alarmMap.get(key);
-      if (e && e._t) clearTimeout(e._t);
-      const had = _alarmMap.delete(key);
-      return _withCb(Promise.resolve(had), cb);
+      return _withCb(_rpc('wx.alarms.clear', { name: name || '' }), cb);
     },
-    clearAll(cb) {
-      for (const e of _alarmMap.values()) if (e._t) clearTimeout(e._t);
-      _alarmMap.clear();
-      return _withCb(Promise.resolve(true), cb);
-    },
+    clearAll(cb) { return _withCb(_rpc('wx.alarms.clearAll', {}), cb); },
     onAlarm: _onAlarm
   };
 
   const _permissions = {
-    contains(perms, cb) {
-      return _withCb(_rpc('wx.permissions.contains', { perms: perms || {} }), cb);
-    },
-    getAll(cb) {
-      return _withCb(_rpc('wx.permissions.getAll', {}), cb);
-    },
-    request(perms, cb) {
-      return _withCb(_rpc('wx.permissions.request', { perms: perms || {} }), cb);
-    },
-    remove(perms, cb) { return _withCb(Promise.resolve(false), cb); },
+    contains(perms, cb) { return _withCb(_rpc('wx.permissions.contains', { perms: perms || {} }), cb); },
+    getAll(cb) { return _withCb(_rpc('wx.permissions.getAll', {}), cb); },
+    request(perms, cb) { return _withCb(_rpc('wx.permissions.request', { perms: perms || {} }), cb); },
+    remove(perms, cb) { return _withCb(_rpc('wx.permissions.remove', { perms: perms || {} }), cb); },
     onAdded: _makeEvent(),
     onRemoved: _makeEvent()
   };
 
+  // Commands come from manifest.commands; the host only pushes wx.commands.command.
   const _commands = {
-    getAll(cb) { return _withCb(Promise.resolve([]), cb); },
+    getAll(cb) {
+      const src = (_MANIFEST && _MANIFEST.commands) || {};
+      const list = Object.keys(src).map(name => {
+        const c = src[name] || {};
+        const key = c.suggested_key || {};
+        return {
+          name,
+          description: c.description || '',
+          shortcut: key.default || '',
+          suggestedKey: key.default || ''
+        };
+      });
+      return _withCb(Promise.resolve(list), cb);
+    },
+    update(detail, cb) { return _withCb(Promise.resolve(), cb); },
+    reset(name, cb) {
+      if (typeof name === 'function') cb = name;
+      return _withCb(Promise.resolve(), cb);
+    },
     onCommand: _makeEvent()
   };
 
+  const _ctxOnClick = new Map();
   const _contextMenus = {
-    create(props, cb) { if (typeof cb === 'function') setTimeout(cb, 0); return (props && props.id) || 'ctx_' + (_seq++); },
-    update(id, props, cb) { return _withCb(Promise.resolve(), cb); },
-    remove(id, cb) { return _withCb(Promise.resolve(), cb); },
-    removeAll(cb) { return _withCb(Promise.resolve(), cb); },
-    onClicked: _makeEvent()
+    create(props, cb) {
+      const p = Object.assign({}, props || {});
+      if (!p.id) p.id = 'ctx_' + (_seq++);
+      if (typeof p.onclick === 'function') _ctxOnClick.set(String(p.id), p.onclick);
+      delete p.onclick;
+      const done = _rpc('wx.contextMenus.create', { props: p }).then(() => p.id);
+      if (typeof cb === 'function') {
+        done.then(
+          () => { _runtime.lastError = undefined; try { cb(); } catch (_) {} },
+          err => {
+            _runtime.lastError = { message: String(err && err.message || err || 'Error') };
+            try { cb(); } catch (_) {}
+            _runtime.lastError = undefined;
+          });
+      } else {
+        done.catch(() => {});
+      }
+      return p.id;
+    },
+    update(id, props, cb) {
+      const p = Object.assign({}, props || {});
+      if (typeof p.onclick === 'function') _ctxOnClick.set(String(id), p.onclick);
+      delete p.onclick;
+      return _withCb(_rpc('wx.contextMenus.update', { id, props: p }).then(() => undefined), cb);
+    },
+    remove(id, cb) {
+      _ctxOnClick.delete(String(id));
+      return _withCb(_rpc('wx.contextMenus.remove', { id }).then(() => undefined), cb);
+    },
+    removeAll(cb) {
+      _ctxOnClick.clear();
+      return _withCb(_rpc('wx.contextMenus.removeAll', {}).then(() => undefined), cb);
+    },
+    refresh(cb) { return _withCb(Promise.resolve(), cb); },
+    onClicked: _makeEvent(),
+    onShown: _makeEvent(),
+    onHidden: _makeEvent()
   };
 
-  const _fontSettings = {
-    getFontList(cb) {
-      return _withCb(Promise.resolve([
-        { fontId: 'sans-serif', displayName: 'Sans-serif' },
-        { fontId: 'serif', displayName: 'Serif' },
-        { fontId: 'monospace', displayName: 'Monospace' }
-      ]), cb);
-    }
-  };
-
-  const _windows = {
-    getCurrent(info, cb) { if (typeof info === 'function') cb = info; return _withCb(Promise.resolve({ id: 1, focused: true, type: 'normal' }), cb); },
-    getLastFocused(info, cb) { if (typeof info === 'function') cb = info; return _withCb(Promise.resolve({ id: 1, focused: true, type: 'normal' }), cb); },
-    create(data, cb) { return _tabs.create({ url: data && data.url }, cb); },
-    getAll(info, cb) {
-      if (typeof info === 'function') cb = info;
-      return _withCb(_tabs.query({}).then(tabs => [{ id: 1, focused: true, type: 'normal', tabs }]), cb);
+  const _cookies = {
+    get(details, cb) { return _withCb(_rpc('wx.cookies.get', { details: details || {} }), cb); },
+    getAll(details, cb) {
+      if (typeof details === 'function') { cb = details; details = {}; }
+      return _withCb(_rpc('wx.cookies.getAll', { details: details || {} }), cb);
     },
-    get(id, info, cb) {
-      if (typeof info === 'function') cb = info;
-      return _withCb(Promise.resolve({ id: id || 1, focused: true, type: 'normal' }), cb);
+    set(details, cb) { return _withCb(_rpc('wx.cookies.set', { details: details || {} }), cb); },
+    remove(details, cb) { return _withCb(_rpc('wx.cookies.remove', { details: details || {} }), cb); },
+    getAllCookieStores(cb) {
+      return _withCb(Promise.resolve([{ id: '0', tabIds: [], incognito: false }]), cb);
     },
-    update(id, info, cb) { return _withCb(Promise.resolve({ id: id || 1 }), cb); }
+    onChanged: _makeEvent()
   };
 
   const _i18n = {
     getMessage(name, subs) {
       if (!name) return '';
-      let v = _LOCALES[name];
+      const key = String(name);
+      if (key === '@@extension_id') return _ID;
+      if (key === '@@ui_locale') return _i18n.getUILanguage().replace('-', '_');
+      if (key === '@@bidi_dir') return 'ltr';
+      if (key === '@@bidi_reversed_dir') return 'rtl';
+      if (key === '@@bidi_start_edge') return 'left';
+      if (key === '@@bidi_end_edge') return 'right';
+      let v = _LOCALES[key];
       if (v === undefined) {
-        const low = String(name).toLowerCase();
+        const low = key.toLowerCase();
         for (const k in _LOCALES) { if (k.toLowerCase() === low) { v = _LOCALES[k]; break; } }
       }
       if (v === undefined) return '';
-      if (subs !== undefined) {
-        const arr = Array.isArray(subs) ? subs : [subs];
-        for (let i = 0; i < arr.length; i++) {
-          v = v.replace(new RegExp('\\$' + (i + 1), 'g'), String(arr[i]));
-        }
+      // Value may be "message\u0001{placeholdersJson}".
+      let msg = String(v);
+      let placeholders = {};
+      const sep = msg.indexOf('\u0001');
+      if (sep >= 0) {
+        try { placeholders = JSON.parse(msg.substring(sep + 1)) || {}; } catch (_) { placeholders = {}; }
+        msg = msg.substring(0, sep);
       }
-      return v;
+      const arr = subs === undefined ? [] : (Array.isArray(subs) ? subs : [subs]);
+      const protect = s => String(s).split(_D + _D).join('\u0002');
+      msg = protect(msg);
+      const phByLower = {};
+      for (const pk in placeholders) phByLower[pk.toLowerCase()] = placeholders[pk];
+      msg = msg.replace(new RegExp('\\' + _D + '([A-Za-z0-9_]+)\\' + _D, 'g'), (m, pname) => {
+        const ph = phByLower[String(pname).toLowerCase()];
+        if (ph && typeof ph.content === 'string') return protect(ph.content);
+        return m;
+      });
+      msg = msg.replace(new RegExp('\\' + _D + '([1-9])', 'g'), (m, n) => {
+        const val = arr[Number(n) - 1];
+        return val === undefined || val === null ? '' : String(val);
+      });
+      return msg.split('\u0002').join(_D);
     },
     getUILanguage() { return (typeof navigator !== 'undefined' && navigator.language) || 'en-US'; },
     getAcceptLanguages(cb) {
@@ -477,7 +729,31 @@ object WebExtShim {
     }
   };
 
+  function _tabAction(action, tabId, props) {
+    return _rpc('wx.tabs.action', {
+      action,
+      tabId: (tabId === undefined ? null : tabId),
+      props: props || {}
+    });
+  }
+  // MV2 tabs.executeScript/insertCSS/removeCSS routed onto the scripting RPC.
+  function _mv2Injection(tabId, details) {
+    const d = details || {};
+    const target = { tabId: (tabId === undefined ? null : tabId) };
+    if (d.allFrames) target.allFrames = true;
+    if (d.frameId !== undefined && d.frameId !== null) target.frameIds = [d.frameId];
+    const inj = { target };
+    if (d.file) inj.files = [d.file];
+    if (d.code !== undefined) inj.code = d.code;
+    if (d.css !== undefined) inj.css = d.css;
+    if (d.runAt) inj.runAt = d.runAt;
+    if (d.matchAboutBlank !== undefined) inj.matchAboutBlank = d.matchAboutBlank;
+    inj.origin = d.cssOrigin || 'author';
+    return inj;
+  }
+
   const _tabs = {
+    TAB_ID_NONE: -1,
     query(queryInfo, cb) {
       if (typeof queryInfo === 'function') { cb = queryInfo; queryInfo = {}; }
       return _withCb(_rpc('wx.tabs.query', queryInfo || {}), cb);
@@ -485,50 +761,271 @@ object WebExtShim {
     create(createProps, cb) {
       return _withCb(_rpc('wx.tabs.create', createProps || {}), cb);
     },
-    update(tabId, props, cb) {
-      if (typeof tabId === 'object') { cb = props; props = tabId; }
-      return _withCb(Promise.resolve({ id: tabId || 1, url: props && props.url }), cb);
-    },
-    reload(tabId, props, cb) {
-      if (typeof tabId === 'function') { cb = tabId; }
-      else if (typeof props === 'function') { cb = props; }
-      return _withCb(Promise.resolve(), cb);
-    },
-    remove(tabIds, cb) { return _withCb(Promise.resolve(), cb); },
-    executeScript(tabId, details, cb) {
-      if (typeof tabId === 'object') { cb = details; }
-      return _withCb(Promise.resolve([]), cb);
-    },
-    insertCSS(tabId, details, cb) {
-      if (typeof tabId === 'object') { cb = details; }
-      return _withCb(Promise.resolve(), cb);
-    },
-    removeCSS(tabId, details, cb) {
-      if (typeof tabId === 'object') { cb = details; }
-      return _withCb(Promise.resolve(), cb);
-    },
-    sendMessage(tabId, msg, optsOrCb, maybeCb) {
-      const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
-      return _withCb(_rpc('wx.tabs.sendMessage', { tabId, msg }), cb);
-    },
     get(tabId, cb) {
-      return _withCb(_tabs.query({}).then(list => list.find(t => t.id === tabId) || list[0]), cb);
+      const p = _rpc('wx.tabs.query', {}).then(list => {
+        const found = (list || []).find(t => t.id === tabId);
+        if (!found) throw new Error('No tab with id: ' + tabId);
+        return found;
+      });
+      return _withCb(p, cb);
     },
     getCurrent(cb) {
-      return _withCb(_tabs.query({ active: true, currentWindow: true }).then(list => list[0]), cb);
+      return _withCb(
+        _rpc('wx.tabs.query', { active: true, currentWindow: true }).then(list => (list || [])[0]), cb);
     },
-    onUpdated: _makeEvent(),
-    onActivated: _makeEvent(),
-    onRemoved: _makeEvent(),
+    getAllInWindow(windowId, cb) {
+      if (typeof windowId === 'function') cb = windowId;
+      return _withCb(_rpc('wx.tabs.query', {}), cb);
+    },
+    getSelected(windowId, cb) {
+      if (typeof windowId === 'function') cb = windowId;
+      return _tabs.getCurrent(cb);
+    },
+    update(tabId, props, cb) {
+      if (tabId && typeof tabId === 'object') { cb = props; props = tabId; tabId = null; }
+      if (typeof props === 'function') { cb = props; props = {}; }
+      return _withCb(_tabAction('update', tabId, props || {}), cb);
+    },
+    reload(tabId, reloadProperties, cb) {
+      if (typeof tabId === 'function') { cb = tabId; tabId = null; reloadProperties = {}; }
+      else if (tabId && typeof tabId === 'object') { cb = reloadProperties; reloadProperties = tabId; tabId = null; }
+      else if (typeof reloadProperties === 'function') { cb = reloadProperties; reloadProperties = {}; }
+      return _withCb(_tabAction('reload', tabId, reloadProperties || {}).then(() => undefined), cb);
+    },
+    remove(tabIds, cb) {
+      const ids = Array.isArray(tabIds) ? tabIds : [tabIds];
+      return _withCb(
+        Promise.all(ids.map(id => _tabAction('remove', id, {}))).then(() => undefined), cb);
+    },
+    duplicate(tabId, cb) {
+      if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+      return _withCb(_tabAction('duplicate', tabId, {}), cb);
+    },
+    move(tabIds, moveProperties, cb) {
+      const single = !Array.isArray(tabIds);
+      const ids = single ? [tabIds] : tabIds;
+      const p = Promise.all(ids.map(id => _tabAction('move', id, moveProperties || {})))
+        .then(list => single ? list[0] : list);
+      return _withCb(p, cb);
+    },
+    highlight(highlightInfo, cb) {
+      const info = highlightInfo || {};
+      const first = Array.isArray(info.tabs) ? info.tabs[0] : info.tabs;
+      return _withCb(_tabAction('highlight', first === undefined ? null : first, info), cb);
+    },
+    group(options, cb) {
+      const opts = options || {};
+      const gid = (opts.groupId !== undefined && opts.groupId !== null) ? opts.groupId : 1;
+      return _withCb(Promise.resolve(gid), cb);
+    },
+    ungroup(tabIds, cb) { return _withCb(Promise.resolve(), cb); },
+    getZoom(tabId, cb) {
+      if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+      return _withCb(_tabAction('getZoom', tabId, {}), cb);
+    },
+    setZoom(tabId, zoomFactor, cb) {
+      if (typeof tabId === 'number' && typeof zoomFactor === 'function') {
+        cb = zoomFactor; zoomFactor = tabId; tabId = null;
+      }
+      return _withCb(
+        _tabAction('setZoom', tabId, { zoomFactor }).then(() => undefined), cb);
+    },
+    getZoomSettings(tabId, cb) {
+      if (typeof tabId === 'function') cb = tabId;
+      return _withCb(Promise.resolve({
+        mode: 'automatic', scope: 'per-origin', defaultZoomFactor: 1
+      }), cb);
+    },
+    setZoomSettings(tabId, zoomSettings, cb) {
+      if (tabId && typeof tabId === 'object') { cb = zoomSettings; }
+      else if (typeof zoomSettings === 'function') cb = zoomSettings;
+      return _withCb(Promise.resolve(), cb);
+    },
+    detectLanguage(tabId, cb) {
+      if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+      return _withCb(_tabAction('detectLanguage', tabId, {}), cb);
+    },
+    captureVisibleTab(windowId, options, cb) {
+      let opts = options;
+      if (typeof windowId === 'function') { cb = windowId; opts = {}; }
+      else if (windowId && typeof windowId === 'object') { cb = options; opts = windowId; }
+      else if (typeof options === 'function') { cb = options; opts = {}; }
+      opts = opts || {};
+      const p = _rpc('wx.tabs.capture', {
+        tabId: null,
+        format: opts.format || 'png',
+        quality: (opts.quality === undefined ? null : opts.quality)
+      });
+      return _withCb(p, cb);
+    },
+    discard(tabId, cb) {
+      if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+      const p = tabId === null || tabId === undefined
+        ? Promise.resolve(undefined)
+        : _rpc('wx.tabs.query', {}).then(list => {
+            const t = (list || []).find(x => x.id === tabId);
+            return t ? Object.assign({}, t, { discarded: true }) : undefined;
+          }).catch(() => undefined);
+      return _withCb(p, cb);
+    },
+    goForward(tabId, cb) {
+      if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+      return _withCb(_tabAction('goForward', tabId, {}).then(() => undefined), cb);
+    },
+    goBack(tabId, cb) {
+      if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+      return _withCb(_tabAction('goBack', tabId, {}).then(() => undefined), cb);
+    },
+    connect(tabId, connectInfo) {
+      const info = connectInfo || {};
+      return _connectPort('wx.tabs.connect:' + tabId + ':' + (info.name || ''), { tabId });
+    },
+    sendMessage(tabId, msg, options, cb) {
+      if (typeof options === 'function') { cb = options; options = {}; }
+      const opts = options || {};
+      return _withCb(_rpc('wx.tabs.sendMessage', {
+        tabId, msg, frameId: (opts.frameId === undefined ? null : opts.frameId)
+      }), cb);
+    },
+    executeScript(tabId, details, cb) {
+      if (tabId && typeof tabId === 'object') { cb = details; details = tabId; tabId = null; }
+      const inj = _mv2Injection(tabId, details);
+      const p = _rpc('wx.scripting.executeScript', { injection: inj }).then(res => {
+        if (!Array.isArray(res)) return res === undefined ? [] : [res];
+        return res.map(r => (r && typeof r === 'object' && 'result' in r) ? r.result : r);
+      });
+      return _withCb(p, cb);
+    },
+    insertCSS(tabId, details, cb) {
+      if (tabId && typeof tabId === 'object') { cb = details; details = tabId; tabId = null; }
+      return _withCb(
+        _rpc('wx.scripting.insertCSS', { injection: _mv2Injection(tabId, details) })
+          .then(() => undefined), cb);
+    },
+    removeCSS(tabId, details, cb) {
+      if (tabId && typeof tabId === 'object') { cb = details; details = tabId; tabId = null; }
+      return _withCb(
+        _rpc('wx.scripting.removeCSS', { injection: _mv2Injection(tabId, details) })
+          .then(() => undefined), cb);
+    },
     onCreated: _makeEvent(),
+    onUpdated: _makeEvent(),
     onMoved: _makeEvent(),
-    onAttached: _makeEvent(),
-    onDetached: _makeEvent(),
-    onReplaced: _makeEvent(),
+    onActivated: _makeEvent(),
     onHighlighted: _makeEvent(),
-    onZoomChange: _makeEvent()
+    onDetached: _makeEvent(),
+    onAttached: _makeEvent(),
+    onRemoved: _makeEvent(),
+    onReplaced: _makeEvent(),
+    onZoomChange: _makeEvent(),
+    onSelectionChanged: _makeEvent(),
+    onActiveChanged: _makeEvent(),
+    onHighlightChanged: _makeEvent()
   };
 
+  const _tabGroups = {
+    TAB_GROUP_ID_NONE: -1,
+    get(groupId, cb) {
+      return _withCb(Promise.resolve({
+        id: groupId, title: '', color: 'grey', collapsed: false, windowId: 1
+      }), cb);
+    },
+    query(queryInfo, cb) {
+      if (typeof queryInfo === 'function') cb = queryInfo;
+      return _withCb(Promise.resolve([]), cb);
+    },
+    update(groupId, updateProperties, cb) {
+      if (typeof updateProperties === 'function') cb = updateProperties;
+      return _withCb(Promise.resolve({
+        id: groupId, title: (updateProperties && updateProperties.title) || '',
+        color: (updateProperties && updateProperties.color) || 'grey',
+        collapsed: !!(updateProperties && updateProperties.collapsed), windowId: 1
+      }), cb);
+    },
+    move(groupId, moveProperties, cb) {
+      if (typeof moveProperties === 'function') cb = moveProperties;
+      return _tabGroups.get(groupId, cb);
+    },
+    onCreated: _makeEvent(),
+    onUpdated: _makeEvent(),
+    onMoved: _makeEvent(),
+    onRemoved: _makeEvent()
+  };
+
+  function _windowObj(populate) {
+    const base = {
+      id: 1, focused: true, top: 0, left: 0,
+      width: (typeof innerWidth !== 'undefined' ? innerWidth : 0),
+      height: (typeof innerHeight !== 'undefined' ? innerHeight : 0),
+      type: 'normal', state: 'normal', incognito: false, alwaysOnTop: false
+    };
+    if (!populate) return Promise.resolve(base);
+    return _rpc('wx.tabs.query', {})
+      .then(tabs => Object.assign({}, base, { tabs: tabs || [] }))
+      .catch(() => Object.assign({}, base, { tabs: [] }));
+  }
+  const _windows = {
+    WINDOW_ID_NONE: -2,
+    WINDOW_ID_CURRENT: -1,
+    getCurrent(getInfo, cb) {
+      if (typeof getInfo === 'function') { cb = getInfo; getInfo = {}; }
+      return _withCb(_windowObj(!!(getInfo && getInfo.populate)), cb);
+    },
+    getLastFocused(getInfo, cb) {
+      if (typeof getInfo === 'function') { cb = getInfo; getInfo = {}; }
+      return _withCb(_windowObj(!!(getInfo && getInfo.populate)), cb);
+    },
+    get(windowId, getInfo, cb) {
+      if (typeof getInfo === 'function') { cb = getInfo; getInfo = {}; }
+      return _withCb(_windowObj(!!(getInfo && getInfo.populate)), cb);
+    },
+    getAll(getInfo, cb) {
+      if (typeof getInfo === 'function') { cb = getInfo; getInfo = {}; }
+      return _withCb(_windowObj(!!(getInfo && getInfo.populate)).then(w => [w]), cb);
+    },
+    create(createData, cb) {
+      const data = createData || {};
+      const urls = data.url === undefined ? [undefined]
+        : (Array.isArray(data.url) ? data.url : [data.url]);
+      const p = Promise.all(urls.map(u =>
+        _rpc('wx.tabs.create', u ? { url: u, active: data.focused !== false } : {})))
+        .then(tabs => _windowObj(false).then(w => Object.assign({}, w, { tabs })));
+      return _withCb(p, cb);
+    },
+    update(windowId, updateInfo, cb) {
+      if (typeof updateInfo === 'function') cb = updateInfo;
+      return _withCb(_windowObj(false), cb);
+    },
+    remove(windowId, cb) {
+      if (typeof windowId === 'function') cb = windowId;
+      return _withCb(Promise.resolve(), cb);
+    },
+    onCreated: _makeEvent(),
+    onRemoved: _makeEvent(),
+    onFocusChanged: _makeEvent(),
+    onBoundsChanged: _makeEvent()
+  };
+
+  function _mainFrame(details) {
+    const d = details || {};
+    const tabId = (d.tabId === undefined || d.tabId === null) ? null : d.tabId;
+    const query = tabId === null
+      ? _rpc('wx.tabs.query', { active: true, currentWindow: true })
+      : _rpc('wx.tabs.query', {});
+    return query.then(list => {
+      const tabs = list || [];
+      const tab = tabId === null ? tabs[0] : tabs.find(t => t.id === tabId);
+      return {
+        frameId: 0,
+        parentFrameId: -1,
+        url: (tab && tab.url) || '',
+        errorOccurred: false,
+        tabId: tab ? tab.id : tabId
+      };
+    }).catch(() => ({
+      frameId: 0, parentFrameId: -1, url: '', errorOccurred: false, tabId
+    }));
+  }
   const _webNavigation = {
     onBeforeNavigate: _makeEvent(),
     onCommitted: _makeEvent(),
@@ -539,8 +1036,93 @@ object WebExtShim {
     onReferenceFragmentUpdated: _makeEvent(),
     onTabReplaced: _makeEvent(),
     onHistoryStateUpdated: _makeEvent(),
-    getFrame(details, cb) { return _withCb(Promise.resolve(null), cb); },
-    getAllFrames(details, cb) { return _withCb(Promise.resolve([]), cb); }
+    getFrame(details, cb) {
+      const d = details || {};
+      if (d.frameId !== undefined && d.frameId !== null && d.frameId !== 0) {
+        return _withCb(Promise.resolve(null), cb);
+      }
+      return _withCb(_mainFrame(d), cb);
+    },
+    getAllFrames(details, cb) {
+      return _withCb(_mainFrame(details || {}).then(f => [f]), cb);
+    }
+  };
+
+  // webRequest: listeners are registered with the host per stage; the host calls
+  // globalThis.__osirisWebRequest(stage, detailsJsonString) synchronously and expects a
+  // JSON string back: {cancel, redirectUrl, requestHeaders, responseHeaders, authCredentials}.
+  const _wrStages = {};
+  function _wrEvent(stage) {
+    const entries = [];
+    _wrStages[stage] = entries;
+    return {
+      addListener(fn, filter, extraInfoSpec) {
+        if (typeof fn !== 'function') return;
+        entries.push({ fn, filter: filter || {}, extraInfoSpec: extraInfoSpec || [] });
+        _rpc('wx.webRequest.register', {
+          stage, filter: filter || {}, extraInfoSpec: extraInfoSpec || []
+        }).catch(() => {});
+      },
+      removeListener(fn) {
+        const i = entries.findIndex(e => e.fn === fn);
+        if (i >= 0) entries.splice(i, 1);
+        if (!entries.length) {
+          _rpc('wx.webRequest.unregister', { stage }).catch(() => {});
+        }
+      },
+      hasListener(fn) { return entries.some(e => e.fn === fn); },
+      hasListeners() { return entries.length > 0; },
+      _entries: entries
+    };
+  }
+  function _wrMatches(filter, details) {
+    const f = filter || {};
+    if (Array.isArray(f.urls) && f.urls.length) {
+      if (!f.urls.some(p => _matchPatternTest(p, details.url || ''))) return false;
+    }
+    if (Array.isArray(f.types) && f.types.length && details.type) {
+      if (!f.types.includes(details.type)) return false;
+    }
+    if (f.tabId !== undefined && f.tabId !== null && f.tabId !== -1 &&
+        details.tabId !== undefined && details.tabId !== f.tabId) return false;
+    if (f.windowId !== undefined && f.windowId !== null && f.windowId !== -1 &&
+        details.windowId !== undefined && details.windowId !== f.windowId) return false;
+    return true;
+  }
+  globalThis.__osirisWebRequest = function(stage, detailsJsonString) {
+    let details = {};
+    try {
+      details = typeof detailsJsonString === 'string'
+        ? JSON.parse(detailsJsonString) : (detailsJsonString || {});
+    } catch (_) { details = {}; }
+    const entries = _wrStages[stage] || [];
+    const out = {};
+    for (const e of entries) {
+      if (!_wrMatches(e.filter, details)) continue;
+      let r;
+      try { r = e.fn(details); } catch (_) { continue; }
+      if (!r || typeof r !== 'object' || typeof r.then === 'function') continue; // async ignored
+      if (r.cancel) out.cancel = true;
+      if (r.redirectUrl) out.redirectUrl = r.redirectUrl;
+      if (r.requestHeaders) out.requestHeaders = r.requestHeaders;
+      if (r.responseHeaders) out.responseHeaders = r.responseHeaders;
+      if (r.authCredentials) out.authCredentials = r.authCredentials;
+    }
+    try { return JSON.stringify(out); } catch (_) { return '{}'; }
+  };
+  const _webRequest = {
+    MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES: 20,
+    handlerBehaviorChanged(cb) { return _withCb(Promise.resolve(), cb); },
+    onBeforeRequest: _wrEvent('onBeforeRequest'),
+    onBeforeSendHeaders: _wrEvent('onBeforeSendHeaders'),
+    onSendHeaders: _wrEvent('onSendHeaders'),
+    onHeadersReceived: _wrEvent('onHeadersReceived'),
+    onAuthRequired: _wrEvent('onAuthRequired'),
+    onResponseStarted: _wrEvent('onResponseStarted'),
+    onBeforeRedirect: _wrEvent('onBeforeRedirect'),
+    onCompleted: _wrEvent('onCompleted'),
+    onErrorOccurred: _wrEvent('onErrorOccurred'),
+    onActionIgnored: _makeEvent()
   };
 
   const _dnr = {
@@ -554,6 +1136,7 @@ object WebExtShim {
     SESSION_RULESET_ID: '_session',
     RuleActionType: { BLOCK: 'block', REDIRECT: 'redirect', ALLOW: 'allow', UPGRADE_SCHEME: 'upgradeScheme', MODIFY_HEADERS: 'modifyHeaders', ALLOW_ALL_REQUESTS: 'allowAllRequests' },
     ResourceType: { MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame', STYLESHEET: 'stylesheet', SCRIPT: 'script', IMAGE: 'image', FONT: 'font', OBJECT: 'object', XMLHTTPREQUEST: 'xmlhttprequest', PING: 'ping', CSP_REPORT: 'csp_report', MEDIA: 'media', WEBSOCKET: 'websocket', OTHER: 'other' },
+    DomainType: { FIRST_PARTY: 'firstParty', THIRD_PARTY: 'thirdParty' },
     getEnabledRulesets(cb) { return _withCb(_rpc('wx.dnr.getEnabledRulesets', {}), cb); },
     updateEnabledRulesets(opts, cb) {
       return _withCb(_rpc('wx.dnr.updateEnabledRulesets', opts || {}).then(() => undefined), cb);
@@ -586,6 +1169,10 @@ object WebExtShim {
       return _withCb(Promise.resolve({ isSupported: ok }), cb);
     },
     setExtensionActionOptions(opts, cb) { return _withCb(Promise.resolve(), cb); },
+    testMatchOutcome(request, options, cb) {
+      if (typeof options === 'function') cb = options;
+      return _withCb(Promise.resolve({ matchedRules: [] }), cb);
+    },
     onRuleMatchedDebug: _makeEvent()
   };
 
@@ -595,14 +1182,20 @@ object WebExtShim {
     return out;
   }
   const _scripting = {
+    ExecutionWorld: { ISOLATED: 'ISOLATED', MAIN: 'MAIN' },
+    CSSOrigin: { AUTHOR: 'AUTHOR', USER: 'USER' },
     executeScript(inj, cb) {
       return _withCb(_rpc('wx.scripting.executeScript', { injection: _scriptingInjection(inj) }), cb);
     },
     insertCSS(inj, cb) {
-      return _withCb(_rpc('wx.scripting.insertCSS', { injection: inj || {} }).then(() => undefined), cb);
+      const injection = Object.assign({}, inj || {});
+      if (!injection.origin) injection.origin = 'AUTHOR';
+      return _withCb(_rpc('wx.scripting.insertCSS', { injection }).then(() => undefined), cb);
     },
     removeCSS(inj, cb) {
-      return _withCb(_rpc('wx.scripting.removeCSS', { injection: inj || {} }).then(() => undefined), cb);
+      const injection = Object.assign({}, inj || {});
+      if (!injection.origin) injection.origin = 'AUTHOR';
+      return _withCb(_rpc('wx.scripting.removeCSS', { injection }).then(() => undefined), cb);
     },
     registerContentScripts(scripts, cb) {
       return _withCb(_rpc('wx.scripting.register', { scripts: scripts || [] }).then(() => undefined), cb);
@@ -620,72 +1213,1101 @@ object WebExtShim {
     }
   };
 
-  const _action = {
-    setBadgeText(details, cb) { return _withCb(_rpc('wx.action.setBadgeText', details || {}), cb); },
-    setBadgeBackgroundColor(details, cb) { return _withCb(Promise.resolve(), cb); },
-    setTitle(details, cb) { return _withCb(_rpc('wx.action.setTitle', details || {}), cb); },
-    setIcon(details, cb) { return _withCb(Promise.resolve(), cb); },
-    getBadgeText(details, cb) {
-      if (typeof details === 'function') cb = details;
-      return _withCb(_rpc('wx.action.getBadgeText', {}), cb);
+  // Runs a wx.scripting.exec push in this (isolated) world and replies via wx.scripting.result.
+  function _runScriptingExec(m) {
+    const execId = m.execId;
+    const finish = (ok, result, error) => {
+      let safe = result;
+      try { safe = result === undefined ? null : JSON.parse(JSON.stringify(result)); }
+      catch (_) { safe = String(result); }
+      _rpc('wx.scripting.result', { execId, ok, result: safe, error: error || null }).catch(() => {});
+    };
+    try {
+      let result;
+      if (Array.isArray(m.files)) {
+        for (const f of m.files) {
+          if (f && typeof f.code === 'string') result = (0, eval)(f.code);
+        }
+      }
+      if (typeof m.func === 'string' && m.func) {
+        const fn = (0, eval)('(' + m.func + ')');
+        result = fn.apply(null, Array.isArray(m.args) ? m.args : []);
+      } else if (typeof m.code === 'string' && m.code) {
+        result = (0, eval)(m.code);
+      }
+      if (result && typeof result.then === 'function') {
+        result.then(
+          val => finish(true, val, null),
+          err => finish(false, null, String(err && err.message || err || 'Error')));
+      } else {
+        finish(true, result, null);
+      }
+    } catch (e) {
+      finish(false, null, String(e && e.message || e || 'Error'));
+    }
+  }
+
+  function _makeAction() {
+    const set = (kind, details, cb) =>
+      _withCb(_rpc('wx.action.set', { kind, details: details || {} }).then(() => undefined), cb);
+    const get = (kind, details, cb, fallback) => {
+      if (typeof details === 'function') { cb = details; details = {}; }
+      const p = _rpc('wx.action.get', { kind, details: details || {} })
+        .then(v => (v === undefined || v === null) && fallback !== undefined ? fallback : v)
+        .catch(err => { if (fallback !== undefined) return fallback; throw err; });
+      return _withCb(p, cb);
+    };
+    const manifestAction = _MANIFEST.action || _MANIFEST.browser_action || _MANIFEST.page_action || {};
+    return {
+      setBadgeText(details, cb) { return set('badgeText', details, cb); },
+      getBadgeText(details, cb) { return get('badgeText', details, cb, ''); },
+      setBadgeBackgroundColor(details, cb) { return set('badgeColor', details, cb); },
+      getBadgeBackgroundColor(details, cb) { return get('badgeColor', details, cb, [0, 0, 0, 0]); },
+      setBadgeTextColor(details, cb) { return _withCb(Promise.resolve(), cb); },
+      getBadgeTextColor(details, cb) {
+        if (typeof details === 'function') cb = details;
+        return _withCb(Promise.resolve([255, 255, 255, 255]), cb);
+      },
+      setTitle(details, cb) { return set('title', details, cb); },
+      getTitle(details, cb) { return get('title', details, cb, manifestAction.default_title || ''); },
+      setIcon(details, cb) {
+        const d = Object.assign({}, details || {});
+        delete d.imageData; // not JSON-serializable; path-based icons go to the host
+        return set('icon', d, cb);
+      },
+      setPopup(details, cb) { return set('popup', details, cb); },
+      getPopup(details, cb) {
+        const pop = manifestAction.default_popup || '';
+        return get('popup', details, cb, pop ? _getURL(pop) : '');
+      },
+      enable(tabId, cb) {
+        if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+        return set('enabled', { tabId: tabId === undefined ? null : tabId, enabled: true }, cb);
+      },
+      disable(tabId, cb) {
+        if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+        return set('enabled', { tabId: tabId === undefined ? null : tabId, enabled: false }, cb);
+      },
+      isEnabled(tabId, cb) {
+        if (typeof tabId === 'function') { cb = tabId; tabId = null; }
+        return get('enabled', { tabId: tabId === undefined ? null : tabId }, cb, true);
+      },
+      show(tabId, cb) { return this.enable(tabId, cb); },
+      hide(tabId, cb) { return this.disable(tabId, cb); },
+      isShown(details, cb) {
+        const tabId = details && typeof details === 'object' ? details.tabId : details;
+        return this.isEnabled(tabId, cb);
+      },
+      openPopup(options, cb) {
+        if (typeof options === 'function') { cb = options; options = {}; }
+        return _withCb(
+          _rpc('wx.action.openPopup', { options: options || {} }).then(() => undefined), cb);
+      },
+      onClicked: _makeEvent()
+    };
+  }
+  const _action = _makeAction();
+  const _browserAction = _makeAction();
+  const _pageAction = _makeAction();
+
+  const _downloads = {
+    download(options, cb) {
+      return _withCb(_rpc('wx.downloads.download', { options: options || {} }), cb);
     },
-    getBadgeBackgroundColor(details, cb) {
-      if (typeof details === 'function') cb = details;
-      return _withCb(Promise.resolve([0, 0, 0, 0]), cb);
+    search(query, cb) {
+      if (typeof query === 'function') { cb = query; query = {}; }
+      return _withCb(_rpc('wx.downloads.search', { query: query || {} }), cb);
     },
+    pause(downloadId, cb) {
+      return _withCb(_rpc('wx.downloads.pause', { id: downloadId }).then(() => undefined), cb);
+    },
+    resume(downloadId, cb) {
+      return _withCb(_rpc('wx.downloads.resume', { id: downloadId }).then(() => undefined), cb);
+    },
+    cancel(downloadId, cb) {
+      return _withCb(_rpc('wx.downloads.cancel', { id: downloadId }).then(() => undefined), cb);
+    },
+    erase(query, cb) {
+      if (typeof query === 'function') { cb = query; query = {}; }
+      return _withCb(_rpc('wx.downloads.erase', { query: query || {} }), cb);
+    },
+    removeFile(downloadId, cb) {
+      return _withCb(_rpc('wx.downloads.erase', { query: { id: downloadId } }).then(() => undefined), cb);
+    },
+    acceptDanger(downloadId, cb) { return _withCb(Promise.resolve(), cb); },
+    open(downloadId, cb) { return _withCb(Promise.resolve(), cb); },
+    show(downloadId, cb) { return _withCb(Promise.resolve(), cb); },
+    showDefaultFolder(cb) { return _withCb(Promise.resolve(), cb); },
+    getFileIcon(downloadId, options, cb) {
+      if (typeof options === 'function') cb = options;
+      return _withCb(Promise.resolve(''), cb);
+    },
+    setShelfEnabled(enabled, cb) { return _withCb(Promise.resolve(), cb); },
+    setUiOptions(options, cb) { return _withCb(Promise.resolve(), cb); },
+    onCreated: _makeEvent(),
+    onChanged: _makeEvent(),
+    onDeterminingFilename: _makeEvent(),
+    onErased: _makeEvent()
+  };
+
+  const _notifications = {
+    create(idOrOptions, optionsOrCb, maybeCb) {
+      let id = null, options = {}, cb;
+      if (typeof idOrOptions === 'string') {
+        id = idOrOptions; options = optionsOrCb || {}; cb = maybeCb;
+      } else {
+        options = idOrOptions || {};
+        cb = typeof optionsOrCb === 'function' ? optionsOrCb : maybeCb;
+      }
+      return _withCb(_rpc('wx.notifications.create', { id, options }), cb);
+    },
+    update(id, options, cb) {
+      return _withCb(
+        _rpc('wx.notifications.create', { id, options: options || {} }).then(() => true), cb);
+    },
+    clear(id, cb) { return _withCb(_rpc('wx.notifications.clear', { id }), cb); },
+    getAll(cb) { return _withCb(_rpc('wx.notifications.getAll', {}), cb); },
+    getPermissionLevel(cb) { return _withCb(Promise.resolve('granted'), cb); },
+    onClicked: _makeEvent(),
+    onClosed: _makeEvent(),
+    onButtonClicked: _makeEvent(),
+    onPermissionLevelChanged: _makeEvent(),
+    onShowSettings: _makeEvent()
+  };
+
+  const _management = {
+    getAll(cb) { return _withCb(_rpc('wx.management.getAll', {}), cb); },
+    getSelf(cb) { return _withCb(_rpc('wx.management.getSelf', {}), cb); },
+    get(id, cb) {
+      const p = _rpc('wx.management.getAll', {}).then(list => {
+        const found = (list || []).find(e => e.id === id);
+        if (!found) throw new Error('No extension with id: ' + id);
+        return found;
+      });
+      return _withCb(p, cb);
+    },
+    setEnabled(id, enabled, cb) {
+      return _withCb(
+        _rpc('wx.management.setEnabled', { id, enabled: !!enabled }).then(() => undefined), cb);
+    },
+    uninstall(id, options, cb) {
+      if (typeof options === 'function') cb = options;
+      return _withCb(_rpc('wx.management.uninstall', { id }).then(() => undefined), cb);
+    },
+    uninstallSelf(options, cb) {
+      if (typeof options === 'function') cb = options;
+      return _withCb(_rpc('wx.management.uninstallSelf', {}).then(() => undefined), cb);
+    },
+    getPermissionWarningsById(id, cb) { return _withCb(Promise.resolve([]), cb); },
+    getPermissionWarningsByManifest(manifestStr, cb) { return _withCb(Promise.resolve([]), cb); },
+    launchApp(id, cb) { return _withCb(_notSup('management.launchApp'), cb); },
+    createAppShortcut(id, cb) { return _withCb(_notSup('management.createAppShortcut'), cb); },
+    setLaunchType(id, launchType, cb) { return _withCb(_notSup('management.setLaunchType'), cb); },
+    generateAppForLink(url, title, cb) { return _withCb(_notSup('management.generateAppForLink'), cb); },
+    onInstalled: _makeEvent(),
+    onUninstalled: _makeEvent(),
+    onEnabled: _makeEvent(),
+    onDisabled: _makeEvent()
+  };
+
+  const _identity = {
+    getRedirectURL(path) {
+      return 'https://' + _ID + '.chromiumapp.org/' + String(path || '').replace(/^\/+/, '');
+    },
+    launchWebAuthFlow(details, cb) {
+      return _withCb(_notSup('identity.launchWebAuthFlow'), cb);
+    },
+    getAuthToken(details, cb) {
+      if (typeof details === 'function') cb = details;
+      return _withCb(_notSup('identity.getAuthToken'), cb);
+    },
+    getProfileUserInfo(details, cb) {
+      if (typeof details === 'function') cb = details;
+      return _withCb(_notSup('identity.getProfileUserInfo'), cb);
+    },
+    getAccounts(cb) { return _withCb(_notSup('identity.getAccounts'), cb); },
+    removeCachedAuthToken(details, cb) { return _withCb(Promise.resolve(), cb); },
+    clearAllCachedAuthTokens(cb) { return _withCb(Promise.resolve(), cb); },
+    onSignInChanged: _makeEvent()
+  };
+
+  const _topSites = {
+    get(cb) { return _withCb(_rpc('wx.topSites.get', {}), cb); }
+  };
+
+  const _bookmarks = {
+    getTree(cb) { return _withCb(_rpc('wx.bookmarks.getTree', {}), cb); },
+    getChildren(id, cb) { return _withCb(_rpc('wx.bookmarks.getChildren', { id }), cb); },
+    get(idOrIds, cb) {
+      const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
+      return _withCb(_rpc('wx.bookmarks.get', { ids }), cb);
+    },
+    getRecent(numberOfItems, cb) {
+      return _withCb(_rpc('wx.bookmarks.search', { query: '' })
+        .then(list => (list || []).slice(0, numberOfItems || 10)), cb);
+    },
+    search(query, cb) {
+      if (typeof query === 'function') { cb = query; query = ''; }
+      return _withCb(_rpc('wx.bookmarks.search', { query: query || '' }), cb);
+    },
+    create(bookmark, cb) {
+      return _withCb(_rpc('wx.bookmarks.create', { bookmark: bookmark || {} }), cb);
+    },
+    remove(id, cb) {
+      return _withCb(_rpc('wx.bookmarks.remove', { id }).then(() => undefined), cb);
+    },
+    removeTree(id, cb) {
+      return _withCb(_rpc('wx.bookmarks.remove', { id }).then(() => undefined), cb);
+    },
+    update(id, changes, cb) {
+      return _withCb(_rpc('wx.bookmarks.update', { id, changes: changes || {} }), cb);
+    },
+    move(id, destination, cb) {
+      return _withCb(_rpc('wx.bookmarks.move', { id, destination: destination || {} }), cb);
+    },
+    onCreated: _makeEvent(),
+    onRemoved: _makeEvent(),
+    onChanged: _makeEvent(),
+    onMoved: _makeEvent(),
+    onChildrenReordered: _makeEvent(),
+    onImportBegan: _makeEvent(),
+    onImportEnded: _makeEvent()
+  };
+
+  const _history = {
+    search(query, cb) {
+      if (typeof query === 'function') { cb = query; query = {}; }
+      return _withCb(_rpc('wx.history.search', { query: query || {} }), cb);
+    },
+    getVisits(details, cb) {
+      return _withCb(_rpc('wx.history.getVisits', { url: (details && details.url) || '' }), cb);
+    },
+    addUrl(details, cb) {
+      const d = details || {};
+      return _withCb(
+        _rpc('wx.history.addUrl', { url: d.url || '', details: d }).then(() => undefined), cb);
+    },
+    deleteUrl(details, cb) {
+      return _withCb(
+        _rpc('wx.history.deleteUrl', { url: (details && details.url) || '' })
+          .then(() => undefined), cb);
+    },
+    deleteRange(range, cb) {
+      const r = range || {};
+      return _withCb(_rpc('wx.history.deleteRange', {
+        startTime: r.startTime, endTime: r.endTime, range: r
+      }).then(() => undefined), cb);
+    },
+    deleteAll(cb) {
+      return _withCb(_rpc('wx.history.deleteAll', {}).then(() => undefined), cb);
+    },
+    onVisited: _makeEvent(),
+    onVisitRemoved: _makeEvent()
+  };
+
+  const _sessions = {
+    getRecentlyClosed(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = {}; }
+      return _withCb(_rpc('wx.sessions.getRecentlyClosed', { filter: filter || {} }), cb);
+    },
+    restore(sessionId, cb) {
+      if (typeof sessionId === 'function') { cb = sessionId; sessionId = null; }
+      return _withCb(_rpc('wx.sessions.restore', { sessionId: sessionId || null }), cb);
+    },
+    getDevices(filter, cb) {
+      if (typeof filter === 'function') cb = filter;
+      return _withCb(Promise.resolve([]), cb);
+    },
+    onChanged: _makeEvent()
+  };
+
+  const _power = {
+    requestKeepAwake(level) {},
+    releaseKeepAwake() {},
+    reportActivity(cb) { return _withCb(Promise.resolve(), cb); }
+  };
+
+  let _idleInterval = 60;
+  const _idle = {
+    queryState(detectionIntervalInSeconds, cb) {
+      if (typeof detectionIntervalInSeconds === 'function') cb = detectionIntervalInSeconds;
+      return _withCb(Promise.resolve('active'), cb);
+    },
+    setDetectionInterval(intervalInSeconds) {
+      if (Number(intervalInSeconds) > 0) _idleInterval = Number(intervalInSeconds);
+    },
+    getAutoLockDelay(cb) { return _withCb(Promise.resolve(0), cb); },
+    onStateChanged: _makeEvent()
+  };
+
+  const _search = {
+    query(queryInfo, cb) {
+      const q = queryInfo || {};
+      return _withCb(_rpc('wx.search.query', {
+        text: q.text || '',
+        disposition: q.disposition || 'CURRENT_TAB',
+        tabId: (q.tabId === undefined ? null : q.tabId)
+      }).then(() => undefined), cb);
+    },
+    get(cb) { return _withCb(Promise.resolve([]), cb); }
+  };
+
+  let _ttsOnEvent = null;
+  const _tts = {
+    speak(utterance, options, cb) {
+      if (typeof options === 'function') { cb = options; options = {}; }
+      const opts = Object.assign({}, options || {});
+      _ttsOnEvent = typeof opts.onEvent === 'function' ? opts.onEvent : null;
+      delete opts.onEvent;
+      return _withCb(
+        _rpc('wx.tts.speak', { utterance: String(utterance || ''), options: opts })
+          .then(() => undefined), cb);
+    },
+    stop() { _rpc('wx.tts.stop', {}).catch(() => {}); },
+    pause() {},
+    resume() {},
+    isSpeaking(cb) { return _withCb(Promise.resolve(false), cb); },
+    getVoices(cb) { return _withCb(_rpc('wx.tts.getVoices', {}), cb); }
+  };
+  const _ttsEngine = {
+    onSpeak: _makeEvent(),
+    onStop: _makeEvent(),
+    onPause: _makeEvent(),
+    onResume: _makeEvent(),
+    updateVoices(voices) {},
+    sendTtsEvent(event) {}
+  };
+
+  const _sidePanel = {
+    open(options, cb) {
+      return _withCb(_rpc('wx.sidePanel.open', { options: options || {} }).then(() => undefined), cb);
+    },
+    setOptions(options, cb) {
+      return _withCb(
+        _rpc('wx.sidePanel.setOptions', { options: options || {} }).then(() => undefined), cb);
+    },
+    getOptions(options, cb) {
+      if (typeof options === 'function') { cb = options; options = {}; }
+      return _withCb(_rpc('wx.sidePanel.getOptions', { options: options || {} }), cb);
+    },
+    setPanelBehavior(behavior, cb) {
+      return _withCb(
+        _rpc('wx.sidePanel.setPanelBehavior', { behavior: behavior || {} })
+          .then(() => undefined), cb);
+    },
+    getPanelBehavior(cb) {
+      return _withCb(Promise.resolve({ openPanelOnActionClick: false }), cb);
+    }
+  };
+
+  const _offscreen = {
+    Reason: {
+      TESTING: 'TESTING', AUDIO_PLAYBACK: 'AUDIO_PLAYBACK', IFRAME_SCRIPTING: 'IFRAME_SCRIPTING',
+      DOM_SCRAPING: 'DOM_SCRAPING', BLOBS: 'BLOBS', DOM_PARSER: 'DOM_PARSER',
+      USER_MEDIA: 'USER_MEDIA', DISPLAY_MEDIA: 'DISPLAY_MEDIA', WEB_RTC: 'WEB_RTC',
+      CLIPBOARD: 'CLIPBOARD', LOCAL_STORAGE: 'LOCAL_STORAGE', WORKERS: 'WORKERS',
+      BATTERY_STATUS: 'BATTERY_STATUS', MATCH_MEDIA: 'MATCH_MEDIA', GEOLOCATION: 'GEOLOCATION'
+    },
+    createDocument(options, cb) {
+      return _withCb(_rpc('wx.offscreen.create', { options: options || {} }).then(() => undefined), cb);
+    },
+    hasDocument(cb) { return _withCb(_rpc('wx.offscreen.has', {}), cb); },
+    closeDocument(cb) {
+      return _withCb(_rpc('wx.offscreen.close', {}).then(() => undefined), cb);
+    }
+  };
+
+  const _userScripts = {
+    ExecutionWorld: { USER_SCRIPT: 'USER_SCRIPT', MAIN: 'MAIN' },
+    register(scripts, cb) {
+      return _withCb(_rpc('wx.userScripts.register', { scripts: scripts || [] }), cb);
+    },
+    getScripts(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = {}; }
+      return _withCb(_rpc('wx.userScripts.get', { filter: filter || {} }), cb);
+    },
+    unregister(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = {}; }
+      return _withCb(
+        _rpc('wx.userScripts.unregister', { filter: filter || {} }).then(() => undefined), cb);
+    },
+    update(scripts, cb) {
+      return _withCb(
+        _rpc('wx.userScripts.update', { scripts: scripts || [] }).then(() => undefined), cb);
+    },
+    configureWorld(properties, cb) {
+      return _withCb(
+        _rpc('wx.userScripts.configureWorld', { properties: properties || {} })
+          .then(() => undefined), cb);
+    },
+    getWorldConfigurations(cb) { return _withCb(Promise.resolve([]), cb); },
+    resetWorldConfiguration(worldId, cb) {
+      if (typeof worldId === 'function') cb = worldId;
+      return _withCb(Promise.resolve(), cb);
+    }
+  };
+
+  const _extension = {
+    inIncognitoContext: false,
+    getURL: _getURL,
+    getViews(fetchProperties) { return []; },
+    getBackgroundPage() { return null; },
+    getExtensionTabs(windowId) { return []; },
+    isAllowedFileSchemeAccess(cb) { return _withCb(Promise.resolve(false), cb); },
+    isAllowedIncognitoAccess(cb) { return _withCb(Promise.resolve(true), cb); },
+    sendRequest(...args) {
+      let request, cb;
+      if (typeof args[0] === 'string') {
+        if (args[0] !== _ID) {
+          cb = args.find(a => typeof a === 'function');
+          return _withCb(
+            Promise.reject(new Error('Messaging other extensions is not supported on this browser')), cb);
+        }
+        request = args[1];
+        cb = args.slice(2).find(a => typeof a === 'function');
+      } else {
+        request = args[0];
+        cb = args.slice(1).find(a => typeof a === 'function');
+      }
+      return _withCb(_rpc('wx.runtime.sendMessage', { msg: request }), cb);
+    },
+    connect(...args) { return _runtime.connect(...args); },
+    onRequest: _makeEvent(),
+    onRequestExternal: _makeEvent()
+  };
+  Object.defineProperty(_extension, 'lastError', {
+    get() { return _runtime.lastError; },
+    enumerable: true
+  });
+
+  const _fontSettings = {
+    getFontList(cb) {
+      return _withCb(Promise.resolve([
+        { fontId: 'sans-serif', displayName: 'Sans-serif' },
+        { fontId: 'serif', displayName: 'Serif' },
+        { fontId: 'monospace', displayName: 'Monospace' }
+      ]), cb);
+    },
+    getFont(details, cb) {
+      if (typeof details === 'function') cb = details;
+      const generic = (details && details.genericFamily) || 'standard';
+      const fontId = generic === 'fixed' ? 'monospace' : 'sans-serif';
+      return _withCb(Promise.resolve({ fontId }), cb);
+    },
+    setFont(details, cb) { return _withCb(Promise.resolve(), cb); },
+    clearFont(details, cb) {
+      if (typeof details === 'function') cb = details;
+      return _withCb(Promise.resolve(), cb);
+    },
+    getDefaultFontSize(cb) { return _withCb(Promise.resolve({ pixelSize: 16 }), cb); },
+    setDefaultFontSize(details, cb) { return _withCb(Promise.resolve(), cb); },
+    clearDefaultFontSize(cb) { return _withCb(Promise.resolve(), cb); },
+    getMinimumFontSize(cb) { return _withCb(Promise.resolve({ pixelSize: 6 }), cb); },
+    setMinimumFontSize(details, cb) { return _withCb(Promise.resolve(), cb); },
+    clearMinimumFontSize(cb) { return _withCb(Promise.resolve(), cb); },
+    getDefaultFixedFontSize(cb) { return _withCb(Promise.resolve({ pixelSize: 13 }), cb); },
+    setDefaultFixedFontSize(details, cb) { return _withCb(Promise.resolve(), cb); },
+    clearDefaultFixedFontSize(cb) { return _withCb(Promise.resolve(), cb); },
+    onFontChanged: _makeEvent(),
+    onDefaultFontSizeChanged: _makeEvent(),
+    onMinimumFontSizeChanged: _makeEvent(),
+    onDefaultFixedFontSizeChanged: _makeEvent()
+  };
+
+  // --- Impossible-on-this-browser namespaces: present for feature detection,
+  //     methods reject/throw cleanly instead of crashing the extension. ---
+  const _debugger = _stubNs('debugger',
+    ['attach', 'detach', 'sendCommand', 'getTargets'], ['onEvent', 'onDetach']);
+  const _nativeMessaging = {
+    connectNative(name) {
+      throw new Error('nativeMessaging.connectNative is not supported on this browser');
+    },
+    sendNativeMessage: _rejectMethod('nativeMessaging.sendNativeMessage')
+  };
+  const _tabCapture = _stubNs('tabCapture',
+    ['capture', 'captureOffscreenTab', 'getCapturedTabs', 'getMediaStreamId'],
+    ['onStatusChanged']);
+  const _desktopCapture = {
+    chooseDesktopMedia(sources, targetTab, cb) {
+      const callback = typeof targetTab === 'function' ? targetTab : cb;
+      _withCb(_notSup('desktopCapture.chooseDesktopMedia'), callback);
+      return 0;
+    },
+    cancelChooseDesktopMedia(requestId) {}
+  };
+  const _proxy = {
+    settings: _makeSetting('proxy.settings'),
+    onProxyError: _makeEvent()
+  };
+  const _devtools = {
+    inspectedWindow: {
+      tabId: -1,
+      eval: _rejectMethod('devtools.inspectedWindow.eval'),
+      reload() {},
+      getResources(cb) { return _withCb(Promise.resolve([]), cb); },
+      onResourceAdded: _makeEvent(),
+      onResourceContentCommitted: _makeEvent()
+    },
+    panels: {
+      themeName: 'default',
+      create: _rejectMethod('devtools.panels.create'),
+      setOpenResourceHandler() {},
+      openResource: _rejectMethod('devtools.panels.openResource'),
+      elements: {
+        createSidebarPane: _rejectMethod('devtools.panels.elements.createSidebarPane'),
+        onSelectionChanged: _makeEvent()
+      },
+      sources: {
+        createSidebarPane: _rejectMethod('devtools.panels.sources.createSidebarPane'),
+        onSelectionChanged: _makeEvent()
+      }
+    },
+    network: {
+      getHAR: _rejectMethod('devtools.network.getHAR'),
+      onRequestFinished: _makeEvent(),
+      onNavigated: _makeEvent()
+    },
+    recorder: {
+      createView: _rejectMethod('devtools.recorder.createView'),
+      registerRecorderExtensionPlugin: _rejectMethod('devtools.recorder.registerRecorderExtensionPlugin')
+    }
+  };
+  const _gcm = Object.assign(
+    _stubNs('gcm', ['register', 'unregister', 'send'],
+      ['onMessage', 'onMessagesDeleted', 'onSendError']),
+    { MAX_MESSAGE_SIZE: 4096 });
+  const _enterprise = {
+    deviceAttributes: _stubNs('enterprise.deviceAttributes',
+      ['getDirectoryDeviceId', 'getDeviceSerialNumber', 'getDeviceAssetId',
+       'getDeviceAnnotatedLocation', 'getDeviceHostname']),
+    platformKeys: _stubNs('enterprise.platformKeys',
+      ['getTokens', 'getCertificates', 'importCertificate', 'removeCertificate',
+       'challengeMachineKey', 'challengeUserKey']),
+    networkingAttributes: _stubNs('enterprise.networkingAttributes', ['getNetworkDetails']),
+    hardwarePlatform: _stubNs('enterprise.hardwarePlatform', ['getHardwarePlatformInfo']),
+    login: _stubNs('enterprise.login', ['exitCurrentManagedGuestSession']),
+    remoteDesktop: _stubNs('enterprise.remoteDesktop', ['startDesktopSession'])
+  };
+  const _vpnProvider = _stubNs('vpnProvider',
+    ['createConfig', 'destroyConfig', 'setParameters', 'sendPacket',
+     'notifyConnectionStateChanged'],
+    ['onPacketReceived', 'onConfigCreated', 'onConfigRemoved',
+     'onPlatformMessage', 'onUIEvent']);
+  function _declContentCtor() {
+    return function(options) { Object.assign(this, options || {}); };
+  }
+  const _declarativeContent = {
+    PageStateMatcher: _declContentCtor(),
+    ShowAction: _declContentCtor(),
+    ShowPageAction: _declContentCtor(),
+    SetIcon: _declContentCtor(),
+    RequestContentScript: _declContentCtor(),
+    onPageChanged: Object.assign(_makeEvent(), {
+      addRules: _rejectMethod('declarativeContent.onPageChanged.addRules'),
+      removeRules: _rejectMethod('declarativeContent.onPageChanged.removeRules'),
+      getRules: _rejectMethod('declarativeContent.onPageChanged.getRules')
+    })
+  };
+  const _contentSettings = {};
+  for (const k of ['cookies', 'images', 'javascript', 'plugins', 'popups', 'notifications',
+                   'fullscreen', 'mouselock', 'microphone', 'camera', 'unsandboxedPlugins',
+                   'automaticDownloads']) {
+    _contentSettings[k] = _makeSetting('contentSettings.' + k);
+  }
+  const _pageCapture = _stubNs('pageCapture', ['saveAsMHTML']);
+  const _browsingData = {};
+  for (const m of ['remove', 'removeAppcache', 'removeCache', 'removeCacheStorage',
+                   'removeCookies', 'removeDownloads', 'removeFileSystems', 'removeFormData',
+                   'removeHistory', 'removeIndexedDB', 'removeLocalStorage', 'removePasswords',
+                   'removePluginData', 'removeServiceWorkers', 'removeWebSQL']) {
+    _browsingData[m] = _resolveMethod(undefined);
+  }
+  _browsingData.settings = function(cb) {
+    const flags = {
+      appcache: false, cache: false, cacheStorage: false, cookies: false, downloads: false,
+      fileSystems: false, formData: false, history: false, indexedDB: false,
+      localStorage: false, passwords: false, pluginData: false, serviceWorkers: false,
+      webSQL: false
+    };
+    return _withCb(Promise.resolve({
+      options: { since: 0 },
+      dataToRemove: Object.assign({}, flags),
+      dataRemovalPermitted: Object.assign({}, flags)
+    }), cb);
+  };
+  function _privacyGroup(group, keys) {
+    const out = {};
+    for (const k of keys) out[k] = _makeSetting('privacy.' + group + '.' + k);
+    return out;
+  }
+  const _privacy = {
+    network: _privacyGroup('network',
+      ['networkPredictionEnabled', 'webRTCIPHandlingPolicy',
+       'webRTCMultipleRoutesEnabled', 'webRTCNonProxiedUdpEnabled']),
+    websites: _privacyGroup('websites',
+      ['thirdPartyCookiesAllowed', 'hyperlinkAuditingEnabled', 'referrersEnabled',
+       'protectedContentEnabled', 'doNotTrackEnabled', 'passwordSavingEnabled',
+       'safeBrowsingEnabled', 'topicsEnabled', 'fledgeEnabled', 'adMeasurementEnabled',
+       'relatedWebsiteSetsEnabled']),
+    services: _privacyGroup('services',
+      ['alternateErrorPagesEnabled', 'autofillEnabled', 'autofillAddressEnabled',
+       'autofillCreditCardEnabled', 'safeBrowsingExtendedReportingEnabled',
+       'searchSuggestEnabled', 'spellingServiceEnabled', 'translationServiceEnabled',
+       'passwordManagerEnabled'])
+  };
+  const _omnibox = {
+    setDefaultSuggestion(suggestion) {},
+    onInputStarted: _makeEvent(),
+    onInputChanged: _makeEvent(),
+    onInputEntered: _makeEvent(),
+    onInputCancelled: _makeEvent(),
+    onDeleteSuggestion: _makeEvent()
+  };
+  const _clipboard = _stubNs('clipboard', ['setImageData']);
+  const _system = {
+    cpu: {
+      getInfo(cb) {
+        return _withCb(Promise.resolve({
+          numOfProcessors: (typeof navigator !== 'undefined' && navigator.hardwareConcurrency) || 4,
+          archName: 'arm64', modelName: '', features: [], processors: []
+        }), cb);
+      }
+    },
+    memory: {
+      getInfo(cb) {
+        return _withCb(Promise.resolve({ capacity: 0, availableCapacity: 0 }), cb);
+      }
+    },
+    storage: {
+      getInfo(cb) { return _withCb(Promise.resolve([]), cb); },
+      getAvailableCapacity(id, cb) {
+        return _withCb(Promise.resolve({ id, availableCapacity: 0 }), cb);
+      },
+      ejectDevice: _rejectMethod('system.storage.ejectDevice'),
+      onAttached: _makeEvent(),
+      onDetached: _makeEvent()
+    },
+    display: {
+      getInfo(options, cb) {
+        if (typeof options === 'function') cb = options;
+        return _withCb(Promise.resolve([]), cb);
+      },
+      setDisplayProperties: _rejectMethod('system.display.setDisplayProperties'),
+      setDisplayLayout: _rejectMethod('system.display.setDisplayLayout'),
+      onDisplayChanged: _makeEvent()
+    }
+  };
+  const _webAuthenticationProxy = _stubNs('webAuthenticationProxy',
+    ['attach', 'detach', 'completeGetRequest', 'completeCreateRequest',
+     'completeIsUvpaaRequest'],
+    ['onCreateRequest', 'onGetRequest', 'onIsUvpaaRequest', 'onRequestCanceled']);
+  const _serial = _stubNs('serial',
+    ['getDevices', 'requestDevice'], ['onConnect', 'onDisconnect']);
+  const _usb = _stubNs('usb',
+    ['getDevices', 'requestDevice', 'getUserSelectedDevices'],
+    ['onDeviceAdded', 'onDeviceRemoved']);
+  const _hid = _stubNs('hid',
+    ['getDevices', 'requestDevice'], ['onDeviceAdded', 'onDeviceRemoved']);
+  const _bluetooth = _stubNs('bluetooth',
+    ['getAdapterState', 'getDevice', 'getDevices', 'startDiscovery', 'stopDiscovery'],
+    ['onAdapterStateChanged', 'onDeviceAdded', 'onDeviceChanged', 'onDeviceRemoved']);
+  const _readingList = Object.assign(
+    _stubNs('readingList', ['addEntry', 'removeEntry', 'updateEntry', 'query'],
+      ['onEntryAdded', 'onEntryRemoved', 'onEntryUpdated']),
+    { MAX_ENTRIES: 1000 });
+  const _theme = {
+    getCurrent(windowId, cb) {
+      if (typeof windowId === 'function') cb = windowId;
+      return _withCb(Promise.resolve({}), cb);
+    },
+    update: _rejectMethod('theme.update'),
+    reset: _rejectMethod('theme.reset'),
+    onUpdated: _makeEvent()
+  };
+  const _sidebarAction = {
+    open(cb) { return _sidePanel.open({}, cb); },
+    close(cb) { return _withCb(Promise.resolve(), cb); },
+    toggle(cb) { return _sidePanel.open({}, cb); },
+    isOpen(details, cb) {
+      if (typeof details === 'function') cb = details;
+      return _withCb(Promise.resolve(false), cb);
+    },
+    setPanel(details, cb) { return _withCb(Promise.resolve(), cb); },
+    getPanel(details, cb) {
+      if (typeof details === 'function') cb = details;
+      return _withCb(Promise.resolve(''), cb);
+    },
+    setTitle(details, cb) { return _withCb(Promise.resolve(), cb); },
     getTitle(details, cb) {
       if (typeof details === 'function') cb = details;
-      return _withCb(_rpc('wx.action.getTitle', {}), cb);
+      return _withCb(Promise.resolve(''), cb);
     },
-    setPopup(details, cb) { return _withCb(Promise.resolve(), cb); },
-    getPopup(details, cb) {
-      if (typeof details === 'function') cb = details;
-      const pop = (_MANIFEST.action && _MANIFEST.action.default_popup) ||
-        (_MANIFEST.browser_action && _MANIFEST.browser_action.default_popup) || '';
-      return _withCb(Promise.resolve(pop ? _getURL(pop) : ''), cb);
-    },
-    enable(tabId, cb) {
-      if (typeof tabId === 'function') cb = tabId;
-      return _withCb(Promise.resolve(), cb);
-    },
-    disable(tabId, cb) {
-      if (typeof tabId === 'function') cb = tabId;
-      return _withCb(Promise.resolve(), cb);
-    },
-    isEnabled(tabId, cb) {
-      if (typeof tabId === 'function') cb = tabId;
-      return _withCb(Promise.resolve(true), cb);
-    },
-    onClicked: _makeEvent()
+    setIcon(details, cb) { return _withCb(Promise.resolve(), cb); }
+  };
+  const _browserSettings = {};
+  for (const k of ['allowPopupsForUserEvents', 'cacheEnabled', 'closeTabsByDoubleClick',
+                   'contextMenuShowEvent', 'ftpProtocolEnabled', 'homepageOverride',
+                   'imageAnimationBehavior', 'newTabPageOverride', 'newTabPosition',
+                   'openBookmarksInNewTabs', 'openSearchResultsInNewTabs',
+                   'openUrlbarResultsInNewTabs', 'overrideContentColorScheme',
+                   'overrideDocumentColors', 'useDocumentFonts', 'verticalTabs',
+                   'webNotificationsDisabled', 'zoomFullPage', 'zoomSiteSpecific']) {
+    _browserSettings[k] = _makeSetting('browserSettings.' + k);
+  }
+  const _dns = _stubNs('dns', ['resolve']);
+  const _instanceID = _stubNs('instanceID',
+    ['getID', 'getCreationTime', 'getToken', 'deleteToken', 'deleteID'],
+    ['onTokenRefresh']);
+  const _loginState = _stubNs('loginState',
+    ['getProfileType', 'getSessionState'], ['onSessionStateChanged']);
+  const _platformKeys = _stubNs('platformKeys',
+    ['selectClientCertificates', 'getKeyPair', 'subtleCrypto', 'verifyTLSServerCertificate']);
+  const _captivePortal = Object.assign(
+    _stubNs('captivePortal', ['getState', 'getLastChecked'], ['onConnectivityAvailable']),
+    { canonalURL: '' });
+  const _input = {
+    ime: _stubNs('input.ime',
+      ['setComposition', 'clearComposition', 'commitText', 'sendKeyEvents',
+       'hideInputView', 'setCandidateWindowProperties', 'setCandidates',
+       'setCursorPosition', 'setMenuItems', 'updateMenuItems', 'deleteSurroundingText',
+       'keyEventHandled', 'setAssistiveWindowProperties', 'setAssistiveWindowButtonHighlighted'],
+      ['onActivate', 'onDeactivated', 'onFocus', 'onBlur', 'onInputContextUpdate',
+       'onKeyEvent', 'onCandidateClicked', 'onMenuItemActivated', 'onSurroundingTextChanged',
+       'onReset', 'onAssistiveWindowButtonClicked'])
   };
 
   const _api = {
     runtime: _runtime,
-    storage: {
-      local: _makeStorageArea('local'),
-      sync: _makeStorageArea('sync'),
-      session: _makeStorageArea('session'),
-      onChanged: _onStorageChanged
-    },
+    storage: _storage,
     tabs: _tabs,
+    tabGroups: _tabGroups,
+    windows: _windows,
     action: _action,
-    browserAction: _action,
+    browserAction: _browserAction,
+    pageAction: _pageAction,
     alarms: _alarms,
     permissions: _permissions,
     commands: _commands,
     contextMenus: _contextMenus,
-    fontSettings: _fontSettings,
-    windows: _windows,
-    scripting: _scripting,
-    declarativeNetRequest: _dnr,
+    menus: _contextMenus,
+    cookies: _cookies,
+    downloads: _downloads,
+    notifications: _notifications,
     webNavigation: _webNavigation,
+    webRequest: _webRequest,
+    declarativeNetRequest: _dnr,
+    scripting: _scripting,
     i18n: _i18n,
-    extension: {
-      getURL: _getURL,
-      isAllowedFileSchemeAccess(cb) { return _withCb(Promise.resolve(false), cb); },
-      isAllowedIncognitoAccess(cb) { return _withCb(Promise.resolve(true), cb); },
-      getViews() { return []; },
-      getBackgroundPage() { return null; }
+    management: _management,
+    identity: _identity,
+    topSites: _topSites,
+    bookmarks: _bookmarks,
+    history: _history,
+    sessions: _sessions,
+    power: _power,
+    idle: _idle,
+    search: _search,
+    tts: _tts,
+    ttsEngine: _ttsEngine,
+    sidePanel: _sidePanel,
+    offscreen: _offscreen,
+    userScripts: _userScripts,
+    extension: _extension,
+    fontSettings: _fontSettings,
+    debugger: _debugger,
+    nativeMessaging: _nativeMessaging,
+    tabCapture: _tabCapture,
+    desktopCapture: _desktopCapture,
+    proxy: _proxy,
+    devtools: _devtools,
+    gcm: _gcm,
+    enterprise: _enterprise,
+    vpnProvider: _vpnProvider,
+    declarativeContent: _declarativeContent,
+    contentSettings: _contentSettings,
+    pageCapture: _pageCapture,
+    browsingData: _browsingData,
+    privacy: _privacy,
+    omnibox: _omnibox,
+    clipboard: _clipboard,
+    system: _system,
+    webAuthenticationProxy: _webAuthenticationProxy,
+    serial: _serial,
+    usb: _usb,
+    hid: _hid,
+    bluetooth: _bluetooth,
+    readingList: _readingList,
+    theme: _theme,
+    sidebarAction: _sidebarAction,
+    browserSettings: _browserSettings,
+    dns: _dns,
+    instanceID: _instanceID,
+    loginState: _loginState,
+    platformKeys: _platformKeys,
+    captivePortal: _captivePortal,
+    input: _input,
+    app: {
+      isInstalled: false,
+      getDetails() { return JSON.parse(JSON.stringify(_MANIFEST)); },
+      getIsInstalled() { return false; },
+      runningState() { return 'cannot_run'; },
+      installState(cb) { return _withCb(Promise.resolve('disabled'), cb); }
+    }
+  };
+
+  _B.onmessage = function(ev) {
+    let m;
+    try { m = JSON.parse(ev.data); } catch(_) { return; }
+    if (!m) return;
+    if (m.replyId && _pending.has(m.replyId)) {
+      const p = _pending.get(m.replyId);
+      _pending.delete(m.replyId);
+      if (m.err) p.reject(new Error(m.err));
+      else p.resolve(m.res);
+      return;
+    }
+    if (m.sec !== _SEC) return;
+    const d = m.details || {};
+    switch (m.push) {
+      case 'wx.storage.changed': {
+        const area = m.area || 'local';
+        _onStorageChanged._fire(m.changes || {}, area);
+        if (_storageAreaEvents[area]) _storageAreaEvents[area]._fire(m.changes || {});
+        break;
+      }
+      case 'wx.runtime.message': {
+        const msgId = m.msgId;
+        let replied = false;
+        const sendResponse = (resp) => {
+          if (replied) return;
+          replied = true;
+          _rpc('wx.runtime.reply', { msgId, resp }).catch(() => {});
+        };
+        let asyncFlag = false;
+        for (const fn of _onMessage._list()) {
+          try {
+            const r = fn(m.msg, m.sender || { id: _ID }, sendResponse);
+            if (r === true) asyncFlag = true;
+            else if (r && typeof r.then === 'function') {
+              asyncFlag = true;
+              r.then(val => sendResponse(val), () => sendResponse(undefined));
+            }
+          } catch (_) {}
+        }
+        if (!asyncFlag && !replied) {
+          _rpc('wx.runtime.noReply', { msgId }).catch(() => {});
+        }
+        break;
+      }
+      case 'wx.port.connect': {
+        const port = _makePort(m.portId, m.name, m.sender);
+        _onConnect._fire(port);
+        break;
+      }
+      case 'wx.port.message': {
+        const port = _ports.get(m.portId);
+        if (port) port.onMessage._fire(m.msg, port);
+        break;
+      }
+      case 'wx.port.disconnect': {
+        const port = _ports.get(m.portId);
+        if (port) {
+          _ports.delete(m.portId);
+          port.onDisconnect._fire(port);
+        }
+        break;
+      }
+      case 'wx.runtime.installed':
+        _runtime.onInstalled._fire(m.details || { reason: 'install' });
+        break;
+      case 'wx.runtime.startup':
+        _runtime.onStartup._fire();
+        break;
+      case 'wx.runtime.suspend':
+        _runtime.onSuspend._fire();
+        break;
+      case 'wx.runtime.updateAvailable':
+        _runtime.onUpdateAvailable._fire(m.details || {});
+        break;
+      case 'wx.tabs.created':
+        _tabs.onCreated._fire(m.tab || d);
+        break;
+      case 'wx.tabs.removed':
+        _tabs.onRemoved._fire(m.tabId, m.removeInfo || { windowId: m.windowId || 1, isWindowClosing: false });
+        break;
+      case 'wx.tabs.moved':
+        _tabs.onMoved._fire(m.tabId, m.moveInfo || {
+          windowId: m.windowId || 1, fromIndex: m.fromIndex, toIndex: m.toIndex
+        });
+        break;
+      case 'wx.tabs.activated':
+        _tabs.onActivated._fire(m.activeInfo || { tabId: m.tabId, windowId: m.windowId || 1 });
+        _tabs.onActiveChanged._fire(m.tabId, { windowId: m.windowId || 1 });
+        break;
+      case 'wx.tabs.updated':
+        _tabs.onUpdated._fire(m.tabId, m.changeInfo || {}, m.tab || {});
+        break;
+      case 'wx.tabs.attached':
+        _tabs.onAttached._fire(m.tabId, m.attachInfo || { newWindowId: 1, newPosition: m.newPosition });
+        break;
+      case 'wx.tabs.detached':
+        _tabs.onDetached._fire(m.tabId, m.detachInfo || { oldWindowId: 1, oldPosition: m.oldPosition });
+        break;
+      case 'wx.tabs.replaced':
+        _tabs.onReplaced._fire(m.addedTabId, m.removedTabId);
+        _webNavigation.onTabReplaced._fire({ tabId: m.addedTabId, replacedTabId: m.removedTabId });
+        break;
+      case 'wx.tabs.highlighted':
+        _tabs.onHighlighted._fire(m.highlightInfo || { windowId: 1, tabIds: m.tabIds || [] });
+        break;
+      case 'wx.tabs.zoomChange':
+        _tabs.onZoomChange._fire(m.zoomChangeInfo || d);
+        break;
+      case 'wx.windows.created':
+        _windows.onCreated._fire(m.window || d);
+        break;
+      case 'wx.windows.removed':
+        _windows.onRemoved._fire(m.windowId);
+        break;
+      case 'wx.windows.focusChanged':
+        _windows.onFocusChanged._fire(m.windowId === undefined ? 1 : m.windowId);
+        break;
+      case 'wx.windows.boundsChanged':
+        _windows.onBoundsChanged._fire(m.window || d);
+        break;
+      case 'wx.webNavigation.beforeNavigate':
+        _webNavigation.onBeforeNavigate._fire(d);
+        break;
+      case 'wx.webNavigation.committed':
+        _webNavigation.onCommitted._fire(d);
+        break;
+      case 'wx.webNavigation.domContentLoaded':
+        _webNavigation.onDOMContentLoaded._fire(d);
+        break;
+      case 'wx.webNavigation.completed':
+        _webNavigation.onCompleted._fire(d);
+        break;
+      case 'wx.webNavigation.error':
+        _webNavigation.onErrorOccurred._fire(d);
+        break;
+      case 'wx.webNavigation.historyStateUpdated':
+        _webNavigation.onHistoryStateUpdated._fire(d);
+        break;
+      case 'wx.webNavigation.referenceFragmentUpdated':
+        _webNavigation.onReferenceFragmentUpdated._fire(d);
+        break;
+      case 'wx.webNavigation.createdNavigationTarget':
+        _webNavigation.onCreatedNavigationTarget._fire(d);
+        break;
+      case 'wx.permissions.added':
+        _permissions.onAdded._fire(m.perms || {});
+        break;
+      case 'wx.permissions.removed':
+        _permissions.onRemoved._fire(m.perms || {});
+        break;
+      case 'wx.alarms.fire':
+        _onAlarm._fire(m.alarm || d);
+        break;
+      case 'wx.contextMenus.clicked': {
+        const info = m.info || d;
+        const tab = m.tab || {};
+        _contextMenus.onClicked._fire(info, tab);
+        const onclick = info && info.menuItemId !== undefined
+          ? _ctxOnClick.get(String(info.menuItemId)) : null;
+        if (onclick) { try { onclick(info, tab); } catch (_) {} }
+        break;
+      }
+      case 'wx.contextMenus.shown':
+        _contextMenus.onShown._fire(m.info || d, m.tab || {});
+        break;
+      case 'wx.contextMenus.hidden':
+        _contextMenus.onHidden._fire();
+        break;
+      case 'wx.commands.command':
+        _commands.onCommand._fire(m.command, m.tab);
+        break;
+      case 'wx.cookies.changed':
+      case 'wx.cookies.onChanged':
+        _cookies.onChanged._fire(m.changeInfo || d);
+        break;
+      case 'wx.downloads.created':
+        _downloads.onCreated._fire(m.downloadItem || m.item || d);
+        break;
+      case 'wx.downloads.changed':
+        _downloads.onChanged._fire(m.delta || d);
+        break;
+      case 'wx.downloads.determiningFilename':
+        _downloads.onDeterminingFilename._fire(m.item || m.downloadItem || d, () => {});
+        break;
+      case 'wx.downloads.erased':
+        _downloads.onErased._fire(m.id !== undefined ? m.id : d.id);
+        break;
+      case 'wx.notifications.clicked':
+        _notifications.onClicked._fire(m.id || m.notificationId);
+        break;
+      case 'wx.notifications.closed':
+        _notifications.onClosed._fire(m.id || m.notificationId, !!m.byUser);
+        break;
+      case 'wx.notifications.buttonClicked':
+        _notifications.onButtonClicked._fire(m.id || m.notificationId, m.buttonIndex);
+        break;
+      case 'wx.notifications.permissionLevelChanged':
+        _notifications.onPermissionLevelChanged._fire(m.level || d.level);
+        break;
+      case 'wx.action.clicked':
+        _action.onClicked._fire(m.tab || d);
+        _browserAction.onClicked._fire(m.tab || d);
+        _pageAction.onClicked._fire(m.tab || d);
+        break;
+      case 'wx.dnr.matched':
+        _dnr.onRuleMatchedDebug._fire(m.info || d);
+        break;
+      case 'wx.scripting.exec':
+        _runScriptingExec(m);
+        break;
+      case 'wx.bookmarks.created':
+        _bookmarks.onCreated._fire(m.id, m.bookmark || d);
+        break;
+      case 'wx.bookmarks.removed':
+        _bookmarks.onRemoved._fire(m.id, m.removeInfo || d);
+        break;
+      case 'wx.bookmarks.changed':
+        _bookmarks.onChanged._fire(m.id, m.changeInfo || d);
+        break;
+      case 'wx.bookmarks.moved':
+        _bookmarks.onMoved._fire(m.id, m.moveInfo || d);
+        break;
+      case 'wx.history.visited':
+        _history.onVisited._fire(m.result || d);
+        break;
+      case 'wx.history.visitRemoved':
+        _history.onVisitRemoved._fire(m.removed || d);
+        break;
+      case 'wx.management.installed':
+        _management.onInstalled._fire(m.info || d);
+        break;
+      case 'wx.management.uninstalled':
+        _management.onUninstalled._fire(m.id);
+        break;
+      case 'wx.management.enabled':
+        _management.onEnabled._fire(m.info || d);
+        break;
+      case 'wx.management.disabled':
+        _management.onDisabled._fire(m.info || d);
+        break;
+      case 'wx.sessions.changed':
+        _sessions.onChanged._fire();
+        break;
+      case 'wx.idle.stateChanged':
+        _idle.onStateChanged._fire(m.state || d.state);
+        break;
+      case 'wx.tts.event': {
+        const ev = m.event || d;
+        if (_ttsOnEvent) { try { _ttsOnEvent(ev); } catch (_) {} }
+        break;
+      }
+      default:
+        break;
     }
   };
 
@@ -712,6 +2334,7 @@ object WebExtShim {
   const _wrappedApi = (typeof Proxy === 'function') ? new Proxy((() => {
     const out = {};
     for (const k of Object.keys(_api)) out[k] = _wrapNs(k, _api[k]);
+    if (out.menus && out.contextMenus) out.menus = out.contextMenus;
     return out;
   })(), {
     get(target, prop, recv) {
@@ -736,6 +2359,7 @@ object WebExtShim {
     globalThis.addEventListener('unhandledrejection', e => _reportErr(e && e.reason && (e.reason.message || e.reason)));
   }
   """ else ""}
+
   ${if (includeFetchProxy) """
   // Service-worker / extension-page helpers: CORS-free fetch() via Kotlin host + sync importScripts()
   if (typeof globalThis.importScripts !== 'function') {
@@ -752,36 +2376,108 @@ object WebExtShim {
     };
   }
   const _origFetch = globalThis.fetch ? globalThis.fetch.bind(globalThis) : null;
-  globalThis.fetch = function(input, init) {
-    const reqUrl = typeof input === 'string' ? input : (input && input.url ? input.url : String(input));
+  function _headersToObj(h, out) {
+    if (!h) return out;
+    if (typeof Headers !== 'undefined' && h instanceof Headers) {
+      h.forEach((v, k) => { out[k] = v; });
+    } else if (Array.isArray(h)) {
+      for (const pair of h) if (pair && pair.length >= 2) out[String(pair[0]).toLowerCase()] = String(pair[1]);
+    } else if (typeof h === 'object') {
+      for (const k of Object.keys(h)) out[k.toLowerCase()] = String(h[k]);
+    }
+    return out;
+  }
+  function _bytesToBase64(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+  // Returns {body} for text bodies or {bodyBase64} for binary/FormData bodies.
+  async function _fetchBody(input, init, hdrs) {
+    let body = init && init.body !== undefined ? init.body : undefined;
+    if (body === undefined && input && typeof input === 'object' &&
+        typeof input.clone === 'function' && input.body) {
+      try {
+        const buf = await input.clone().arrayBuffer();
+        return buf.byteLength ? { bodyBase64: _bytesToBase64(new Uint8Array(buf)) } : {};
+      } catch (_) { return {}; }
+    }
+    if (body === undefined || body === null) return {};
+    if (typeof body === 'string') return { body };
+    if (typeof URLSearchParams !== 'undefined' && body instanceof URLSearchParams) {
+      if (!hdrs['content-type']) hdrs['content-type'] = 'application/x-www-form-urlencoded;charset=UTF-8';
+      return { body: body.toString() };
+    }
+    if (typeof FormData !== 'undefined' && body instanceof FormData) {
+      const req = new Request(_ORIGIN + '/', { method: 'POST', body });
+      const ct = req.headers.get('content-type');
+      if (ct && !hdrs['content-type']) hdrs['content-type'] = ct;
+      const buf = await req.arrayBuffer();
+      return { bodyBase64: _bytesToBase64(new Uint8Array(buf)) };
+    }
+    if (typeof Blob !== 'undefined' && body instanceof Blob) {
+      if (body.type && !hdrs['content-type']) hdrs['content-type'] = body.type;
+      const buf = await body.arrayBuffer();
+      return { bodyBase64: _bytesToBase64(new Uint8Array(buf)) };
+    }
+    if (body instanceof ArrayBuffer) {
+      return { bodyBase64: _bytesToBase64(new Uint8Array(body)) };
+    }
+    if (ArrayBuffer.isView(body)) {
+      return { bodyBase64: _bytesToBase64(new Uint8Array(body.buffer, body.byteOffset, body.byteLength)) };
+    }
+    return { body: String(body) };
+  }
+  globalThis.fetch = async function(input, init) {
+    const opts = init || {};
+    const isReq = input && typeof input === 'object' && typeof input.url === 'string';
+    const reqUrl = typeof input === 'string' ? input : (isReq ? input.url : String(input));
     let absUrl = reqUrl;
     try { absUrl = new URL(reqUrl, location.href).href; } catch(_) {}
-    if (!_origFetch || (absUrl.startsWith('http') && !absUrl.startsWith(_ORIGIN + '/'))) {
-      const opts = init || {};
-      const hdrs = {};
-      if (opts.headers) {
-        if (typeof Headers !== 'undefined' && opts.headers instanceof Headers) {
-          opts.headers.forEach((v, k) => { hdrs[k] = v; });
-        } else if (Array.isArray(opts.headers)) {
-          for (const pair of opts.headers) if (pair && pair.length >= 2) hdrs[pair[0]] = pair[1];
-        } else {
-          Object.assign(hdrs, opts.headers);
-        }
-      }
-      const bodyStr = opts.body != null ? String(opts.body) : null;
-      return _rpc('wx.http.fetch', {
-        url: absUrl,
-        method: (opts.method || 'GET').toUpperCase(),
-        headers: hdrs,
-        body: bodyStr
-      }).then(res => {
-        const bin = atob(res.bodyBase64 || '');
-        const bytes = new Uint8Array(bin.length);
-        for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
-        return new Response(bytes, { status: res.status || 200, statusText: res.statusText || '', headers: res.headers || {} });
-      });
+    const isHttp = absUrl.startsWith('http://') || absUrl.startsWith('https://');
+    if (_origFetch && (!isHttp || absUrl.startsWith(_ORIGIN + '/'))) {
+      return _origFetch(input, init);
     }
-    return _origFetch(input, init);
+    const hdrs = {};
+    if (isReq) _headersToObj(input.headers, hdrs);
+    _headersToObj(opts.headers, hdrs);
+    const method = String(opts.method || (isReq && input.method) || 'GET').toUpperCase();
+    const bodyFields = (method === 'GET' || method === 'HEAD')
+      ? {} : await _fetchBody(isReq ? input : null, opts, hdrs);
+    const res = await _rpc('wx.http.fetch', Object.assign({
+      url: absUrl,
+      method,
+      headers: hdrs,
+      credentials: opts.credentials || (isReq && input.credentials) || 'same-origin',
+      mode: opts.mode || (isReq && input.mode) || 'cors',
+      cache: opts.cache || (isReq && input.cache) || 'default',
+      redirect: opts.redirect || (isReq && input.redirect) || 'follow',
+      referrer: opts.referrer || (isReq && input.referrer) || ''
+    }, bodyFields));
+    let bytes;
+    if (res && res.bodyBase64) {
+      const bin = atob(res.bodyBase64);
+      bytes = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    } else {
+      bytes = new TextEncoder().encode((res && res.body) || '');
+    }
+    const status = (res && res.status) || 200;
+    const nullBody = status === 204 || status === 205 || status === 304;
+    const resp = new Response(nullBody ? null : bytes, {
+      status, statusText: (res && res.statusText) || '', headers: (res && res.headers) || {}
+    });
+    const finalUrl = (res && res.url) || absUrl;
+    try { Object.defineProperty(resp, 'url', { value: finalUrl }); } catch (_) {}
+    try {
+      Object.defineProperty(resp, 'redirected', {
+        value: !!(res && res.redirected) || finalUrl !== absUrl
+      });
+    } catch (_) {}
+    return resp;
   };
   """ else ""}
 
@@ -820,6 +2516,15 @@ object WebExtShim {
         sb.append("(function(){\n")
         sb.append("  const _url = (typeof location !== 'undefined' && location.href) ? location.href : '';\n")
         sb.append("  const _isTop = (function(){ try { return window === window.top; } catch(_) { return false; } })();\n")
+        // Effective match URL: about:blank/srcdoc frames inherit the top/referrer URL when
+        // matchAboutBlank or matchOriginAsFallback is set for the entry.
+        sb.append("  function _effUrl(aboutBlank, originFallback){\n")
+        sb.append("    const blank = _url === 'about:blank' || _url === 'about:srcdoc' || _url === '' || _url.startsWith('data:');\n")
+        sb.append("    if (!blank || (!aboutBlank && !originFallback)) return _url;\n")
+        sb.append("    try { const t = window.top.location.href; if (t && t !== 'about:blank') return t; } catch(_) {}\n")
+        sb.append("    try { if (document.referrer) return document.referrer; } catch(_) {}\n")
+        sb.append("    return _url;\n")
+        sb.append("  }\n")
         sb.append("  function _injectCss(css){\n")
         sb.append("    const add = () => {\n")
         sb.append("      const st = document.createElement('style');\n")
@@ -841,19 +2546,32 @@ object WebExtShim {
         for (e in entries) {
             sb.append("  (function(){\n")
             if (!e.allFrames) sb.append("    if (!_isTop) return;\n")
-            sb.append("    const _inc = ").append(jsArrayOfRegexes(e.matches)).append(";\n")
-            sb.append("    if (!_inc.some(r => r.test(_url))) return;\n")
+            sb.append("    const _u = _effUrl(${e.matchAboutBlank}, ${e.matchOriginAsFallback});\n")
+            if (e.matches.isNotEmpty()) {
+                sb.append("    const _inc = ").append(jsArrayOfRegexes(e.matches)).append(";\n")
+                sb.append("    if (!_inc.some(r => r.test(_u))) return;\n")
+            }
             if (e.excludeMatches.isNotEmpty()) {
                 sb.append("    const _exc = ").append(jsArrayOfRegexes(e.excludeMatches)).append(";\n")
-                sb.append("    if (_exc.some(r => r.test(_url))) return;\n")
+                sb.append("    if (_exc.some(r => r.test(_u))) return;\n")
+            }
+            if (e.includeGlobs.isNotEmpty()) {
+                sb.append("    const _ig = ").append(jsArrayOfGlobRegexes(e.includeGlobs)).append(";\n")
+                sb.append("    if (!_ig.some(r => r.test(_u))) return;\n")
+            }
+            if (e.excludeGlobs.isNotEmpty()) {
+                sb.append("    const _eg = ").append(jsArrayOfGlobRegexes(e.excludeGlobs)).append(";\n")
+                sb.append("    if (_eg.some(r => r.test(_u))) return;\n")
             }
             for (css in e.cssBodies) {
-                sb.append("    _runAt('").append(e.runAt).append("', () => _injectCss(\"").append(jsEsc(css)).append("\"));\n")
+                val resolved = substituteCssMessages(css, locales)
+                sb.append("    _runAt('").append(e.runAt).append("', () => _injectCss(\"").append(jsEsc(resolved)).append("\"));\n")
             }
-            if (e.jsBodies.isNotEmpty()) {
+            val allJs = e.jsBodies + e.inlineCode
+            if (allJs.isNotEmpty()) {
                 sb.append("    _runAt('").append(e.runAt).append("', () => {\n")
                 sb.append("      try {\n")
-                e.jsBodies.forEachIndexed { idx, js ->
+                allJs.forEachIndexed { idx, js ->
                     if (idx > 0) sb.append("\n;\n")
                     sb.append(js)
                 }

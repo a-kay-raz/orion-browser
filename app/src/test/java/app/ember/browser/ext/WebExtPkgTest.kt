@@ -198,14 +198,14 @@ class WebExtPkgTest {
             assertNotNull(m.action?.defaultPopup)
             assertTrue(WebExtPkg.isWebAccessible("inject/fallback.css", "https://any.example/", m.webAccessible))
 
+            // Formerly hard-rejected permissions now install with partial-support warnings.
             WebExtPkg.extractZip(badMv2, tmp2)
-            val rej = WebExtPkg.parseAndValidate(tmp2)
-            assertTrue(rej is WebExtPkg.ParseResult.Rejected)
-            val reasons = (rej as WebExtPkg.ParseResult.Rejected).reasons
-            assertTrue(reasons.any { it.contains("webRequestBlocking") })
-            assertTrue(reasons.any { it.contains("debugger") })
-            assertTrue(reasons.any { it.contains("cookies") })
-            assertTrue(reasons.any { it.contains("devtools_page") })
+            val acc = WebExtPkg.parseAndValidate(tmp2)
+            assertTrue(acc is WebExtPkg.ParseResult.Accepted)
+            val warnings = (acc as WebExtPkg.ParseResult.Accepted).warnings
+            assertTrue(warnings.any { it.contains("webRequestBlocking") })
+            assertTrue(warnings.any { it.contains("debugger") })
+            assertTrue(warnings.any { it.contains("devtools_page") })
         } finally {
             tmp1.deleteRecursively()
             tmp2.deleteRecursively()

@@ -12,9 +12,11 @@ class WebExtShimTest {
         assertTrue(yt.endsWith("$/i"))
 
         val all = WebExtShim.matchPatternToJsRegex("<all_urls>")
-        assertEqualsRegex("/^https?:\\/\\//i", all)
+        assertEqualsRegex("/^(?:https?|file|ftp|wss?):\\/\\//i", all)
 
-        val bad = WebExtShim.matchPatternToJsRegex("file:///etc/passwd")
+        val file = WebExtShim.matchPatternToJsRegex("file:///etc/*")
+        assertTrue(file.startsWith("/^file:"))
+        val bad = WebExtShim.matchPatternToJsRegex("not a pattern")
         assertEqualsRegex("/^(?!)$/", bad)
     }
 
@@ -60,7 +62,7 @@ class WebExtShimTest {
         assertTrue(shim.contains("wx.http.fetch"))
         assertTrue(shim.contains("globalThis.importScripts"))
         assertTrue(shim.contains("wx.tabs.query"))
-        assertTrue(shim.contains("wx.action.setBadgeText"))
+        assertTrue(shim.contains("wx.action.set"))
         assertTrue(shim.contains("setUninstallURL"))
         assertTrue(shim.contains("alarms: _alarms"))
         assertTrue(shim.contains("permissions: _permissions"))

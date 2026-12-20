@@ -49,7 +49,7 @@ class WebExtDnrTest {
 
         // Rule 2 allow beats rule 1 block at equal priority on trusted.org
         val d2 = WebExtDnr.evaluate(rules, "https://ads.example.com/safe.js", "https://trusted.org/app", "script")
-        assertEquals(WebExtDnr.Decision.Allow, d2)
+        assertTrue(d2 is WebExtDnr.Decision.Allow && d2.ruleId == 2)
 
         // Rule 3 upgrades http -> https
         val d3 = WebExtDnr.evaluate(rules, "http://legacy.test/page", "https://legacy.test/", "main_frame")

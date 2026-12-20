@@ -6,6 +6,7 @@ import android.content.Context
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.speech.tts.TextToSpeech
 import android.webkit.CookieManager
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -42,6 +43,7 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicLong
 import javax.net.ssl.HttpsURLConnection
 import javax.net.ssl.SSLSocket
 import javax.net.ssl.SSLSocketFactory
@@ -89,6 +91,16 @@ object Extensions {
     var onWxOpenExtPage: ((ext: LoadedExt, path: String) -> Unit)? = null
     /** Evaluate JS in a tab's page world (scripting.executeScript / insertCSS). */
     var onWxExecuteInTab: ((tabId: Long, js: String) -> Unit)? = null
+    /** chrome.tabs update/reload/remove/duplicate/move/highlight/zoom/back/forward/discard. */
+    var onWxTabAction: ((action: String, tabId: Long, props: JSONObject) -> Any?)? = null
+    /** chrome.tabs.captureVisibleTab: returns a data URL. */
+    var onWxCaptureTab: ((tabId: Long, format: String, quality: Int) -> String?)? = null
+    /** chrome.action.openPopup (path null = manifest default popup). */
+    var onWxOpenActionPopup: ((ext: LoadedExt, path: String?) -> Unit)? = null
+    /** chrome.search.query. */
+    var onWxSearchQuery: ((text: String, disposition: String) -> Unit)? = null
+    /** Evaluate JS in a tab and report the raw evaluateJavascript result. */
+    var onWxEvalInTab: ((tabId: Long, js: String, cb: (String?) -> Unit) -> Unit)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -229,6 +241,27 @@ object Extensions {
     private val wxActionTitles = ConcurrentHashMap<String, String>()
     private val runtimeMissingApis = ConcurrentHashMap<String, LinkedHashSet<String>>()
     private val runtimeErrors = ConcurrentHashMap<String, LinkedHashSet<String>>()
+    // Extra chrome.* registries (memory; contextMenus/alarms/action persist via wx-state where noted).
+    private val wxDownloads = ConcurrentHashMap<Long, JSONObject>()
+    private val wxDownloadSeq = AtomicLong(0)
+    private val wxNotifications = ConcurrentHashMap<String, ConcurrentHashMap<String, JSONObject>>()
+    private val wxActionState = ConcurrentHashMap<String, JSONObject>()
+    private val wxAlarmRunnables = ConcurrentHashMap<String, Runnable>()
+    private val wxAlarmTimes = ConcurrentHashMap<String, Long>()
+    private val wxWebRequestRegs = ConcurrentHashMap<String, ConcurrentHashMap<String, JSONArray>>()
+    private val wxContextMenuCache = ConcurrentHashMap<String, JSONArray>()
+    private val wxRequestSeq = AtomicLong(0)
+    /** DNR allowAllRequests winners: "tabId|pageHost" -> skip built-in adblock for subresources. */
+    private val dnrSessionAllow = ConcurrentHashMap.newKeySet<String>()
+    private class PendingScripting {
+        val latch = CountDownLatch(1)
+        @Volatile var result: Any? = null
+        @Volatile var error: String? = null
+    }
+    private val wxScriptingPending = ConcurrentHashMap<String, PendingScripting>()
+    @Volatile private var tts: TextToSpeech? = null
+    @Volatile private var ttsReady = false
+    private val ttsPending = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
 
     fun runtimeReport(extId: String): Pair<List<String>, List<String>> {
         val apis = runtimeMissingApis[extId]?.let { synchronized(it) { it.toList() } } ?: emptyList()
@@ -247,6 +280,22 @@ object Extensions {
         extRoot = File(appCtx.filesDir, "extensions").apply { mkdirs() }
         extRoot.listFiles()?.forEach { f ->
             if (f.name.startsWith(".tmp_") || f.name.startsWith(".old_")) f.deleteRecursively()
+        }
+        // userScripts with persistAcrossSessions=false live for one process only.
+        runCatching {
+            for (row in Db.extensions()) {
+                updateWxState(row.id) { st ->
+                    val cur = st.optJSONArray("registeredScripts") ?: return@updateWxState
+                    val kept = JSONArray()
+                    for (i in 0 until cur.length()) {
+                        val sc = cur.optJSONObject(i) ?: continue
+                        if (sc.optString("source") == "userScripts" &&
+                            !sc.optBoolean("persistAcrossSessions", true)) continue
+                        kept.put(sc)
+                    }
+                    st.put("registeredScripts", kept)
+                }
+            }
         }
         reloadFromDb()
     }
@@ -275,6 +324,12 @@ object Extensions {
         bySecret = secMap
         refreshDnrRules()
         WebExtBgHost.syncEnabled(list)
+        for (ext in list) {
+            if (ext.row.enabled && ext.kind == "webext") {
+                if (ext.webExt?.background != null) WebExtBgHost.ensureStarted(ext)
+                rescheduleAlarms(ext)
+            }
+        }
     }
 
     // ---------- WebExtension runtime state (DNR, grants, registered scripts) ----------
@@ -363,6 +418,1373 @@ object Extensions {
 
     private fun registeredScripts(ext: LoadedExt): JSONArray =
         readWxState(ext.row.id).optJSONArray("registeredScripts") ?: JSONArray()
+
+
+    // ---------- WebExtension extra APIs (tabs/cookies/downloads/menus/alarms/…) ----------
+
+    data class CtxMenuItem(val extId: String, val extName: String, val menuId: String, val title: String)
+
+    private fun pushToExtContexts(ext: LoadedExt, payload: JSONObject) {
+        payload.put("sec", ext.secret)
+        val targets = proxies[ext.row.id]?.values
+            ?.filter { it.tabId < 0L && (!it.incognito || ext.row.incognito) }
+            ?.map { it.proxy }.orEmpty()
+        if (targets.isEmpty()) return
+        val msg = payload.toString()
+        main.post { targets.forEach { runCatching { it.postMessage(msg) } } }
+    }
+
+    private fun tabJsonFor(tab: Tab, ext: LoadedExt): JSONObject {
+        val o = JSONObject().put("id", tab.id).put("windowId", 1)
+            .put("active", true).put("highlighted", true).put("pinned", tab.pinned)
+            .put("incognito", tab.incognito)
+            .put("status", if (tab.progress >= 100) "complete" else "loading")
+            .put("audible", false).put("mutedInfo", JSONObject().put("muted", false))
+        val manifestHosts = ext.webExt?.hostPermissions.orEmpty()
+        val canAccess = ExtMeta.canAccessTabMetadata(tab.url, ext.webExt?.permissions.orEmpty(), manifestHosts) ||
+            ExtMeta.canAccessTabMetadata(
+                tab.url, ext.webExt?.permissions.orEmpty(), manifestHosts + grantedPerms(ext).second,
+            )
+        if (canAccess) {
+            o.put("url", tab.url).put("title", tab.title)
+        }
+        return o
+    }
+
+    private fun forEachWebExt(tab: Tab?, fn: (LoadedExt) -> Unit) {
+        for (ext in loadedList) {
+            if (!ext.row.enabled || ext.kind != "webext") continue
+            if (tab != null && tab.incognito && !ext.row.incognito) continue
+            fn(ext)
+        }
+    }
+
+    fun onTabCreated(tab: Tab) = forEachWebExt(tab) { ext ->
+        pushToExtContexts(ext, JSONObject().put("push", "wx.tabs.created").put("tab", tabJsonFor(tab, ext)))
+    }
+
+    fun onTabActivated(tab: Tab) = forEachWebExt(tab) { ext ->
+        pushToExtContexts(
+            ext, JSONObject().put("push", "wx.tabs.activated").put("tabId", tab.id)
+                .put("activeInfo", JSONObject().put("tabId", tab.id).put("windowId", 1)),
+        )
+    }
+
+    fun onHistoryStateUpdated(tab: Tab, url: String) = forEachWebExt(tab) { ext ->
+        pushToExtContexts(
+            ext, JSONObject().put("push", "wx.webNavigation.historyStateUpdated")
+                .put(
+                    "details", JSONObject().put("tabId", tab.id).put("frameId", 0)
+                        .put("parentFrameId", -1).put("url", url)
+                        .put("transitionType", "link").put("timeStamp", System.currentTimeMillis()),
+                ),
+        )
+        pushToExtContexts(
+            ext, JSONObject().put("push", "wx.tabs.updated").put("tabId", tab.id)
+                .put("changeInfo", JSONObject().put("url", url)).put("tab", tabJsonFor(tab, ext)),
+        )
+    }
+
+    // ----- contextMenus registry (persisted in wx-state) -----
+
+    private fun contextMenuRegistry(ext: LoadedExt): JSONArray =
+        wxContextMenuCache.getOrPut(ext.row.id) {
+            readWxState(ext.row.id).optJSONArray("contextMenus") ?: JSONArray()
+        }
+
+    /** Items to show in the long-press link/image sheet for this press. */
+    fun contextMenuItems(tab: Tab, link: String?, image: String?, selection: String?): List<CtxMenuItem> {
+        val out = ArrayList<CtxMenuItem>()
+        val wanted = HashSet<String>().apply {
+            add("all"); add("page")
+            if (link != null) add("link")
+            if (image != null) add("image")
+            if (!selection.isNullOrEmpty()) add("selection")
+        }
+        forEachWebExt(tab) { ext ->
+            val items = contextMenuRegistry(ext)
+            for (i in 0 until items.length()) {
+                val it = items.optJSONObject(i) ?: continue
+                if (!it.optBoolean("visible", true)) continue
+                val ctxs = it.optJSONArray("contexts")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                } ?: listOf("page")
+                if (ctxs.none { c -> c in wanted }) continue
+                val docPats = it.optJSONArray("documentUrlPatterns")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                }.orEmpty()
+                if (docPats.isNotEmpty() && docPats.none { p -> ExtMeta.matchPattern(p, tab.url) }) continue
+                val tgtPats = it.optJSONArray("targetUrlPatterns")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                }.orEmpty()
+                val target = link ?: image
+                if (tgtPats.isNotEmpty() && (target == null || tgtPats.none { p -> ExtMeta.matchPattern(p, target) })) continue
+                var title = it.optString("title").ifEmpty { ext.row.name }
+                title = title.replace("%s", selection ?: link ?: image ?: "")
+                out += CtxMenuItem(ext.row.id, ext.row.name, it.optString("id"), title.take(80))
+            }
+        }
+        return out
+    }
+
+    fun invokeContextMenu(item: CtxMenuItem, info: JSONObject, tab: JSONObject) {
+        val ext = byId[item.extId] ?: return
+        WebExtBgHost.ensureStarted(ext)
+        rpcIo.execute {
+            awaitBgProxy(ext, 2_500L)
+            pushToExtContexts(
+                ext, JSONObject().put("push", "wx.contextMenus.clicked")
+                    .put("info", info).put("tab", tab),
+            )
+        }
+    }
+
+    // ----- alarms (host Handler timers, persisted in wx-state) -----
+
+    private fun alarmJson(name: String, scheduledTime: Long, period: Double): JSONObject =
+        JSONObject().put("name", name).put("scheduledTime", scheduledTime)
+            .apply { if (period > 0) put("periodInMinutes", period) }
+
+    private fun scheduleAlarm(extId: String, name: String, whenMs: Long, periodMin: Double) {
+        val key = "$extId|$name"
+        wxAlarmRunnables.remove(key)?.let { main.removeCallbacks(it) }
+        wxAlarmTimes[key] = whenMs
+        val r = Runnable {
+            wxAlarmRunnables.remove(key)
+            wxAlarmTimes.remove(key)
+            val ext = byId[extId]
+            if (ext != null && ext.row.enabled) {
+                WebExtBgHost.ensureStarted(ext)
+                rpcIo.execute {
+                    awaitBgProxy(ext, 2_500L)
+                    pushToExtContexts(
+                        ext, JSONObject().put("push", "wx.alarms.fire")
+                            .put("alarm", alarmJson(name, whenMs, periodMin)),
+                    )
+                }
+            }
+            if (periodMin > 0) {
+                val next = whenMs + (periodMin * 60_000.0).toLong()
+                val target = if (next > System.currentTimeMillis()) next
+                    else System.currentTimeMillis() + (periodMin * 60_000.0).toLong()
+                updateWxState(extId) { st ->
+                    val alarms = st.optJSONObject("alarms") ?: JSONObject()
+                    alarms.put(name, JSONObject().put("scheduledTime", target).put("periodInMinutes", periodMin))
+                    st.put("alarms", alarms)
+                }
+                scheduleAlarm(extId, name, target, periodMin)
+            } else {
+                updateWxState(extId) { st ->
+                    st.optJSONObject("alarms")?.remove(name)
+                }
+            }
+        }
+        wxAlarmRunnables[key] = r
+        main.postDelayed(r, (whenMs - System.currentTimeMillis()).coerceIn(0L, 7L * 24 * 3600 * 1000))
+    }
+
+    private fun cancelAlarm(extId: String, name: String): Boolean {
+        val key = "$extId|$name"
+        val had = wxAlarmRunnables.remove(key)?.also { main.removeCallbacks(it) } != null
+        wxAlarmTimes.remove(key)
+        var persisted = false
+        updateWxState(extId) { st ->
+            val alarms = st.optJSONObject("alarms")
+            if (alarms != null && alarms.has(name)) { alarms.remove(name); persisted = true }
+        }
+        return had || persisted
+    }
+
+    /** Re-arm persisted alarms (process restart / reloadFromDb). */
+    private fun rescheduleAlarms(ext: LoadedExt) {
+        val alarms = readWxState(ext.row.id).optJSONObject("alarms") ?: return
+        val names = alarms.keys()
+        while (names.hasNext()) {
+            val name = names.next()
+            val info = alarms.optJSONObject(name) ?: continue
+            val whenMs = info.optLong("scheduledTime", 0L)
+            if (whenMs <= 0L) continue
+            if (wxAlarmTimes["${ext.row.id}|$name"] == whenMs) continue
+            scheduleAlarm(ext.row.id, name, whenMs, info.optDouble("periodInMinutes", 0.0))
+        }
+    }
+
+    // ----- fetch proxy (webRequest / DNR modifyHeaders / external redirect) -----
+
+    private fun hostOf(url: String?): String? =
+        url?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
+
+    fun isAdblockSessionAllowed(tabId: Long, pageUrl: String?): Boolean {
+        val host = hostOf(pageUrl) ?: return false
+        return "$tabId|$host" in dnrSessionAllow
+    }
+
+    private fun applyHeaderOps(
+        base: Map<String, String>,
+        ops: List<Triple<String, String?, Boolean>>,
+    ): LinkedHashMap<String, String> {
+        val out = LinkedHashMap(base)
+        for ((name, value, append) in ops) {
+            val existing = out.keys.firstOrNull { it.equals(name, true) }
+            if (value == null) {
+                if (existing != null) out.remove(existing)
+            } else if (append && existing != null) {
+                out[existing] = out.getValue(existing) + ", " + value
+            } else {
+                if (existing != null && existing != name) out.remove(existing)
+                out[name] = value
+            }
+        }
+        return out
+    }
+
+    /**
+     * Fetch [url] ourselves (pinned-IP, private IPs blocked) and serve it as the
+     * intercepted response. Used when headers must change or a redirect leaves the
+     * extension: WebView cannot rewrite a request it makes itself.
+     */
+    private fun fetchProxyResponse(
+        url: String,
+        method: String,
+        reqHeaders: Map<String, String>,
+        respOverrides: List<Triple<String, String?, Boolean>> = emptyList(),
+        incognito: Boolean = false,
+    ): WebResourceResponse? = runCatching {
+        var curUrl = url
+        var curMethod = method.uppercase(Locale.US).ifEmpty { "GET" }
+        val headers = ExtMeta.sanitizeRequestHeaders(reqHeaders)
+        headers.keys.removeIf { it.equals("Accept-Encoding", true) }
+        headers["Accept-Encoding"] = "identity"
+        for (hop in 0..MAX_REDIRECTS) {
+            val u = URL(curUrl)
+            val scheme = u.protocol.lowercase(Locale.US)
+            if (scheme != "https" && scheme != "http") return@runCatching null
+            val host = u.host ?: return@runCatching null
+            val pinned = resolveVerifiedIps(host).first()
+            val conn = openPinnedConnection(u, pinned, 8_000, 12_000)
+            try {
+                conn.requestMethod = curMethod
+                for ((k, v) in headers) runCatching { conn.setRequestProperty(k, v) }
+                if (headers.keys.none { it.equals("Cookie", true) }) {
+                    cookieManagerFor(incognito)?.getCookie(curUrl)?.takeIf(String::isNotEmpty)?.let {
+                        runCatching { conn.setRequestProperty("Cookie", it) }
+                    }
+                }
+                val code = conn.responseCode
+                runCatching {
+                    conn.headerFields["Set-Cookie"]?.forEach { sc ->
+                        cookieManagerFor(incognito)?.setCookie(curUrl, sc)
+                    }
+                }
+                if (code in setOf(301, 302, 303, 307, 308) && curMethod in setOf("GET", "HEAD")) {
+                    val loc = conn.getHeaderField("Location") ?: return@runCatching null
+                    val next = URL(u, loc).toString()
+                    ExtMeta.stripCrossOriginHeaders(headers, curUrl, next)
+                    curUrl = next
+                    continue
+                }
+                val bytes = if (curMethod == "HEAD") ByteArray(0)
+                    else readBounded(runCatching { conn.inputStream }.getOrNull() ?: conn.errorStream, 32 * 1024 * 1024)
+                val ct = conn.contentType.orEmpty()
+                val mime = ct.substringBefore(';').trim().ifEmpty { mimeForPath(u.path ?: "").first }
+                val charset = ct.substringAfter("charset=", "").substringBefore(';').trim()
+                    .ifEmpty { mimeForPath(u.path ?: "").second ?: "utf-8" }
+                var respHeaders = LinkedHashMap<String, String>()
+                for ((k, v) in conn.headerFields) {
+                    if (k == null || v.isNullOrEmpty()) continue
+                    if (k.lowercase(Locale.US) in setOf(
+                            "content-length", "content-encoding", "transfer-encoding",
+                            "connection", "set-cookie",
+                        )
+                    ) continue
+                    respHeaders[k] = v.joinToString(", ")
+                }
+                respHeaders = applyHeaderOps(respHeaders, respOverrides)
+                val reason = conn.responseMessage?.takeIf(String::isNotBlank) ?: "OK"
+                return@runCatching WebResourceResponse(
+                    mime, charset, code.coerceAtLeast(100), reason, respHeaders,
+                    ByteArrayInputStream(bytes),
+                )
+            } finally {
+                runCatching { conn.disconnect() }
+            }
+        }
+        null
+    }.getOrNull()
+
+    // ----- webRequest -----
+
+    private fun webRequestDetails(
+        req: WebResourceRequest,
+        pageUrl: String?,
+        tabId: Long,
+        stage: String,
+        extraInfoSpec: List<String>,
+        statusCode: Int? = null,
+    ): JSONObject {
+        val urlStr = req.url?.toString().orEmpty()
+        val d = JSONObject()
+            .put("requestId", wxRequestSeq.incrementAndGet().toString())
+            .put("url", urlStr)
+            .put("method", req.method ?: "GET")
+            .put("type", guessDnrResourceType(req, urlStr))
+            .put("tabId", tabId)
+            .put("frameId", 0)
+            .put("parentFrameId", -1)
+            .put("timeStamp", System.currentTimeMillis())
+            .put("initiator", pageUrl?.let { runCatching { URI(it).let { u -> "${u.scheme}://${u.host}" } }.getOrNull() } ?: "")
+            .put("documentUrl", pageUrl ?: "")
+        if (stage == "onBeforeSendHeaders" || "requestHeaders" in extraInfoSpec) {
+            val arr = JSONArray()
+            req.requestHeaders?.forEach { (k, v) -> arr.put(JSONObject().put("name", k).put("value", v)) }
+            d.put("requestHeaders", arr)
+        }
+        if (statusCode != null) d.put("statusCode", statusCode)
+        if ("responseHeaders" in extraInfoSpec) d.put("responseHeaders", JSONArray())
+        return d
+    }
+
+    private fun webRequestMatches(reg: JSONObject, urlStr: String, resType: String): Boolean {
+        val filter = reg.optJSONObject("filter") ?: return true
+        val urls = filter.optJSONArray("urls")?.let { a ->
+            (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+        }.orEmpty()
+        if (urls.isNotEmpty() && urls.none { ExtMeta.matchPattern(it, urlStr) }) return false
+        val types = filter.optJSONArray("types")?.let { a ->
+            (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+        }.orEmpty()
+        if (types.isNotEmpty() && resType !in types) return false
+        return true
+    }
+
+    /** Evaluate `__osirisWebRequest(stage, details)` in the bg host; latch on the IO thread. */
+    private fun evalWebRequestBlocking(ext: LoadedExt, stage: String, details: JSONObject): JSONObject? {
+        val js = "__osirisWebRequest(${JSONObject.quote(stage)}, ${JSONObject.quote(details.toString())})"
+        val deadline = System.currentTimeMillis() + 700L
+        var woke = false
+        while (true) {
+            val latch = CountDownLatch(1)
+            var raw: String? = null
+            if (WebExtBgHost.evaluate(ext.row.id, js) { r -> raw = r; latch.countDown() }) {
+                val remain = deadline - System.currentTimeMillis()
+                if (remain <= 0 || !latch.await(remain, TimeUnit.MILLISECONDS)) return null
+                val text = raw?.takeIf { it.isNotEmpty() && it != "null" && it != "undefined" } ?: return null
+                val decoded = runCatching { JSONArray("[$text]").optString(0) }.getOrNull()
+                val jsonText = decoded?.takeIf { it.startsWith("{") } ?: text
+                return runCatching { JSONObject(jsonText) }.getOrNull()
+            }
+            if (woke || System.currentTimeMillis() >= deadline) return null
+            woke = true
+            WebExtBgHost.ensureStarted(ext)
+            Thread.sleep(60L)
+        }
+    }
+
+    private fun evalWebRequestAsync(ext: LoadedExt, stage: String, details: JSONObject) {
+        val js = "__osirisWebRequest(${JSONObject.quote(stage)}, ${JSONObject.quote(details.toString())})"
+        if (!WebExtBgHost.evaluate(ext.row.id, js) { }) {
+            WebExtBgHost.ensureStarted(ext)
+            main.postDelayed({ WebExtBgHost.evaluate(ext.row.id, js) { } }, 600L)
+        }
+    }
+
+    /**
+     * Blocking webRequest stages, run after DNR and before the built-in adblock.
+     * IO thread only (shouldInterceptRequest); ~700 ms latch per matching stage,
+     * then the request is allowed through unchanged.
+     */
+    fun interceptWebRequest(
+        req: WebResourceRequest,
+        pageUrl: String?,
+        incognito: Boolean,
+        tabId: Long,
+    ): DnrOutcome {
+        if (wxWebRequestRegs.isEmpty()) return DnrOutcome.None
+        val urlStr = req.url?.toString() ?: return DnrOutcome.None
+        if (!urlStr.startsWith("http://", true) && !urlStr.startsWith("https://", true)) return DnrOutcome.None
+        val resType = guessDnrResourceType(req, urlStr)
+        var modifiedHeaders: LinkedHashMap<String, String>? = null
+        for ((extId, stages) in wxWebRequestRegs) {
+            val ext = byId[extId] ?: continue
+            if (!ext.row.enabled || ext.kind != "webext") continue
+            if (incognito && !ext.row.incognito) continue
+            for (stage in listOf("onBeforeRequest", "onBeforeSendHeaders", "onHeadersReceived")) {
+                val regs = stages[stage] ?: continue
+                val reg = (0 until regs.length()).mapNotNull { regs.optJSONObject(it) }
+                    .firstOrNull { webRequestMatches(it, urlStr, resType) } ?: continue
+                val extra = reg.optJSONArray("extraInfoSpec")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }
+                }.orEmpty()
+                val details = webRequestDetails(req, pageUrl, tabId, stage, extra)
+                val result = evalWebRequestBlocking(ext, stage, details) ?: continue
+                if (result.optBoolean("cancel", false)) {
+                    return DnrOutcome.Response(emptyResp(204, "Blocked by Extension"))
+                }
+                val redirectUrl = result.optString("redirectUrl").takeIf(String::isNotEmpty)
+                if (redirectUrl != null && !req.isForMainFrame) {
+                    serveLocalDnrRedirect(extId, redirectUrl, incognito)?.let {
+                        return DnrOutcome.Response(it)
+                    }
+                    if (redirectUrl.startsWith("http://", true) || redirectUrl.startsWith("https://", true)) {
+                        fetchProxyResponse(
+                            redirectUrl, req.method ?: "GET",
+                            modifiedHeaders ?: req.requestHeaders.orEmpty(), incognito = incognito,
+                        )?.let { return DnrOutcome.Response(it) }
+                    }
+                    continue
+                }
+                val reqHdrs = result.optJSONArray("requestHeaders")
+                if (reqHdrs != null) {
+                    val ops = (0 until reqHdrs.length()).mapNotNull { i ->
+                        val h = reqHdrs.optJSONObject(i) ?: return@mapNotNull null
+                        val name = h.optString("name").takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                        Triple(name, h.optString("value"), false)
+                    }
+                    modifiedHeaders = applyHeaderOps(modifiedHeaders ?: req.requestHeaders.orEmpty(), ops)
+                }
+                val respHdrs = result.optJSONArray("responseHeaders")
+                if (respHdrs != null && !req.isForMainFrame) {
+                    val ops = (0 until respHdrs.length()).mapNotNull { i ->
+                        val h = respHdrs.optJSONObject(i) ?: return@mapNotNull null
+                        val name = h.optString("name").takeIf(String::isNotEmpty) ?: return@mapNotNull null
+                        Triple(name, h.optString("value"), false)
+                    }
+                    fetchProxyResponse(
+                        urlStr, req.method ?: "GET",
+                        modifiedHeaders ?: req.requestHeaders.orEmpty(), ops, incognito,
+                    )?.let { return DnrOutcome.Response(it) }
+                }
+            }
+            // Observing stage: fire-and-forget (approx: before the network fetch completes,
+            // WebView gives no completion hook for subresources).
+            stages["onCompleted"]?.let { regs ->
+                val reg = (0 until regs.length()).mapNotNull { regs.optJSONObject(it) }
+                    .firstOrNull { webRequestMatches(it, urlStr, resType) }
+                if (reg != null) {
+                    val extra = reg.optJSONArray("extraInfoSpec")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }
+                    }.orEmpty()
+                    evalWebRequestAsync(
+                        ext, "onCompleted",
+                        webRequestDetails(req, pageUrl, tabId, "onCompleted", extra, statusCode = 200),
+                    )
+                }
+            }
+        }
+        if (modifiedHeaders != null && !req.isForMainFrame) {
+            fetchProxyResponse(urlStr, req.method ?: "GET", modifiedHeaders, incognito = incognito)
+                ?.let { return DnrOutcome.Response(it) }
+        }
+        return DnrOutcome.None
+    }
+
+    fun notifyWebRequestError(url: String?, tabId: Long, incognito: Boolean, error: String?) {
+        if (url.isNullOrEmpty() || wxWebRequestRegs.isEmpty()) return
+        for ((extId, stages) in wxWebRequestRegs) {
+            val regs = stages["onErrorOccurred"] ?: continue
+            val ext = byId[extId] ?: continue
+            if (!ext.row.enabled || (incognito && !ext.row.incognito)) continue
+            val anyMatch = (0 until regs.length()).mapNotNull { regs.optJSONObject(it) }
+                .any { webRequestMatches(it, url, "other") }
+            if (!anyMatch) continue
+            val details = JSONObject()
+                .put("requestId", wxRequestSeq.incrementAndGet().toString())
+                .put("url", url).put("method", "GET").put("type", "other")
+                .put("tabId", tabId).put("frameId", 0).put("parentFrameId", -1)
+                .put("timeStamp", System.currentTimeMillis())
+                .put("error", error ?: "net::ERR_FAILED")
+            evalWebRequestAsync(ext, "onErrorOccurred", details)
+        }
+    }
+
+    // ----- extra chrome.* RPC ops (routed from makeListener's else branch) -----
+
+    private fun strListOf(arr: JSONArray?): List<String> = arr?.let { a ->
+        (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+    }.orEmpty()
+
+    private fun extInfoJson(e: LoadedExt): JSONObject {
+        val m = e.webExt
+        return JSONObject()
+            .put("id", e.row.id).put("name", e.row.name).put("version", e.row.version)
+            .put("description", e.row.description).put("enabled", e.row.enabled)
+            .put("type", "extension").put("installType", "normal")
+            .put("mayDisable", true).put("mayEnable", true)
+            .put("homepageUrl", e.row.sourceUrl ?: "")
+            .put("icons", JSONArray())
+            .put("permissions", JSONArray(m?.permissions.orEmpty()))
+            .put("hostPermissions", JSONArray(m?.hostPermissions.orEmpty()))
+            .put(
+                "optionsUrl",
+                m?.optionsPage?.takeIf(String::isNotBlank)
+                    ?.let { "https://${e.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/$it" } ?: "",
+            )
+    }
+
+    private fun historyJson(e: app.ember.browser.data.Entry): JSONObject = JSONObject()
+        .put("id", e.id.toString()).put("url", e.url).put("title", e.title)
+        .put("lastVisitTime", e.time).put("visitCount", 1).put("typedCount", 0)
+
+    private fun bookmarkJson(e: app.ember.browser.data.Entry, index: Int): JSONObject = JSONObject()
+        .put("id", e.id.toString()).put("parentId", "1").put("index", index)
+        .put("title", e.title).put("url", e.url).put("dateAdded", e.time)
+
+    private fun handleWxExtraOp(
+        ext: LoadedExt,
+        op: String,
+        args: JSONObject,
+        replyProxy: JavaScriptReplyProxy,
+        callId: Long,
+        tabId: Long,
+        incognito: Boolean,
+    ): Boolean {
+        fun ok(v: Any?) = replyOkAny(replyProxy, callId, v)
+        fun err(m: String) = replyErr(replyProxy, callId, m)
+        when (op) {
+            "wx.tabs.action" -> {
+                val action = args.optString("action")
+                val tid = args.optLong("tabId", tabId)
+                val props = args.optJSONObject("props") ?: JSONObject()
+                if (action == "detectLanguage") {
+                    val eval = onWxEvalInTab
+                    if (eval == null) ok("") else eval(tid, "(document.documentElement.lang||navigator.language||'')") { raw ->
+                        ok(runCatching { JSONArray("[$raw]").optString(0) }.getOrDefault(""))
+                    }
+                    return true
+                }
+                val url = props.optString("url")
+                val host = hostOf(url)
+                if (action == "update" && host != null && host.endsWith(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)) {
+                    val target = byId[host.removeSuffix(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)]
+                    if (target != null) {
+                        val path = runCatching { URI(url).path?.trimStart('/') }.getOrNull().orEmpty()
+                        main.post { onWxOpenExtPage?.invoke(target, path) }
+                        ok(JSONObject().put("id", tid).put("url", url).put("active", true))
+                        return true
+                    }
+                }
+                val cb = onWxTabAction
+                if (cb == null) err("Tabs unavailable") else ok(cb(action, tid, props))
+            }
+
+            "wx.tabs.capture" -> {
+                val tid = args.optLong("tabId", tabId)
+                val format = args.optString("format", "jpeg")
+                val quality = args.optInt("quality", 80)
+                val dataUrl = onWxCaptureTab?.invoke(tid, format, quality)
+                if (dataUrl == null) err("Capture failed") else ok(dataUrl)
+            }
+
+            "wx.tabs.get" -> {
+                val tid = args.optLong("tabId", tabId)
+                val raw = onWxTabsQuery?.invoke(false, incognito && ext.row.incognito) ?: JSONArray()
+                var found: JSONObject? = null
+                for (i in 0 until raw.length()) {
+                    val o = raw.optJSONObject(i) ?: continue
+                    if (o.optLong("id") == tid) { found = o; break }
+                }
+                if (found == null) err("No tab with id: $tid") else ok(found)
+            }
+
+            "wx.cookies.get", "wx.cookies.getAll", "wx.cookies.set", "wx.cookies.remove" -> rpcIo.execute {
+                val d = args.optJSONObject("details") ?: args
+                val storeIncog = d.optString("storeId").contains("incognito") || incognito
+                val cm = cookieManagerFor(storeIncog)
+                if (cm == null) { err("Cookies unavailable"); return@execute }
+                fun cookieObj(name: String, value: String, url: String): JSONObject = JSONObject()
+                    .put("name", name).put("value", value)
+                    .put("domain", hostOf(url) ?: d.optString("domain"))
+                    .put("hostOnly", true).put("path", d.optString("path", "/").ifEmpty { "/" })
+                    .put("secure", url.startsWith("https://", true))
+                    .put("httpOnly", false).put("session", true)
+                    .put("storeId", if (storeIncog) "incognito" else "0")
+                fun parseFor(url: String): List<Pair<String, String>> =
+                    cm.getCookie(url).orEmpty().split(';').mapNotNull { part ->
+                        val kv = part.trim().split('=', limit = 2)
+                        if (kv.size == 2 && kv[0].isNotEmpty()) kv[0] to kv[1] else null
+                    }
+                when (op) {
+                    "wx.cookies.get" -> {
+                        val url = d.optString("url")
+                        val name = d.optString("name")
+                        val hit = parseFor(url).firstOrNull { it.first == name }
+                        ok(hit?.let { cookieObj(it.first, it.second, url) })
+                    }
+                    "wx.cookies.getAll" -> {
+                        val url = d.optString("url").ifEmpty {
+                            val dom = d.optString("domain").trimStart('.')
+                            if (dom.isEmpty()) "" else "https://$dom/"
+                        }
+                        val nameFilter = d.optString("name")
+                        val out = JSONArray()
+                        if (url.isNotEmpty()) {
+                            for ((n, v) in parseFor(url)) {
+                                if (nameFilter.isEmpty() || n == nameFilter) out.put(cookieObj(n, v, url))
+                            }
+                        }
+                        ok(out)
+                    }
+                    "wx.cookies.set" -> {
+                        val url = d.optString("url")
+                        val name = d.optString("name")
+                        val sb = StringBuilder("$name=${d.optString("value")}")
+                        d.optString("domain").takeIf(String::isNotEmpty)?.let { sb.append("; Domain=$it") }
+                        sb.append("; Path=").append(d.optString("path", "/").ifEmpty { "/" })
+                        if (d.optBoolean("secure", url.startsWith("https://", true))) sb.append("; Secure")
+                        if (d.optBoolean("httpOnly", false)) sb.append("; HttpOnly")
+                        if (d.has("expirationDate")) {
+                            val expMs = (d.optDouble("expirationDate") * 1000).toLong()
+                            val fmt = java.text.SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US)
+                                .apply { timeZone = java.util.TimeZone.getTimeZone("GMT") }
+                            sb.append("; Expires=").append(fmt.format(java.util.Date(expMs)))
+                        }
+                        cm.setCookie(url, sb.toString())
+                        cm.flush()
+                        ok(cookieObj(name, d.optString("value"), url)
+                            .put("secure", d.optBoolean("secure", url.startsWith("https://", true)))
+                            .put("httpOnly", d.optBoolean("httpOnly", false))
+                            .put("session", !d.has("expirationDate")))
+                    }
+                    else -> { // remove
+                        val url = d.optString("url")
+                        val name = d.optString("name")
+                        cm.setCookie(url, "$name=; Max-Age=0; Path=${d.optString("path", "/").ifEmpty { "/" }}")
+                        cm.flush()
+                        ok(JSONObject().put("url", url).put("name", name)
+                            .put("storeId", if (storeIncog) "incognito" else "0"))
+                    }
+                }
+            }
+
+            "wx.downloads.download" -> {
+                val o = args.optJSONObject("options") ?: args
+                val url = o.optString("url").trim()
+                if (!ExtMeta.isHttpUrl(url) && !url.startsWith("data:") && !url.startsWith("blob:")) {
+                    err("Invalid download URL"); return true
+                }
+                val id = wxDownloadSeq.incrementAndGet()
+                val filename = ExtMeta.sanitizeDownloadFilename(o.optString("filename"))
+                val item = JSONObject()
+                    .put("id", id).put("extId", ext.row.id).put("url", url)
+                    .put("finalUrl", url).put("filename", filename ?: "")
+                    .put("state", "in_progress").put("paused", false).put("exists", true)
+                    .put("startTime", java.time.Instant.now().toString())
+                    .put("totalBytes", -1).put("bytesReceived", 0)
+                    .put("mime", "").put("danger", "safe").put("incognito", incognito)
+                    .put("referrer", "").put("error", "")
+                wxDownloads[id] = item
+                // method/headers/body/saveAs cannot ride DownloadManager: plain GET approx.
+                main.post { onDownloadRequest?.invoke(tabId, url, filename) }
+                main.postDelayed({
+                    wxDownloads[id]?.let { it.put("state", "complete").put("endTime", java.time.Instant.now().toString()) }
+                    pushToExtContexts(
+                        ext, JSONObject().put("push", "wx.downloads.changed")
+                            .put("delta", JSONObject().put("id", id)
+                                .put("state", JSONObject().put("previous", "in_progress").put("current", "complete"))),
+                    )
+                }, 2_000L)
+                ok(id)
+            }
+
+            "wx.downloads.search" -> {
+                val q = args.optJSONObject("query") ?: args
+                val out = JSONArray()
+                for (item in wxDownloads.values.sortedBy { it.optLong("id") }) {
+                    if (item.optString("extId") != ext.row.id) continue
+                    if (q.has("id") && item.optLong("id") != q.optLong("id")) continue
+                    if (q.optString("state").isNotEmpty() && item.optString("state") != q.optString("state")) continue
+                    if (q.optString("url").isNotEmpty() && !item.optString("url").contains(q.optString("url"))) continue
+                    if (q.optString("filename").isNotEmpty() &&
+                        !item.optString("filename").contains(q.optString("filename"))) continue
+                    out.put(JSONObject(item.toString()).apply { remove("extId") })
+                }
+                val limit = q.optInt("limit", 0)
+                ok(if (limit in 1 until out.length()) JSONArray((0 until limit).map { out.get(it) }) else out)
+            }
+
+            "wx.downloads.pause", "wx.downloads.resume", "wx.downloads.cancel" -> {
+                val item = wxDownloads[args.optLong("id")]
+                    ?.takeIf { it.optString("extId") == ext.row.id }
+                if (item == null) err("Invalid download id") else {
+                    when (op) {
+                        "wx.downloads.pause" -> item.put("paused", true)
+                        "wx.downloads.resume" -> item.put("paused", false)
+                        else -> item.put("state", "interrupted").put("error", "USER_CANCELED")
+                    }
+                    ok(true)
+                }
+            }
+
+            "wx.downloads.erase" -> {
+                val q = args.optJSONObject("query") ?: args
+                val erased = JSONArray()
+                for (item in wxDownloads.values.toList()) {
+                    if (item.optString("extId") != ext.row.id) continue
+                    if (q.has("id") && item.optLong("id") != q.optLong("id")) continue
+                    if (q.optString("state").isNotEmpty() && item.optString("state") != q.optString("state")) continue
+                    wxDownloads.remove(item.optLong("id"))
+                    erased.put(item.optLong("id"))
+                }
+                ok(erased)
+            }
+
+            "wx.notifications.create", "wx.notifications.update" -> {
+                val nid = args.optString("id").ifEmpty { randomHex(6) }
+                val options = args.optJSONObject("options") ?: JSONObject()
+                wxNotifications.getOrPut(ext.row.id) { ConcurrentHashMap() }[nid] = options
+                val title = ExtMeta.sanitizeNotifyText(options.optString("title"), 60)
+                    .ifEmpty { ExtMeta.sanitizeNotifyText(ext.row.name, 60) }
+                val text = ExtMeta.sanitizeNotifyText(options.optString("message"), 140)
+                main.post { onNotificationRequest?.invoke(title, text) }
+                ok(nid)
+            }
+
+            "wx.notifications.clear" -> {
+                val removed = wxNotifications[ext.row.id]?.remove(args.optString("id")) != null
+                ok(removed)
+            }
+
+            "wx.notifications.getAll" -> {
+                val out = JSONObject()
+                wxNotifications[ext.row.id]?.forEach { (k, v) -> out.put(k, v) }
+                ok(out)
+            }
+
+            "wx.contextMenus.create" -> {
+                val props = args.optJSONObject("props") ?: args.optJSONObject("options") ?: args
+                val mid = props.optString("id").ifEmpty { randomHex(6) }
+                rpcIo.execute {
+                    updateWxState(ext.row.id) { st ->
+                        val items = st.optJSONArray("contextMenus") ?: JSONArray()
+                        val kept = JSONArray()
+                        for (i in 0 until items.length()) {
+                            val it = items.optJSONObject(i) ?: continue
+                            if (it.optString("id") != mid) kept.put(it)
+                        }
+                        kept.put(JSONObject(props.toString()).put("id", mid))
+                        st.put("contextMenus", kept)
+                    }
+                    wxContextMenuCache.remove(ext.row.id)
+                    ok(mid)
+                }
+            }
+
+            "wx.contextMenus.update" -> rpcIo.execute {
+                val mid = args.optString("id")
+                val props = args.optJSONObject("props") ?: args.optJSONObject("options") ?: JSONObject()
+                var found = false
+                updateWxState(ext.row.id) { st ->
+                    val items = st.optJSONArray("contextMenus") ?: JSONArray()
+                    for (i in 0 until items.length()) {
+                        val it = items.optJSONObject(i) ?: continue
+                        if (it.optString("id") == mid) {
+                            found = true
+                            val keys = props.keys()
+                            while (keys.hasNext()) { val k = keys.next(); it.put(k, props.get(k)) }
+                        }
+                    }
+                    st.put("contextMenus", items)
+                }
+                wxContextMenuCache.remove(ext.row.id)
+                if (found) ok(true) else err("Cannot find menu item with id $mid")
+            }
+
+            "wx.contextMenus.remove" -> rpcIo.execute {
+                val mid = args.optString("id")
+                var found = false
+                updateWxState(ext.row.id) { st ->
+                    val items = st.optJSONArray("contextMenus") ?: JSONArray()
+                    val kept = JSONArray()
+                    for (i in 0 until items.length()) {
+                        val it = items.optJSONObject(i) ?: continue
+                        if (it.optString("id") == mid) found = true else kept.put(it)
+                    }
+                    st.put("contextMenus", kept)
+                }
+                wxContextMenuCache.remove(ext.row.id)
+                if (found) ok(true) else err("Cannot find menu item with id $mid")
+            }
+
+            "wx.contextMenus.removeAll" -> rpcIo.execute {
+                updateWxState(ext.row.id) { it.put("contextMenus", JSONArray()) }
+                wxContextMenuCache.remove(ext.row.id)
+                ok(true)
+            }
+
+            "wx.management.getAll" -> ok(JSONArray(loadedList.map { extInfoJson(it) }))
+            "wx.management.getSelf" -> ok(extInfoJson(ext))
+            "wx.management.setEnabled" -> {
+                val targetId = args.optString("id")
+                if (byId[targetId] == null) err("No extension with id $targetId") else rpcIo.execute {
+                    setEnabled(targetId, args.optBoolean("enabled", true))
+                    main.post { onDocStartStorageChanged?.invoke(targetId, incognito) }
+                    ok(true)
+                }
+            }
+            "wx.management.uninstall" -> {
+                val targetId = args.optString("id")
+                if (byId[targetId] == null) err("No extension with id $targetId") else rpcIo.execute {
+                    uninstall(targetId)
+                    main.post { onDocStartStorageChanged?.invoke(targetId, incognito) }
+                    ok(true)
+                }
+            }
+            "wx.management.uninstallSelf" -> {
+                ok(true)
+                main.postDelayed({ rpcIo.execute { uninstall(ext.row.id) } }, 300L)
+            }
+
+            "wx.history.search" -> rpcIo.execute {
+                val q = args.optJSONObject("query") ?: args
+                val max = q.optInt("maxResults", 100).coerceIn(1, 1000)
+                val start = q.optLong("startTime", 0L)
+                val end = q.optLong("endTime", Long.MAX_VALUE)
+                val out = JSONArray()
+                for (e in Db.history(q.optString("text"), 1000)) {
+                    if (e.time < start || e.time > end) continue
+                    out.put(historyJson(e))
+                    if (out.length() >= max) break
+                }
+                ok(out)
+            }
+
+            "wx.history.getVisits" -> rpcIo.execute {
+                val url = (args.optJSONObject("details") ?: args).optString("url")
+                val hit = Db.history("", 1000).firstOrNull { it.url == url }
+                ok(if (hit == null) JSONArray() else JSONArray().put(
+                    JSONObject().put("id", hit.id.toString()).put("visitId", hit.id.toString())
+                        .put("visitTime", hit.time).put("referringVisitId", "0")
+                        .put("transition", "link"),
+                ))
+            }
+
+            "wx.history.addUrl" -> rpcIo.execute {
+                val url = (args.optJSONObject("details") ?: args).optString("url")
+                if (url.startsWith("http")) Db.addVisit(url, url)
+                ok(true)
+            }
+
+            "wx.history.deleteUrl" -> rpcIo.execute {
+                val url = (args.optJSONObject("details") ?: args).optString("url")
+                Db.history("", 1000).firstOrNull { it.url == url }?.let { Db.deleteHistory(it.id) }
+                ok(true)
+            }
+
+            "wx.history.deleteRange" -> rpcIo.execute {
+                val r = args.optJSONObject("range") ?: args
+                val start = r.optLong("startTime", 0L)
+                val end = r.optLong("endTime", Long.MAX_VALUE)
+                for (e in Db.history("", 5000)) if (e.time in start..end) Db.deleteHistory(e.id)
+                ok(true)
+            }
+
+            "wx.history.deleteAll" -> rpcIo.execute { Db.clearHistory(); ok(true) }
+
+            "wx.bookmarks.getTree", "wx.bookmarks.getChildren", "wx.bookmarks.get",
+            "wx.bookmarks.search", "wx.bookmarks.getRecent" -> rpcIo.execute {
+                val all = Db.bookmarks()
+                val nodes = all.mapIndexed { i, e -> bookmarkJson(e, i) }
+                fun bar() = JSONObject().put("id", "1").put("parentId", "0").put("index", 0)
+                    .put("title", "Bookmarks Bar").put("children", JSONArray(nodes))
+                fun other() = JSONObject().put("id", "2").put("parentId", "0").put("index", 1)
+                    .put("title", "Other Bookmarks").put("children", JSONArray())
+                when (op) {
+                    "wx.bookmarks.getTree" -> ok(JSONArray().put(
+                        JSONObject().put("id", "0").put("title", "")
+                            .put("children", JSONArray().put(bar()).put(other())),
+                    ))
+                    "wx.bookmarks.getChildren" -> ok(when (args.optString("id")) {
+                        "0" -> JSONArray().put(bar()).put(other())
+                        "1" -> JSONArray(nodes)
+                        else -> JSONArray()
+                    })
+                    "wx.bookmarks.get" -> {
+                        val ids = when (val v = args.opt("ids") ?: args.opt("id")) {
+                            is JSONArray -> strListOf(v)
+                            is String -> listOf(v)
+                            else -> emptyList()
+                        }
+                        val out = JSONArray()
+                        for (id in ids) {
+                            when (id) {
+                                "0" -> out.put(JSONObject().put("id", "0").put("title", ""))
+                                "1" -> out.put(bar())
+                                "2" -> out.put(other())
+                                else -> nodes.firstOrNull { it.optString("id") == id }?.let { out.put(it) }
+                            }
+                        }
+                        ok(out)
+                    }
+                    "wx.bookmarks.getRecent" -> ok(JSONArray(
+                        all.sortedByDescending { it.time }.take(args.optInt("count", 10).coerceIn(1, 100))
+                            .mapIndexed { i, e -> bookmarkJson(e, i) },
+                    ))
+                    else -> { // search
+                        val q = args.opt("query")
+                        val text = when (q) {
+                            is String -> q
+                            is JSONObject -> q.optString("query").ifEmpty { q.optString("title") }
+                            else -> args.optString("query")
+                        }
+                        val urlQ = (q as? JSONObject)?.optString("url").orEmpty()
+                        ok(JSONArray(all.filter {
+                            (text.isEmpty() || it.title.contains(text, true) || it.url.contains(text, true)) &&
+                                (urlQ.isEmpty() || it.url == urlQ)
+                        }.mapIndexed { i, e -> bookmarkJson(e, i) }))
+                    }
+                }
+            }
+
+            "wx.bookmarks.create" -> rpcIo.execute {
+                val b = args.optJSONObject("bookmark") ?: args
+                val url = b.optString("url")
+                val title = b.optString("title").ifEmpty { url }
+                if (url.isEmpty()) { // folder approx: flat tree, nothing stored
+                    ok(JSONObject().put("id", randomHex(4)).put("parentId", b.optString("parentId", "1"))
+                        .put("title", title).put("children", JSONArray()))
+                } else {
+                    Db.addBookmark(url, title)
+                    val hit = Db.bookmarks().firstOrNull { it.url == url }
+                    ok(hit?.let { bookmarkJson(it, 0) } ?: JSONObject().put("title", title).put("url", url))
+                }
+            }
+
+            "wx.bookmarks.remove", "wx.bookmarks.removeTree" -> rpcIo.execute {
+                val bid = args.optString("id").toLongOrNull()
+                if (bid != null) Db.deleteBookmark(bid)
+                ok(true)
+            }
+
+            "wx.bookmarks.update" -> rpcIo.execute {
+                val bid = args.optString("id").toLongOrNull()
+                val changes = args.optJSONObject("changes") ?: JSONObject()
+                val cur = bid?.let { id -> Db.bookmarks().firstOrNull { it.id == id } }
+                if (bid != null && cur != null) {
+                    Db.renameBookmark(
+                        bid,
+                        changes.optString("title").ifEmpty { cur.title },
+                        changes.optString("url").ifEmpty { cur.url },
+                    )
+                }
+                ok(cur?.let { bookmarkJson(it, 0) } ?: JSONObject())
+            }
+
+            "wx.bookmarks.move" -> rpcIo.execute {
+                val bid = args.optString("id").toLongOrNull()
+                val cur = bid?.let { id -> Db.bookmarks().firstOrNull { it.id == id } }
+                ok(cur?.let { bookmarkJson(it, 0) } ?: JSONObject()) // flat tree: move is a no-op
+            }
+
+            "wx.topSites.get" -> rpcIo.execute {
+                val seen = HashSet<String>()
+                val out = JSONArray()
+                for (e in Db.history("", 200)) {
+                    val host = hostOf(e.url) ?: continue
+                    if (!seen.add(host)) continue
+                    out.put(JSONObject().put("url", e.url).put("title", e.title))
+                    if (out.length() >= 20) break
+                }
+                ok(out)
+            }
+
+            "wx.sessions.getRecentlyClosed" -> ok(JSONArray())
+            "wx.sessions.restore" -> ok(null)
+
+            "wx.alarms.create" -> {
+                val name = args.optString("name")
+                val info = args.optJSONObject("info") ?: args
+                val period = info.optDouble("periodInMinutes", 0.0)
+                val whenMs = when {
+                    info.has("when") -> info.optLong("when")
+                    info.has("delayInMinutes") ->
+                        System.currentTimeMillis() + (info.optDouble("delayInMinutes") * 60_000).toLong()
+                    period > 0 -> System.currentTimeMillis() + (period * 60_000).toLong()
+                    else -> System.currentTimeMillis() + 60_000L
+                }.coerceAtLeast(System.currentTimeMillis() + 250L)
+                rpcIo.execute {
+                    updateWxState(ext.row.id) { st ->
+                        val alarms = st.optJSONObject("alarms") ?: JSONObject()
+                        alarms.put(name, JSONObject().put("scheduledTime", whenMs).put("periodInMinutes", period))
+                        st.put("alarms", alarms)
+                    }
+                    scheduleAlarm(ext.row.id, name, whenMs, period)
+                    ok(true)
+                }
+            }
+
+            "wx.alarms.clear" -> rpcIo.execute { ok(cancelAlarm(ext.row.id, args.optString("name"))) }
+
+            "wx.alarms.clearAll" -> rpcIo.execute {
+                val alarms = readWxState(ext.row.id).optJSONObject("alarms")
+                val names = ArrayList<String>()
+                alarms?.keys()?.forEachRemaining { names += it }
+                names.forEach { cancelAlarm(ext.row.id, it) }
+                ok(true)
+            }
+
+            "wx.alarms.get" -> {
+                val name = args.optString("name")
+                val info = readWxState(ext.row.id).optJSONObject("alarms")?.optJSONObject(name)
+                ok(info?.let { alarmJson(name, it.optLong("scheduledTime"), it.optDouble("periodInMinutes", 0.0)) })
+            }
+
+            "wx.alarms.getAll" -> {
+                val alarms = readWxState(ext.row.id).optJSONObject("alarms")
+                val out = JSONArray()
+                alarms?.keys()?.forEachRemaining { name ->
+                    val info = alarms.optJSONObject(name) ?: return@forEachRemaining
+                    out.put(alarmJson(name, info.optLong("scheduledTime"), info.optDouble("periodInMinutes", 0.0)))
+                }
+                ok(out)
+            }
+
+            "wx.permissions.remove" -> rpcIo.execute {
+                val perms = args.optJSONObject("perms") ?: args
+                val reqP = strListOf(perms.optJSONArray("permissions"))
+                val reqO = strListOf(perms.optJSONArray("origins"))
+                val (grantedP, grantedO) = grantedPerms(ext)
+                updateWxState(ext.row.id) { st ->
+                    st.put("grantedPerms", JSONArray(grantedP.filter { it !in reqP }))
+                    st.put("grantedOrigins", JSONArray(grantedO.filter { it !in reqO }))
+                }
+                pushToExtContexts(
+                    ext, JSONObject().put("push", "wx.permissions.removed")
+                        .put("perms", JSONObject().put("permissions", JSONArray(reqP))
+                            .put("origins", JSONArray(reqO))),
+                )
+                ok(true)
+            }
+
+            "wx.action.set" -> {
+                val kind = args.optString("kind")
+                val details = args.optJSONObject("details") ?: args
+                val key = if (details.opt("tabId") is Number) details.optLong("tabId").toString() else "global"
+                val state = wxActionState.getOrPut(ext.row.id) { JSONObject() }
+                val slot = state.optJSONObject(key) ?: JSONObject().also { state.put(key, it) }
+                val value: Any? = when (kind) {
+                    "badgeText", "setBadgeText" -> details.optString("text").take(6)
+                    "title", "setTitle" -> details.optString("title").take(80)
+                    "popup", "setPopup" -> details.optString("popup")
+                    "icon", "setIcon" -> details.optString("path").ifEmpty {
+                        details.optJSONObject("path")?.toString() ?: ""
+                    }
+                    "enabled", "enable", "disable" ->
+                        if (kind == "disable") false else details.optBoolean("enabled", true)
+                    "badgeBackgroundColor", "badgeColor" -> details.opt("color")?.toString() ?: ""
+                    "badgeTextColor" -> details.opt("color")?.toString() ?: ""
+                    else -> details.opt("value")?.toString() ?: ""
+                }
+                slot.put(kind.removePrefix("set").replaceFirstChar { it.lowercase() }, value ?: "")
+                if (key == "global") {
+                    when (kind) {
+                        "badgeText", "setBadgeText" -> wxActionBadges[ext.row.id] = value.toString()
+                        "title", "setTitle" -> wxActionTitles[ext.row.id] = value.toString()
+                    }
+                }
+                ok(true)
+            }
+
+            "wx.action.get" -> {
+                val kind = args.optString("kind").removePrefix("get")
+                    .replaceFirstChar { it.lowercase() }
+                val details = args.optJSONObject("details") ?: args
+                val state = wxActionState[ext.row.id]
+                val tabSlot = if (details.opt("tabId") is Number) state?.optJSONObject(details.optLong("tabId").toString()) else null
+                val globalSlot = state?.optJSONObject("global")
+                val stored = tabSlot?.opt(kind) ?: globalSlot?.opt(kind)
+                ok(stored ?: when (kind) {
+                    "badgeText" -> wxActionBadges[ext.row.id].orEmpty()
+                    "title" -> actionTitle(ext.row.id, ext.row.name)
+                    "popup" -> ext.webExt?.action?.defaultPopup ?: ""
+                    "icon" -> ext.webExt?.action?.defaultIcon ?: ext.webExt?.iconPath ?: ""
+                    "enabled" -> true
+                    "badgeColor" -> JSONArray(listOf(0, 0, 0, 0))
+                    else -> ""
+                })
+            }
+
+            "wx.action.openPopup" -> {
+                val details = args.optJSONObject("details") ?: args
+                val state = wxActionState[ext.row.id]
+                val tabSlot = if (details.opt("tabId") is Number) state?.optJSONObject(details.optLong("tabId").toString()) else null
+                val path = tabSlot?.optString("popup")?.takeIf(String::isNotEmpty)
+                    ?: state?.optJSONObject("global")?.optString("popup")?.takeIf(String::isNotEmpty)
+                    ?: ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+                val cb = onWxOpenActionPopup
+                if (cb != null) main.post { cb(ext, path) }
+                else if (path != null) main.post { onWxOpenExtPage?.invoke(ext, path) }
+                ok(true)
+            }
+
+            "wx.runtime.reload" -> {
+                WebExtBgHost.restart(ext)
+                ok(true)
+            }
+
+            "wx.sidePanel.open" -> {
+                val options = args.optJSONObject("options") ?: args
+                val stored = readWxState(ext.row.id).optJSONObject("sidePanel")
+                    ?.optJSONObject("options")?.optString("path").orEmpty()
+                val path = options.optString("path").ifEmpty { stored }
+                    .ifEmpty { ext.webExt?.sidePanelPath.orEmpty() }
+                if (path.isEmpty()) err("No side panel path") else {
+                    main.post { onWxOpenExtPage?.invoke(ext, path) }
+                    ok(true)
+                }
+            }
+
+            "wx.sidePanel.setOptions" -> rpcIo.execute {
+                val options = args.optJSONObject("options") ?: args
+                updateWxState(ext.row.id) { st ->
+                    val sp = st.optJSONObject("sidePanel") ?: JSONObject()
+                    sp.put("options", options)
+                    st.put("sidePanel", sp)
+                }
+                ok(true)
+            }
+
+            "wx.sidePanel.getOptions" -> ok(
+                readWxState(ext.row.id).optJSONObject("sidePanel")?.optJSONObject("options")
+                    ?: JSONObject().put("path", ext.webExt?.sidePanelPath ?: "")
+                        .put("enabled", ext.webExt?.sidePanelPath != null),
+            )
+
+            "wx.sidePanel.setPanelBehavior" -> rpcIo.execute {
+                val behavior = args.optJSONObject("behavior") ?: args
+                updateWxState(ext.row.id) { st ->
+                    val sp = st.optJSONObject("sidePanel") ?: JSONObject()
+                    sp.put("behavior", behavior)
+                    st.put("sidePanel", sp)
+                }
+                ok(true)
+            }
+
+            "wx.sidePanel.getPanelBehavior" -> ok(
+                readWxState(ext.row.id).optJSONObject("sidePanel")?.optJSONObject("behavior")
+                    ?: JSONObject().put("openPanelOnActionClick", false),
+            )
+
+            "wx.offscreen.create" -> {
+                val options = args.optJSONObject("options") ?: args
+                val rawUrl = options.optString("url")
+                val ownPrefix = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/"
+                val path = rawUrl.removePrefix(ownPrefix).trimStart('/')
+                if (path.isEmpty()) err("No offscreen URL") else {
+                    rpcIo.execute {
+                        updateWxState(ext.row.id) { st ->
+                            st.put("offscreen", JSONObject(options.toString()).put("path", path))
+                        }
+                    }
+                    ok(WebExtBgHost.createOffscreen(ext, path))
+                }
+            }
+
+            "wx.offscreen.has", "wx.offscreen.hasDocument" -> ok(WebExtBgHost.hasOffscreen(ext.row.id))
+            "wx.offscreen.close", "wx.offscreen.closeDocument" -> ok(WebExtBgHost.closeOffscreen(ext.row.id))
+
+            "wx.userScripts.register", "wx.userScripts.update" -> rpcIo.execute {
+                val scripts = args.optJSONArray("scripts") ?: JSONArray()
+                updateWxState(ext.row.id) { st ->
+                    val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
+                    val byIdMap = LinkedHashMap<String, JSONObject>()
+                    for (i in 0 until cur.length()) {
+                        cur.optJSONObject(i)?.let { byIdMap[it.optString("id")] = it }
+                    }
+                    for (i in 0 until scripts.length()) {
+                        val sc = scripts.optJSONObject(i) ?: continue
+                        val id = sc.optString("id").takeIf(String::isNotEmpty) ?: continue
+                        val files = ArrayList<String>()
+                        val inline = StringBuilder()
+                        val jsArr = sc.optJSONArray("js")
+                        if (jsArr != null) for (j in 0 until jsArr.length()) {
+                            val entry = jsArr.optJSONObject(j) ?: continue
+                            entry.optString("file").takeIf(String::isNotEmpty)?.let { files += it }
+                            entry.optString("code").takeIf(String::isNotEmpty)?.let {
+                                if (inline.isNotEmpty()) inline.append("\n;\n")
+                                inline.append(it)
+                            }
+                        }
+                        val world = sc.optString("world", "USER_SCRIPT")
+                        val entry = JSONObject()
+                            .put("id", id)
+                            .put("matches", sc.optJSONArray("matches") ?: JSONArray())
+                            .put("excludeMatches", sc.optJSONArray("excludeMatches") ?: JSONArray())
+                            .put("js", JSONArray(files))
+                            .put("css", JSONArray())
+                            .put("runAt", sc.optString("runAt", "document_idle"))
+                            .put("allFrames", sc.optBoolean("allFrames", false))
+                            .put("world", if (world.equals("MAIN", true)) "MAIN" else "ISOLATED")
+                            .put("userWorld", world)
+                            .put("inlineCode", inline.toString())
+                            .put("includeGlobs", sc.optJSONArray("includeGlobs") ?: JSONArray())
+                            .put("excludeGlobs", sc.optJSONArray("excludeGlobs") ?: JSONArray())
+                            .put("matchAboutBlank", sc.optBoolean("matchAboutBlank", false))
+                            .put("matchOriginAsFallback", sc.optBoolean("matchOriginAsFallback", false))
+                            .put("persistAcrossSessions", sc.optBoolean("persistAcrossSessions", true))
+                            .put("source", "userScripts")
+                        if (op == "wx.userScripts.update" && id in byIdMap) {
+                            val merged = JSONObject(byIdMap.getValue(id).toString())
+                            val keys = entry.keys()
+                            while (keys.hasNext()) { val k = keys.next(); merged.put(k, entry.get(k)) }
+                            byIdMap[id] = merged
+                        } else byIdMap[id] = entry
+                    }
+                    st.put("registeredScripts", JSONArray(byIdMap.values.toList()))
+                }
+                scheduleDocStartRefresh(ext.row.id, incognito)
+                ok(true)
+            }
+
+            "wx.userScripts.get" -> {
+                val filter = args.optJSONObject("filter") ?: args
+                val ids = strListOf(filter.optJSONArray("ids")).toSet()
+                val all = registeredScripts(ext)
+                val out = JSONArray()
+                for (i in 0 until all.length()) {
+                    val sc = all.optJSONObject(i) ?: continue
+                    if (sc.optString("source") != "userScripts") continue
+                    if (ids.isNotEmpty() && sc.optString("id") !in ids) continue
+                    out.put(sc)
+                }
+                ok(out)
+            }
+
+            "wx.userScripts.unregister" -> rpcIo.execute {
+                val filter = args.optJSONObject("filter") ?: args
+                val ids = strListOf(filter.optJSONArray("ids")).toSet()
+                updateWxState(ext.row.id) { st ->
+                    val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
+                    val kept = JSONArray()
+                    for (i in 0 until cur.length()) {
+                        val sc = cur.optJSONObject(i) ?: continue
+                        val isUser = sc.optString("source") == "userScripts"
+                        if (isUser && (ids.isEmpty() || sc.optString("id") in ids)) continue
+                        kept.put(sc)
+                    }
+                    st.put("registeredScripts", kept)
+                }
+                scheduleDocStartRefresh(ext.row.id, incognito)
+                ok(true)
+            }
+
+            "wx.userScripts.configureWorld" -> rpcIo.execute {
+                val props = args.optJSONObject("properties") ?: args
+                val worldId = props.optString("worldId", "default")
+                updateWxState(ext.row.id) { st ->
+                    val worlds = st.optJSONObject("userScriptWorlds") ?: JSONObject()
+                    worlds.put(worldId, props)
+                    st.put("userScriptWorlds", worlds)
+                }
+                ok(true)
+            }
+
+            "wx.search.query" -> {
+                val text = args.optString("text")
+                if (text.isBlank()) err("Empty search text") else {
+                    val disposition = args.optString("disposition", "NEW_TAB")
+                    main.post { onWxSearchQuery?.invoke(text, disposition) }
+                    ok(true)
+                }
+            }
+
+            "wx.tts.speak" -> {
+                val utterance = args.optString("utterance")
+                val options = args.optJSONObject("options") ?: JSONObject()
+                main.post { speakTts(utterance, options) }
+                ok(true)
+            }
+
+            "wx.tts.stop" -> {
+                main.post { runCatching { tts?.stop() } }
+                ok(true)
+            }
+
+            "wx.tts.getVoices" -> {
+                val out = JSONArray()
+                runCatching {
+                    tts?.voices?.forEach { v ->
+                        out.put(JSONObject().put("voiceName", v.name)
+                            .put("lang", v.locale?.toLanguageTag() ?: "")
+                            .put("gender", "").put("eventTypes", JSONArray()))
+                    }
+                }
+                ok(out)
+            }
+
+            "wx.webRequest.register" -> {
+                val stage = args.optString("stage")
+                if (stage.isEmpty()) err("No stage") else {
+                    val stageRegs = wxWebRequestRegs.getOrPut(ext.row.id) { ConcurrentHashMap() }
+                        .getOrPut(stage) { JSONArray() }
+                    synchronized(stageRegs) {
+                        val entry = JSONObject(args.toString())
+                        var dup = false
+                        for (i in 0 until stageRegs.length()) {
+                            if (stageRegs.optJSONObject(i)?.toString() == entry.toString()) dup = true
+                        }
+                        if (!dup) stageRegs.put(entry)
+                    }
+                    WebExtBgHost.touch(ext.row.id)
+                    ok(true)
+                }
+            }
+
+            "wx.webRequest.unregister" -> {
+                val stage = args.optString("stage")
+                if (stage.isEmpty()) wxWebRequestRegs.remove(ext.row.id)
+                else wxWebRequestRegs[ext.row.id]?.remove(stage)
+                ok(true)
+            }
+
+            "wx.scripting.result" -> {
+                val execId = args.optString("execId")
+                wxScriptingPending.remove(execId)?.let { pending ->
+                    pending.result = args.opt("result")
+                    pending.error = if (args.optBoolean("ok", true)) null
+                        else args.optString("error", "Script error")
+                    pending.latch.countDown()
+                }
+                ok(true)
+            }
+
+            else -> return false
+        }
+        return true
+    }
+
+    private fun speakTts(utterance: String, options: JSONObject) {
+        if (utterance.isBlank()) return
+        val applyAndSpeak = {
+            tts?.let { engine ->
+                val rate = options.optDouble("rate", 1.0).toFloat().coerceIn(0.1f, 3f)
+                val pitch = options.optDouble("pitch", 1.0).toFloat().coerceIn(0.1f, 3f)
+                engine.setSpeechRate(rate)
+                engine.setPitch(pitch)
+                options.optString("lang").takeIf(String::isNotEmpty)?.let { lang ->
+                    runCatching { engine.language = java.util.Locale.forLanguageTag(lang) }
+                }
+                val mode = if (options.optBoolean("enqueue", false)) {
+                    TextToSpeech.QUEUE_ADD
+                } else TextToSpeech.QUEUE_FLUSH
+                engine.speak(utterance, mode, null, "wx-${System.currentTimeMillis()}")
+            }
+            Unit
+        }
+        if (tts != null && ttsReady) { applyAndSpeak(); return }
+        ttsPending += applyAndSpeak
+        if (tts == null) {
+            tts = runCatching {
+                TextToSpeech(appCtx) { status ->
+                    ttsReady = status == TextToSpeech.SUCCESS
+                    if (ttsReady) {
+                        val queued = ttsPending.toList()
+                        ttsPending.clear()
+                        queued.forEach { it() }
+                    }
+                }
+            }.getOrNull()
+        }
+    }
 
     // ---------- Install, update & removal ----------
 
@@ -612,6 +2034,16 @@ object Extensions {
         dnrStaticCache.keys.removeIf { it.startsWith("$id|") }
         dnrSessionRules.remove(id)
         dnrMatched.remove(id)
+        wxNotifications.remove(id)
+        wxActionState.remove(id)
+        wxWebRequestRegs.remove(id)
+        wxContextMenuCache.remove(id)
+        wxDownloads.values.removeIf { it.optString("extId") == id }
+        wxAlarmRunnables.keys.filter { it.startsWith("$id|") }.forEach { k ->
+            wxAlarmRunnables.remove(k)?.let { main.removeCallbacks(it) }
+            wxAlarmTimes.remove(k)
+        }
+        WebExtBgHost.closeOffscreen(id)
         bgStartupFired.remove(id)
         menus.values.forEach { list -> synchronized(list) { list.removeAll { it.extId == id } } }
         File(extRoot, id).deleteRecursively()
@@ -767,31 +2199,41 @@ object Extensions {
 
     fun onPageFinished(tab: Tab) = notifyTabEvent(tab, "complete")
 
-    /** Push chrome.tabs.onUpdated + webNavigation.onCommitted to background/popup contexts. */
+    /** Push tabs.onUpdated + webNavigation events to background/popup contexts. */
     private fun notifyTabEvent(tab: Tab, status: String) {
         if (!tab.url.startsWith("http")) return
-        for (ext in loadedList) {
-            if (!ext.row.enabled || ext.kind != "webext") continue
-            if (tab.incognito && !ext.row.incognito) continue
-            val targets = proxies[ext.row.id]?.values
-                ?.filter { it.tabId < 0L && (!it.incognito || ext.row.incognito) }
-                ?.map { it.proxy }.orEmpty()
-            if (targets.isEmpty()) continue
-            val tabObj = JSONObject().put("id", tab.id).put("windowId", 1)
-                .put("active", true).put("incognito", tab.incognito).put("status", status)
-            if (ExtMeta.canAccessTabMetadata(tab.url, ext.webExt?.permissions.orEmpty(), ext.webExt?.hostPermissions.orEmpty())) {
-                tabObj.put("url", tab.url).put("title", tab.title)
+        forEachWebExt(tab) { ext ->
+            val tabObj = tabJsonFor(tab, ext)
+            val details = JSONObject().put("tabId", tab.id).put("frameId", 0)
+                .put("parentFrameId", -1).put("url", tabObj.optString("url", ""))
+                .put("transitionType", "link").put("timeStamp", System.currentTimeMillis())
+            if (status == "loading") {
+                pushToExtContexts(
+                    ext, JSONObject().put("push", "wx.webNavigation.beforeNavigate")
+                        .put("details", details),
+                )
+                pushToExtContexts(
+                    ext, JSONObject().put("push", "wx.webNavigation.committed")
+                        .put("details", JSONObject(details.toString())),
+                )
+            } else {
+                pushToExtContexts(
+                    ext, JSONObject().put("push", "wx.webNavigation.domContentLoaded")
+                        .put("details", details),
+                )
+                pushToExtContexts(
+                    ext, JSONObject().put("push", "wx.webNavigation.completed")
+                        .put("details", JSONObject(details.toString())),
+                )
             }
-            val updated = JSONObject().put("sec", ext.secret).put("push", "wx.tabs.updated")
-                .put("tabId", tab.id)
-                .put("changeInfo", JSONObject().put("status", status).put("url", tabObj.optString("url", "")))
-                .put("tab", tabObj).toString()
-            val committed = JSONObject().put("sec", ext.secret).put("push", "wx.webNavigation.committed")
-                .put("details", JSONObject().put("tabId", tab.id).put("frameId", 0)
-                    .put("parentFrameId", -1).put("url", tabObj.optString("url", ""))
-                    .put("transitionType", "link").put("timeStamp", System.currentTimeMillis()))
-                .toString()
-            main.post { targets.forEach { runCatching { it.postMessage(updated) }; runCatching { it.postMessage(committed) } } }
+            pushToExtContexts(
+                ext, JSONObject().put("push", "wx.tabs.updated").put("tabId", tab.id)
+                    .put(
+                        "changeInfo", JSONObject().put("status", status)
+                            .put("url", tabObj.optString("url", "")),
+                    )
+                    .put("tab", tabObj),
+            )
         }
     }
 
@@ -803,6 +2245,13 @@ object Extensions {
 
     fun onTabClosed(tabId: Long) {
         menus.remove(tabId)
+        dnrSessionAllow.removeIf { it.startsWith("$tabId|") }
+        if (tabId > 0L) forEachWebExt(null) { ext ->
+            pushToExtContexts(
+                ext, JSONObject().put("push", "wx.tabs.removed").put("tabId", tabId)
+                    .put("removeInfo", JSONObject().put("windowId", 1).put("isWindowClosing", false)),
+            )
+        }
         for (extMap in proxies.values) {
             ExtMeta.pruneProxiesByTab(extMap, tabId) { it.tabId }
         }
@@ -925,7 +2374,32 @@ object Extensions {
             is WebExtDnr.Decision.None -> DnrOutcome.None
             is WebExtDnr.Decision.Allow -> {
                 recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
+                if (d.allRequests && tabId > 0L) {
+                    val host = hostOf(pageUrl) ?: hostOf(urlStr)
+                    if (host != null) dnrSessionAllow += "$tabId|$host"
+                }
                 DnrOutcome.Allow
+            }
+            is WebExtDnr.Decision.ModifyHeaders -> {
+                recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
+                if (req.isForMainFrame) {
+                    DnrOutcome.None
+                } else {
+                    fun ops(list: List<WebExtDnr.HeaderOp>) = list.map {
+                        Triple(
+                            it.header,
+                            if (it.operation.equals("remove", true)) null else (it.value ?: ""),
+                            it.operation.equals("append", true),
+                        )
+                    }
+                    val reqOps = ops(d.requestHeaders)
+                    val respOps = ops(d.responseHeaders)
+                    fetchProxyResponse(
+                        urlStr, req.method ?: "GET",
+                        applyHeaderOps(req.requestHeaders.orEmpty(), reqOps),
+                        respOps, incognito,
+                    )?.let { DnrOutcome.Response(it) } ?: DnrOutcome.None
+                }
             }
             is WebExtDnr.Decision.Block -> {
                 recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
@@ -934,7 +2408,15 @@ object Extensions {
             is WebExtDnr.Decision.Redirect -> {
                 recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
                 serveLocalDnrRedirect(d.extId, d.targetUrl, incognito)
-                    ?.let { DnrOutcome.Response(it) } ?: DnrOutcome.None
+                    ?.let { DnrOutcome.Response(it) }
+                    ?: if (!req.isForMainFrame &&
+                        (d.targetUrl.startsWith("https://", true) || d.targetUrl.startsWith("http://", true))
+                    ) {
+                        fetchProxyResponse(
+                            d.targetUrl, req.method ?: "GET",
+                            req.requestHeaders.orEmpty(), incognito = incognito,
+                        )?.let { DnrOutcome.Response(it) } ?: DnrOutcome.None
+                    } else DnrOutcome.None
             }
         }
     }
@@ -1500,13 +2982,17 @@ object Extensions {
                 val method = args.optString("method", "GET").uppercase(Locale.US)
                 val reqHeaders = args.optJSONObject("headers")
                 val bodyStr = if (args.has("body") && !args.isNull("body")) args.optString("body") else null
-                val hostPerms = ext.webExt.hostPermissions
+                val bodyBytes = args.optString("bodyBase64").takeIf(String::isNotEmpty)?.let {
+                    runCatching { android.util.Base64.decode(it, android.util.Base64.DEFAULT) }.getOrNull()
+                }
+                val credentials = args.optString("credentials", "omit")
+                val hostPerms = ext.webExt.hostPermissions + grantedPerms(ext).second
                 if (hostPerms.none { ExtMeta.matchPattern(it, targetUrl) }) {
                     replyErr(replyProxy, callId, "Host permission denied: $targetUrl")
                 } else {
                     rpcIo.execute {
                         runCatching {
-                            executeWxFetch(targetUrl, method, reqHeaders, bodyStr, hostPerms)
+                            executeWxFetch(targetUrl, method, reqHeaders, bodyStr, hostPerms, bodyBytes, credentials)
                         }.onSuccess { res -> replyOk(replyProxy, callId, res) }
                             .onFailure { err -> replyErr(replyProxy, callId, err.message ?: "Fetch failed") }
                     }
@@ -1542,11 +3028,14 @@ object Extensions {
 
             "wx.tabs.create" -> if (ext.kind == "webext") {
                 val url = args.optString("url")
-                val ownPrefix = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/"
+                val urlHost = hostOf(url)
+                val extTarget = urlHost?.takeIf { it.endsWith(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) }
+                    ?.let { byId[it.removeSuffix(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)] }
                 val created = when {
-                    url.startsWith(ownPrefix) -> {
-                        val path = url.removePrefix(ownPrefix).substringBefore('#')
-                        main.post { onWxOpenExtPage?.invoke(ext, path) }
+                    extTarget != null -> {
+                        val path = runCatching { URI(url).path?.trimStart('/') }.getOrNull()
+                            .orEmpty().substringBefore('#')
+                        main.post { onWxOpenExtPage?.invoke(extTarget, path) }
                         JSONObject().put("id", -1).put("url", url).put("active", true)
                     }
                     url.startsWith("http://", true) || url.startsWith("https://", true) ->
@@ -1611,7 +3100,9 @@ object Extensions {
                     when (op) {
                         "wx.permissions.getAll" -> replyOk(
                             replyProxy, callId,
-                            JSONObject().put("permissions", JSONArray(allP)).put("origins", JSONArray(allO)),
+                            JSONObject().put("permissions", JSONArray(allP)).put("origins", JSONArray(allO))
+                                .put("optionalPermissions", JSONArray(ext.webExt.optionalPermissions))
+                                .put("optionalHostPermissions", JSONArray(ext.webExt.optionalHostPermissions)),
                         )
                         "wx.permissions.contains" -> {
                             val perms = args.optJSONObject("perms") ?: JSONObject()
@@ -1641,6 +3132,11 @@ object Extensions {
                                 st.put("grantedPerms", JSONArray((grantedP + reqP).distinct()))
                                 st.put("grantedOrigins", JSONArray((grantedO + reqO).distinct()))
                             }
+                            pushToExtContexts(
+                                ext, JSONObject().put("push", "wx.permissions.added")
+                                    .put("perms", JSONObject().put("permissions", JSONArray(reqP))
+                                        .put("origins", JSONArray(reqO))),
+                            )
                             replyOkAny(replyProxy, callId, true)
                         }
                     }
@@ -1805,39 +3301,117 @@ object Extensions {
                         val files = inj.optJSONArray("files")?.let { a ->
                             (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
                         }.orEmpty()
-                        val js = when (op) {
-                            "wx.scripting.executeScript" -> {
-                                val parts = ArrayList<String>()
-                                files.mapNotNullTo(parts) { pkgText(it) }
-                                inj.optString("func").takeIf(String::isNotBlank)?.let { fn ->
-                                    val fnArgs = inj.optJSONArray("args")?.toString() ?: "[]"
-                                    parts += "($fn).apply(null, $fnArgs);"
-                                }
-                                parts.joinToString("\n;\n")
+                        if (op == "wx.scripting.executeScript") {
+                            val func = inj.optString("func").takeIf(String::isNotBlank)
+                            val code = inj.optString("code").takeIf(String::isNotBlank)
+                            val fnArgs = inj.optJSONArray("args") ?: JSONArray()
+                            val fileObjs = JSONArray()
+                            for (f in files) {
+                                fileObjs.put(
+                                    JSONObject().put("path", f)
+                                        .put("code", pkgText(f) ?: ""),
+                                )
                             }
-                            "wx.scripting.insertCSS" -> {
-                                val css = (files.mapNotNull { pkgText(it) } +
-                                    listOfNotNull(inj.optString("css").takeIf(String::isNotEmpty)))
-                                    .joinToString("\n")
-                                val key = "osiris-wx-css-" + ext.row.id + "-" + css.hashCode()
+                            val world = inj.optString("world", "ISOLATED")
+                            val contentProxies = if (world.equals("MAIN", true)) emptyList()
+                                else proxies[ext.row.id]?.values
+                                    ?.filter { it.tabId == targetTab }
+                                    ?.map { it.proxy }.orEmpty()
+                            if (contentProxies.isNotEmpty()) {
+                                // Content-script proxy runs it in the isolated world and
+                                // answers via the wx.scripting.result RPC (3 s latch).
+                                val execId = randomHex(8)
+                                val pending = PendingScripting()
+                                wxScriptingPending[execId] = pending
+                                val push = JSONObject().put("sec", ext.secret)
+                                    .put("push", "wx.scripting.exec")
+                                    .put("execId", execId)
+                                    .put("code", code ?: "")
+                                    .put("func", func ?: "")
+                                    .put("args", fnArgs)
+                                    .put("files", fileObjs)
+                                    .put("allFrames", inj.optJSONObject("target")?.optBoolean("allFrames", false) ?: false)
+                                    .toString()
+                                main.post { contentProxies.forEach { pr -> runCatching { pr.postMessage(push) } } }
+                                val done = pending.latch.await(3_000L, TimeUnit.MILLISECONDS)
+                                wxScriptingPending.remove(execId)
+                                when {
+                                    !done -> replyErr(replyProxy, callId, "Script execution timed out")
+                                    pending.error != null -> replyErr(replyProxy, callId, pending.error!!)
+                                    else -> replyOkAny(
+                                        replyProxy, callId,
+                                        JSONArray().put(
+                                            JSONObject().put("frameId", 0)
+                                                .put("result", pending.result ?: JSONObject.NULL),
+                                        ),
+                                    )
+                                }
+                            } else {
+                                // MAIN world / no content proxy: page evaluate with result.
+                                val parts = ArrayList<String>()
+                                for (i in 0 until fileObjs.length()) {
+                                    fileObjs.optJSONObject(i)?.optString("code")
+                                        ?.takeIf(String::isNotEmpty)?.let { parts += it }
+                                }
+                                code?.let { parts += it }
+                                val body = parts.joinToString("\n;\n")
+                                val ret = if (func != null) "return ($func).apply(null, ${fnArgs.toString()});" else ""
+                                val js = "(function(){try{var __r=(function(){$body\n$ret})();" +
+                                    "return JSON.stringify({ok:true,result:__r===undefined?null:__r});}" +
+                                    "catch(e){return JSON.stringify({ok:false,error:String(e&&e.message||e)});}})();"
+                                val eval = onWxEvalInTab
+                                if (eval == null || targetTab <= 0L) {
+                                    replyOkAny(replyProxy, callId, JSONArray())
+                                } else {
+                                    val latch = CountDownLatch(1)
+                                    var raw: String? = null
+                                    main.post {
+                                        eval(targetTab, js) { r -> raw = r; latch.countDown() }
+                                    }
+                                    latch.await(3_000L, TimeUnit.MILLISECONDS)
+                                    val decoded = raw?.let {
+                                        runCatching { JSONArray("[$it]").optString(0) }.getOrNull()
+                                    }
+                                    val parsed = decoded?.let { runCatching { JSONObject(it) }.getOrNull() }
+                                    when {
+                                        parsed == null -> replyOkAny(
+                                            replyProxy, callId,
+                                            JSONArray().put(JSONObject().put("frameId", 0).put("result", JSONObject.NULL)),
+                                        )
+                                        parsed.optBoolean("ok", false) -> replyOkAny(
+                                            replyProxy, callId,
+                                            JSONArray().put(
+                                                JSONObject().put("frameId", 0)
+                                                    .put("result", parsed.opt("result") ?: JSONObject.NULL),
+                                            ),
+                                        )
+                                        else -> replyErr(replyProxy, callId, parsed.optString("error", "Script error"))
+                                    }
+                                }
+                            }
+                        } else {
+                            // insertCSS / removeCSS; origin (USER/AUTHOR) is recorded on the
+                            // style element — cascade order approx is the same for both.
+                            val css = (files.mapNotNull { pkgText(it) } +
+                                listOfNotNull(inj.optString("css").takeIf(String::isNotEmpty)))
+                                .joinToString("\n")
+                            val origin = inj.optString("origin", "AUTHOR")
+                            val key = "osiris-wx-css-" + ext.row.id + "-" + origin + "-" + css.hashCode()
+                            val js = if (op == "wx.scripting.insertCSS") {
                                 "(function(){var st=document.createElement('style');" +
                                     "st.setAttribute('data-osiris-wx-css',${JSONObject.quote(key)});" +
+                                    "st.setAttribute('data-osiris-wx-origin',${JSONObject.quote(origin)});" +
                                     "st.textContent=${JSONObject.quote(css)};" +
                                     "(document.head||document.documentElement).appendChild(st);})();"
-                            }
-                            else -> {
-                                val css = (files.mapNotNull { pkgText(it) } +
-                                    listOfNotNull(inj.optString("css").takeIf(String::isNotEmpty)))
-                                    .joinToString("\n")
-                                val key = "osiris-wx-css-" + ext.row.id + "-" + css.hashCode()
+                            } else {
                                 "document.querySelectorAll('[data-osiris-wx-css='+" +
                                     "${JSONObject.quote("\"" + key + "\"")}+']').forEach(function(e){e.remove();});"
                             }
+                            if (js.isNotBlank() && targetTab > 0L) {
+                                main.post { onWxExecuteInTab?.invoke(targetTab, js) }
+                            }
+                            replyOkAny(replyProxy, callId, JSONArray())
                         }
-                        if (js.isNotBlank() && targetTab > 0L) {
-                            main.post { onWxExecuteInTab?.invoke(targetTab, js) }
-                        }
-                        replyOkAny(replyProxy, callId, JSONArray())
                     }
                 } else replyErr(replyProxy, callId, "Not a WebExtension")
 
@@ -1867,7 +3441,9 @@ object Extensions {
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
-            else -> replyErr(replyProxy, callId, "Unknown op")
+            else -> if (ext.kind == "webext" &&
+                handleWxExtraOp(ext, op, args, replyProxy, callId, tabId, incognito)
+            ) Unit else replyErr(replyProxy, callId, "Unknown op")
         }
     }
 
@@ -2011,6 +3587,8 @@ object Extensions {
         reqHeaders: JSONObject?,
         bodyData: String?,
         hostPerms: List<String>,
+        bodyBytes: ByteArray? = null,
+        credentials: String = "omit",
     ): JSONObject {
         if (!ExtMeta.isAllowedHttpMethod(method)) {
             throw SecurityException("Unsupported HTTP method: $method")
@@ -2027,6 +3605,7 @@ object Extensions {
         var curUrl = rawUrl
         var curMethod = method
         var curBody = bodyData
+        var curBodyBytes = bodyBytes
         for (hop in 0..MAX_REDIRECTS) {
             if (hostPerms.none { ExtMeta.matchPattern(it, curUrl) }) {
                 throw SecurityException("Host permission denied on redirect: $curUrl")
@@ -2047,8 +3626,16 @@ object Extensions {
                     for ((k, v) in activeHeaders) {
                         conn.setRequestProperty(k, v)
                     }
-                    if (curBody != null && curMethod in setOf("POST", "PUT", "PATCH", "DELETE")) {
-                        val outBytes = curBody.toByteArray(Charsets.UTF_8)
+                    if (credentials != "omit" &&
+                        activeHeaders.keys.none { it.equals("Cookie", true) }
+                    ) {
+                        cookieManagerFor(false)?.getCookie(curUrl)?.takeIf(String::isNotEmpty)?.let {
+                            conn.setRequestProperty("Cookie", it)
+                        }
+                    }
+                    val sendBytes = curBodyBytes ?: curBody?.toByteArray(Charsets.UTF_8)
+                    if (sendBytes != null && curMethod in setOf("POST", "PUT", "PATCH", "DELETE")) {
+                        val outBytes = sendBytes
                         conn.doOutput = true
                         conn.setFixedLengthStreamingMode(outBytes.size)
                         bodySent = true
@@ -2059,11 +3646,19 @@ object Extensions {
                         val loc = conn.getHeaderField("Location") ?: throw IllegalStateException("Empty redirect")
                         val nextUrl = URL(u, loc).toString()
                         val (nextMethod, nextBody) = ExtMeta.redirectMethodAndBody(code, curMethod, curBody)
+                        if (nextMethod != curMethod) curBodyBytes = null
                         curMethod = nextMethod
                         curBody = nextBody
                         ExtMeta.stripCrossOriginHeaders(activeHeaders, rawUrl, nextUrl)
                         redirectTarget = nextUrl
                         break
+                    }
+                    if (credentials != "omit") {
+                        runCatching {
+                            conn.headerFields["Set-Cookie"]?.forEach { sc ->
+                                cookieManagerFor(false)?.setCookie(curUrl, sc)
+                            }
+                        }
                     }
                     val declared = conn.contentLengthLong
                     if (declared > MAX_XHR_BYTES) throw SecurityException("Response exceeds ${MAX_XHR_BYTES / (1024 * 1024)} MB limit")
@@ -2118,17 +3713,23 @@ object Extensions {
                     runAt = sc.optString("runAt", "document_idle"),
                     allFrames = sc.optBoolean("allFrames", false),
                     world = sc.optString("world", "ISOLATED"),
-                )
+                    matchAboutBlank = sc.optBoolean("matchAboutBlank", false),
+                    matchOriginAsFallback = sc.optBoolean("matchOriginAsFallback", false),
+                    includeGlobs = sList("includeGlobs"),
+                    excludeGlobs = sList("excludeGlobs"),
+                    cssOrigin = sc.optString("cssOrigin", "author"),
+                    persistAcrossSessions = sc.optBoolean("persistAcrossSessions", true),
+                ) to sc.optString("inlineCode").takeIf(String::isNotEmpty)
             }
         }
-        val filtered = (m.contentScripts + registered)
-            .filter { it.world.equals(worldFilter, ignoreCase = true) && it.matches.isNotEmpty() }
+        val filtered = (m.contentScripts.map { it to null } + registered)
+            .filter { (cs, _) -> cs.world.equals(worldFilter, ignoreCase = true) && cs.matches.isNotEmpty() }
         if (filtered.isEmpty()) return null
         val pkgDir = File(File(extRoot, ext.row.id), "pkg")
-        val entries = filtered.mapNotNull { cs ->
+        val entries = filtered.mapNotNull { (cs, inlineCode) ->
             val cssBodies = cs.css.mapNotNull { rel -> File(pkgDir, rel).takeIf(File::isFile)?.readText() }
             val jsBodies = cs.js.mapNotNull { rel -> File(pkgDir, rel).takeIf(File::isFile)?.readText() }
-            if (cssBodies.isEmpty() && jsBodies.isEmpty()) return@mapNotNull null
+            if (cssBodies.isEmpty() && jsBodies.isEmpty() && inlineCode.isNullOrEmpty()) return@mapNotNull null
             WebExtShim.ScriptEntry(
                 matches = cs.matches,
                 excludeMatches = cs.excludeMatches,
@@ -2136,6 +3737,11 @@ object Extensions {
                 runAt = cs.runAt,
                 cssBodies = cssBodies,
                 jsBodies = jsBodies,
+                matchAboutBlank = cs.matchAboutBlank,
+                matchOriginAsFallback = cs.matchOriginAsFallback,
+                includeGlobs = cs.includeGlobs,
+                excludeGlobs = cs.excludeGlobs,
+                inlineCode = listOfNotNull(inlineCode),
             )
         }
         if (entries.isEmpty()) return null

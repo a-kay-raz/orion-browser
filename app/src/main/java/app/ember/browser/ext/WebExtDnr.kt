@@ -7,9 +7,9 @@ import java.util.Locale
 /**
  * Pure-Kotlin MV3 `declarativeNetRequest` static ruleset evaluator.
  *
- * Evaluates `block`, `allow`, `redirect`, and `upgradeScheme` rules from enabled
- * WebExtensions before Adblock runs — toggling an extension updates rules immediately
- * with zero native engine recompilation.
+ * Evaluates `block`, `allow`, `allowAllRequests`, `redirect`, `upgradeScheme`, and
+ * `modifyHeaders` rules from enabled WebExtensions before Adblock runs — toggling an
+ * extension updates rules immediately with zero native engine recompilation.
  */
 object WebExtDnr {
 
@@ -19,7 +19,14 @@ object WebExtDnr {
     // Aligned with WebExtPkg single-file cap; big rulesets pass 4 MB and were silently skipped.
     private const val MAX_JSON_BYTES = 32 * 1024 * 1024
 
-    enum class ActionType { BLOCK, ALLOW, REDIRECT, UPGRADE_SCHEME }
+    enum class ActionType { BLOCK, ALLOW, ALLOW_ALL, REDIRECT, UPGRADE_SCHEME, MODIFY_HEADERS }
+
+    /** One `modifyHeaders` header operation; [operation] is "set", "remove", or "append". */
+    data class HeaderOp(
+        val header: String,
+        val operation: String,
+        val value: String? = null,
+    )
 
     data class Rule(
         val extId: String,
@@ -43,6 +50,8 @@ object WebExtDnr {
         val excludedTabIds: Set<Int> = emptySet(),
         val redirectRegexSubstitution: String? = null,
         val indexHost: String? = null,
+        val requestHeaderOps: List<HeaderOp> = emptyList(),
+        val responseHeaderOps: List<HeaderOp> = emptyList(),
     )
 
     /** Rules bucketed so a request only regex-checks plausible candidates, not all 30k. */
@@ -83,9 +92,26 @@ object WebExtDnr {
 
     sealed class Decision {
         data object None : Decision()
-        data class Allow(val extId: String, val ruleId: Int, val rulesetId: String = "_dynamic") : Decision()
+
+        /**
+         * [allRequests] = an `allowAllRequests` rule won: when that happens on a
+         * main_frame/sub_frame request the host also allows the frame's subresources.
+         */
+        data class Allow(
+            val extId: String,
+            val ruleId: Int,
+            val rulesetId: String = "_dynamic",
+            val allRequests: Boolean = false,
+        ) : Decision()
         data class Block(val extId: String, val ruleId: Int, val rulesetId: String = "_dynamic") : Decision()
         data class Redirect(val extId: String, val ruleId: Int, val targetUrl: String, val rulesetId: String = "_dynamic") : Decision()
+        data class ModifyHeaders(
+            val extId: String,
+            val ruleId: Int,
+            val rulesetId: String = "_dynamic",
+            val requestHeaders: List<HeaderOp> = emptyList(),
+            val responseHeaders: List<HeaderOp> = emptyList(),
+        ) : Decision()
     }
 
     /** Load all enabled static DNR rulesets from an extension's `pkg/` directory. */
@@ -120,9 +146,11 @@ object WebExtDnr {
             val actMap = o["action"] as? Map<*, *> ?: continue
             val actType = when (actMap["type"] as? String) {
                 "block" -> ActionType.BLOCK
-                "allow", "allowAllRequests" -> ActionType.ALLOW
+                "allow" -> ActionType.ALLOW
+                "allowAllRequests" -> ActionType.ALLOW_ALL
                 "redirect" -> ActionType.REDIRECT
                 "upgradeScheme" -> ActionType.UPGRADE_SCHEME
+                "modifyHeaders" -> ActionType.MODIFY_HEADERS
                 else -> continue
             }
             val redirMap = actMap["redirect"] as? Map<*, *>
@@ -179,6 +207,8 @@ object WebExtDnr {
                 excludedTabIds = intSet(cond["excludedTabIds"]),
                 redirectRegexSubstitution = redirRegexSub,
                 indexHost = indexHost,
+                requestHeaderOps = headerOps(actMap["requestHeaders"]),
+                responseHeaderOps = headerOps(actMap["responseHeaders"]),
             )
         }
         return out
@@ -222,7 +252,11 @@ object WebExtDnr {
         val win = best ?: return Decision.None
         return when (win.action) {
             ActionType.ALLOW -> Decision.Allow(win.extId, win.id, win.rulesetId)
-            ActionType.BLOCK -> Decision.Block(win.extId, win.id)
+            ActionType.ALLOW_ALL -> Decision.Allow(win.extId, win.id, win.rulesetId, allRequests = true)
+            ActionType.MODIFY_HEADERS -> Decision.ModifyHeaders(
+                win.extId, win.id, win.rulesetId, win.requestHeaderOps, win.responseHeaderOps,
+            )
+            ActionType.BLOCK -> Decision.Block(win.extId, win.id, win.rulesetId)
             ActionType.UPGRADE_SCHEME -> {
                 if (requestUrl.startsWith("http://", ignoreCase = true)) {
                     Decision.Redirect(win.extId, win.id, "https://" + requestUrl.substring(7), win.rulesetId)
@@ -248,11 +282,17 @@ object WebExtDnr {
         }
     }
 
-    /** MV3 tie-breaking at equal priority: allow > redirect/upgradeScheme > block. */
+    /**
+     * Tie-breaking at equal priority: allowAllRequests > allow > redirect/upgradeScheme >
+     * block > modifyHeaders. Single-decision model: a winning block/allow drops a
+     * same-priority modifyHeaders rule instead of applying both like Chrome does.
+     */
     private fun actionRank(a: ActionType): Int = when (a) {
+        ActionType.ALLOW_ALL -> 4
         ActionType.ALLOW -> 3
         ActionType.UPGRADE_SCHEME, ActionType.REDIRECT -> 2
         ActionType.BLOCK -> 1
+        ActionType.MODIFY_HEADERS -> 0
     }
 
     private fun matchesRule(
@@ -328,6 +368,16 @@ object WebExtDnr {
         val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
         return runCatching { Regex(pattern, opts) }.getOrNull()
     }
+
+    /** Parse `action.requestHeaders` / `action.responseHeaders` arrays into [HeaderOp]s. */
+    private fun headerOps(v: Any?): List<HeaderOp> =
+        (v as? List<*>)?.mapNotNull { entry ->
+            val o = entry as? Map<*, *> ?: return@mapNotNull null
+            val header = (o["header"] as? String)?.trim()?.takeIf(String::isNotEmpty) ?: return@mapNotNull null
+            val operation = (o["operation"] as? String)?.lowercase(Locale.US)
+                ?.takeIf { it == "set" || it == "remove" || it == "append" } ?: return@mapNotNull null
+            HeaderOp(header = header, operation = operation, value = o["value"] as? String)
+        }.orEmpty()
 
     private fun strSet(v: Any?): Set<String> =
         (v as? List<*>)?.mapNotNull { (it as? String)?.trim()?.lowercase(Locale.US)?.takeIf(String::isNotEmpty) }?.toSet().orEmpty()

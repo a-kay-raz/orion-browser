@@ -12,7 +12,7 @@ import java.util.zip.ZipInputStream
 /**
  * Tier 2 WebExtension package loader (`.crx` / `.xpi` / `.zip`, MV2 / MV3):
  * CRX2/CRX3 header stripping, zip-slip & zip-bomb safe extraction, manifest.json + _locales parsing,
- * and install-time compatibility gating. Pure Kotlin/JDK (no Android runtime calls) for JVM unit testing.
+ * and install-time compatibility warnings (no permission gate). Pure Kotlin/JDK for JVM unit testing.
  */
 object WebExtPkg {
 
@@ -26,32 +26,43 @@ object WebExtPkg {
     const val MAX_FILE_COUNT = 5_000
     private const val MAX_CRX_HEADER_BYTES = 2 * 1024 * 1024
 
-    /** Permissions / manifest keys that cannot work cleanly on Android WebView and must be rejected. */
-    internal val UNSUPPORTED_PERMS = setOf(
+    /**
+     * Permissions that hard-block install. Empty on purpose: nothing is rejected for a
+     * permission any more — partially supported APIs install with a warning instead.
+     * Kept (rather than deleted) because ExtStoreParser still consults it for store ranking.
+     */
+    internal val UNSUPPORTED_PERMS: Set<String> = emptySet()
+
+    /** Manifest keys that install fine but only partially work on Android WebView. */
+    private val PARTIAL_MANIFEST_KEYS = mapOf(
+        "devtools_page" to "Partial support: DevTools panels (devtools_page) are not shown on Android WebView",
+        "chrome_url_overrides" to "Partial support: custom new-tab/history overrides (chrome_url_overrides) are not applied",
+    )
+
+    /**
+     * Permissions whose APIs are only partially implemented (see ExtCompat.PARTIAL_APIS).
+     * Fully working ones (cookies, downloads, notifications, history, bookmarks, management,
+     * topSites, sessions, idle, power, search, tts, sidePanel, alarms, scripting,
+     * webNavigation, declarativeNetRequest, …) deliberately stay out so they don't warn.
+     */
+    internal val PARTIAL_PERMS = setOf(
+        // Blocking header rewriting is approximated by the host, not a true blocking listener.
+        "webRequest",
         "webRequestBlocking",
+        // Auth flows depend on what the host can broker.
+        "identity",
+        "offscreen",
+        "userScripts",
+        // Menu/command registration works; the surrounding UI/keyboard surface is partial.
+        "contextMenus",
+        "commands",
+        // No real implementation behind these yet; they install and degrade instead of rejecting.
         "nativeMessaging",
         "proxy",
         "debugger",
         "tabCapture",
         "desktopCapture",
-        "cookies",
-        "identity",
-        "userScripts",
-        "offscreen",
-    )
-
-    private val UNSUPPORTED_MANIFEST_KEYS = mapOf(
-        "devtools_page" to "DevTools panels (devtools_page) are not supported on Android WebView",
-        "chrome_url_overrides" to "Custom new-tab/history overrides (chrome_url_overrides) are not supported",
-    )
-
-    internal val PARTIAL_PERMS = setOf(
-        "alarms",
-        "contextMenus",
-        "commands",
-        "scripting",
-        "webNavigation",
-        "notifications",
+        "devtools",
     )
 
     data class ContentScript(
@@ -62,6 +73,14 @@ object WebExtPkg {
         val runAt: String = "document_idle",
         val allFrames: Boolean = false,
         val world: String = "ISOLATED",
+        val matchAboutBlank: Boolean = false,
+        val matchOriginAsFallback: Boolean = false,
+        val includeGlobs: List<String> = emptyList(),
+        val excludeGlobs: List<String> = emptyList(),
+        /** "author" (default) or "user" — cascade origin for injected CSS. */
+        val cssOrigin: String = "author",
+        /** Registered scripts only; manifest content scripts always persist. */
+        val persistAcrossSessions: Boolean = true,
     )
 
     data class Background(
@@ -69,6 +88,8 @@ object WebExtPkg {
         val scripts: List<String> = emptyList(),
         val page: String? = null,
         val isModule: Boolean = false,
+        /** MV2 default true, MV3 (service worker) default false; manifest value wins. */
+        val persistent: Boolean = true,
     )
 
     data class Action(
@@ -79,7 +100,10 @@ object WebExtPkg {
 
     data class WebAccessibleEntry(
         val resources: List<String>,
-        val matches: List<String> = listOf("<all_urls>"),
+        /** MV3 `matches`; empty when the entry is extension-only. MV2 string lists become `<all_urls>`. */
+        val matches: List<String> = emptyList(),
+        /** MV3 `extension_ids` ("*" = any extension); empty when the entry is web-only. */
+        val extensionIds: List<String> = emptyList(),
     )
 
     data class DnrRuleset(
@@ -105,6 +129,25 @@ object WebExtPkg {
         val dnrRulesets: List<DnrRuleset>,
         val locales: Map<String, String>,
         val storeId: String? = null,
+        /** `optional_permissions` (non-host part); NOT merged into [permissions] until granted. */
+        val optionalPermissions: List<String> = emptyList(),
+        /** `optional_host_permissions` + host patterns from `optional_permissions`; not granted yet. */
+        val optionalHostPermissions: List<String> = emptyList(),
+        /** `commands`: command name -> description (locale-resolved). */
+        val commands: Map<String, String> = emptyMap(),
+        /** `side_panel.default_path` (or Firefox `sidebar_action.default_panel`). */
+        val sidePanelPath: String? = null,
+        val devtoolsPage: String? = null,
+        /** `chrome_url_overrides`: page kind ("newtab"/"history"/"bookmarks") -> extension page. */
+        val chromeUrlOverrides: Map<String, String> = emptyMap(),
+        /** `omnibox.keyword`. */
+        val omniboxKeyword: String? = null,
+        /** `sandbox.pages`. */
+        val sandboxPages: List<String> = emptyList(),
+        /** `externally_connectable.matches`. */
+        val externallyConnectableMatches: List<String> = emptyList(),
+        /** `externally_connectable.ids` ("*" = any extension). */
+        val externallyConnectableIds: List<String> = emptyList(),
     )
 
     sealed class ParseResult {
@@ -252,12 +295,12 @@ object WebExtPkg {
         val version = str(root["version"]).orEmpty()
         val description = loc(str(root["description"]))
 
-        val reasons = ArrayList<String>()
+        // No install gate beyond a missing/invalid manifest: unsupported or partial
+        // APIs install and degrade, surfaced as warnings only.
         val warnings = ArrayList<String>()
 
-        // Hard-rejected manifest keys
-        for ((k, msg) in UNSUPPORTED_MANIFEST_KEYS) {
-            if (root[k] != null) reasons += msg
+        for ((k, msg) in PARTIAL_MANIFEST_KEYS) {
+            if (root[k] != null) warnings += msg
         }
 
         // Permissions & host permissions
@@ -272,11 +315,20 @@ object WebExtPkg {
         }
 
         for (p in permissions) {
-            if (p in UNSUPPORTED_PERMS) {
-                reasons += "Requires unsupported API permission: $p"
-            } else if (p in PARTIAL_PERMS) {
+            if (p in PARTIAL_PERMS) {
                 warnings += "Partial support for permission: $p"
             }
+        }
+
+        // Optional permissions stay ungranted: kept apart from permissions/hostPermissions
+        // so permissions.contains can answer for them without granting anything.
+        val optionalPermissions = ArrayList<String>()
+        val optionalHostPerms = LinkedHashSet<String>()
+        for (p in strList(root["optional_permissions"])) {
+            if (isHostPattern(p)) optionalHostPerms += p else optionalPermissions += p
+        }
+        for (hp in strList(root["optional_host_permissions"])) {
+            optionalHostPerms += hp
         }
 
         // Content scripts
@@ -298,6 +350,12 @@ object WebExtPkg {
                 runAt = runAt,
                 allFrames = item["all_frames"] == true,
                 world = world,
+                matchAboutBlank = item["match_about_blank"] == true,
+                matchOriginAsFallback = item["match_origin_as_fallback"] == true,
+                includeGlobs = strList(item["include_globs"]),
+                excludeGlobs = strList(item["exclude_globs"]),
+                cssOrigin = if (str(item["css_origin"]).equals("user", ignoreCase = true)) "user" else "author",
+                persistAcrossSessions = item["persist_across_sessions"] != false,
             )
         }
 
@@ -308,8 +366,9 @@ object WebExtPkg {
             val scripts = strList(bgMap["scripts"]).mapNotNull(::cleanRelPath)
             val page = cleanRelPath(str(bgMap["page"]))
             val isModule = str(bgMap["type"]).equals("module", ignoreCase = true)
+            val persistent = (bgMap["persistent"] as? Boolean) ?: (mv == 2)
             if (sw != null || scripts.isNotEmpty() || page != null) {
-                Background(serviceWorker = sw, scripts = scripts, page = page, isModule = isModule)
+                Background(serviceWorker = sw, scripts = scripts, page = page, isModule = isModule, persistent = persistent)
             } else null
         } else null
 
@@ -338,51 +397,47 @@ object WebExtPkg {
             }
             for (obj in rawWar.mapNotNull { it as? Map<*, *> }) {
                 val res = strList(obj["resources"]).mapNotNull(::cleanRelPath)
-                val m = strList(obj["matches"]).ifEmpty { listOf("<all_urls>") }
-                if (res.isNotEmpty()) webAccessible += WebAccessibleEntry(resources = res, matches = m)
+                // No matches + extension_ids is an extension-only entry: do NOT widen to <all_urls>.
+                val m = strList(obj["matches"])
+                val extIds = strList(obj["extension_ids"])
+                if (res.isNotEmpty()) {
+                    webAccessible += WebAccessibleEntry(resources = res, matches = m, extensionIds = extIds)
+                }
             }
         }
 
-        // Static DNR rulesets
+        // Static DNR rulesets (block/allow/allowAllRequests/redirect/upgradeScheme/
+        // modifyHeaders all evaluate in WebExtDnr; nothing here gates install)
         val dnrRulesets = ArrayList<DnrRuleset>()
         val dnrMap = root["declarative_net_request"] as? Map<*, *>
-        var hasBlockOrAllowDnr = false
-        var hasUnsupportedDnrAction = false
         for (rs in listOfMaps(dnrMap?.get("rule_resources"))) {
             val id = str(rs["id"]) ?: continue
             val path = cleanRelPath(str(rs["path"])) ?: continue
             val enabled = rs["enabled"] != false
             dnrRulesets += DnrRuleset(id = id, enabled = enabled, path = path)
-            val rf = File(pkgDir, path)
-            if (rf.isFile) {
-                val rules = runCatching { MiniJson.parse(stripBom(rf.readText(Charsets.UTF_8))) as? List<*> }.getOrNull()
-                for (r in rules.orEmpty()) {
-                    val actMap = (r as? Map<*, *>)?.get("action") as? Map<*, *>
-                    val actType = str(actMap?.get("type"))
-                    val redirMap = actMap?.get("redirect") as? Map<*, *>
-                    val isLocalExtRedirect = actType == "redirect" &&
-                        str(redirMap?.get("extensionPath")) != null &&
-                        str(redirMap?.get("url")) == null
-                    when {
-                        actType in setOf("block", "allow", "allowAllRequests", "upgradeScheme") || isLocalExtRedirect ->
-                            hasBlockOrAllowDnr = true
-                        actType == "modifyHeaders" || actType == "redirect" ->
-                            hasUnsupportedDnrAction = true
-                    }
-                }
-            }
-        }
-        if (hasUnsupportedDnrAction) {
-            if (!hasBlockOrAllowDnr && contentScripts.isEmpty() && action?.defaultPopup == null) {
-                reasons += "Extension relies solely on DNR modifyHeaders/redirect rules, which are not supported yet"
-            } else {
-                warnings += "Some DNR modifyHeaders/redirect rules will be skipped"
-            }
         }
 
-        if (reasons.isNotEmpty()) {
-            return ParseResult.Rejected(name, reasons)
+        // Commands: name -> description (suggested keys are a keyboard surface we don't have)
+        val commands = LinkedHashMap<String, String>()
+        for ((k, v) in (root["commands"] as? Map<*, *>).orEmpty()) {
+            val cmdName = k as? String ?: continue
+            commands[cmdName] = loc(str((v as? Map<*, *>)?.get("description")))
         }
+
+        val sidePanelPath = cleanRelPath(
+            str((root["side_panel"] as? Map<*, *>)?.get("default_path"))
+                ?: str((root["sidebar_action"] as? Map<*, *>)?.get("default_panel")),
+        )
+        val devtoolsPage = cleanRelPath(str(root["devtools_page"]))
+        val chromeUrlOverrides = LinkedHashMap<String, String>()
+        for ((k, v) in (root["chrome_url_overrides"] as? Map<*, *>).orEmpty()) {
+            val kind = k as? String ?: continue
+            val page = cleanRelPath(str(v)) ?: continue
+            chromeUrlOverrides[kind] = page
+        }
+        val omniboxKeyword = str((root["omnibox"] as? Map<*, *>)?.get("keyword"))?.takeIf(String::isNotBlank)
+        val sandboxPages = strList((root["sandbox"] as? Map<*, *>)?.get("pages")).mapNotNull(::cleanRelPath)
+        val extConnectable = root["externally_connectable"] as? Map<*, *>
 
         val manifest = Manifest(
             manifestVersion = mv,
@@ -401,14 +456,30 @@ object WebExtPkg {
             dnrRulesets = dnrRulesets,
             locales = locales,
             storeId = storeId,
+            optionalPermissions = optionalPermissions,
+            optionalHostPermissions = optionalHostPerms.toList(),
+            commands = commands,
+            sidePanelPath = sidePanelPath,
+            devtoolsPage = devtoolsPage,
+            chromeUrlOverrides = chromeUrlOverrides,
+            omniboxKeyword = omniboxKeyword,
+            sandboxPages = sandboxPages,
+            externallyConnectableMatches = strList(extConnectable?.get("matches")),
+            externallyConnectableIds = strList(extConnectable?.get("ids")),
         )
         val compat = ExtCompat.checkPackage(pkgDir, manifest, warnings)
         return ParseResult.Accepted(manifest = manifest, warnings = warnings, compat = compat)
     }
 
-    /** Check whether [relPath] is exposed to a web page at [originOrUrl] under [entries]. */
+    /**
+     * Check whether [relPath] is exposed under [entries] to the caller at [originOrUrl]:
+     * a web page (MV3 `matches` / MV2 string list) or another extension (MV3
+     * `extension_ids`, caller identified by its virtual/`chrome-extension://` origin).
+     * An entry grants access when either side matches; an entry with neither grants nothing.
+     */
     fun isWebAccessible(relPath: String, originOrUrl: String?, entries: List<WebAccessibleEntry>): Boolean {
         val clean = cleanRelPath(relPath) ?: return false
+        val callerExtId = callerExtensionId(originOrUrl)
         for (e in entries) {
             val resMatch = e.resources.any { pat ->
                 val p = cleanRelPath(pat) ?: pat.trimStart('/')
@@ -419,8 +490,25 @@ object WebExtPkg {
             if (!originOrUrl.isNullOrBlank() && e.matches.any { ExtMeta.matchPattern(it, originOrUrl) }) {
                 return true
             }
+            if (callerExtId != null && e.extensionIds.any { it == "*" || it.equals(callerExtId, ignoreCase = true) }) {
+                return true
+            }
         }
         return false
+    }
+
+    /** Extension id behind a caller origin: `https://<id>.ext.osiris.invalid` or `chrome-extension://<id>`. */
+    private fun callerExtensionId(originOrUrl: String?): String? {
+        if (originOrUrl.isNullOrBlank()) return null
+        val uri = runCatching { java.net.URI(originOrUrl.trim()) }.getOrNull() ?: return null
+        val host = uri.host?.lowercase(Locale.US)?.takeIf(String::isNotEmpty) ?: return null
+        val scheme = uri.scheme?.lowercase(Locale.US)
+        return when {
+            host.endsWith(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) ->
+                host.removeSuffix(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX).takeIf(String::isNotEmpty)
+            scheme == "chrome-extension" || scheme == "moz-extension" -> host
+            else -> null
+        }
     }
 
     fun toManifestJson(m: Manifest): JSONObject = JSONObject().apply {
@@ -443,6 +531,12 @@ object WebExtPkg {
                     put("runAt", cs.runAt)
                     put("allFrames", cs.allFrames)
                     put("world", cs.world)
+                    put("matchAboutBlank", cs.matchAboutBlank)
+                    put("matchOriginAsFallback", cs.matchOriginAsFallback)
+                    put("includeGlobs", JSONArray(cs.includeGlobs))
+                    put("excludeGlobs", JSONArray(cs.excludeGlobs))
+                    put("cssOrigin", cs.cssOrigin)
+                    put("persistAcrossSessions", cs.persistAcrossSessions)
                 })
             }
         })
@@ -452,6 +546,7 @@ object WebExtPkg {
                 put("scripts", JSONArray(bg.scripts))
                 if (bg.page != null) put("page", bg.page)
                 put("isModule", bg.isModule)
+                put("persistent", bg.persistent)
             })
         }
         m.action?.let { a ->
@@ -468,6 +563,7 @@ object WebExtPkg {
                 put(JSONObject().apply {
                     put("resources", JSONArray(wa.resources))
                     put("matches", JSONArray(wa.matches))
+                    put("extensionIds", JSONArray(wa.extensionIds))
                 })
             }
         })
@@ -483,6 +579,20 @@ object WebExtPkg {
         put("locales", JSONObject().apply {
             for ((k, v) in m.locales) put(k, v)
         })
+        put("optionalPermissions", JSONArray(m.optionalPermissions))
+        put("optionalHostPermissions", JSONArray(m.optionalHostPermissions))
+        put("commands", JSONObject().apply {
+            for ((k, v) in m.commands) put(k, v)
+        })
+        if (m.sidePanelPath != null) put("sidePanelPath", m.sidePanelPath)
+        if (m.devtoolsPage != null) put("devtoolsPage", m.devtoolsPage)
+        put("chromeUrlOverrides", JSONObject().apply {
+            for ((k, v) in m.chromeUrlOverrides) put(k, v)
+        })
+        if (m.omniboxKeyword != null) put("omniboxKeyword", m.omniboxKeyword)
+        put("sandboxPages", JSONArray(m.sandboxPages))
+        put("externallyConnectableMatches", JSONArray(m.externallyConnectableMatches))
+        put("externallyConnectableIds", JSONArray(m.externallyConnectableIds))
     }
 
     fun fromManifestJson(j: JSONObject): Manifest? {
@@ -502,6 +612,12 @@ object WebExtPkg {
                 runAt = o.optString("runAt", "document_idle"),
                 allFrames = o.optBoolean("allFrames", false),
                 world = o.optString("world", "ISOLATED"),
+                matchAboutBlank = o.optBoolean("matchAboutBlank", false),
+                matchOriginAsFallback = o.optBoolean("matchOriginAsFallback", false),
+                includeGlobs = sList(o.optJSONArray("includeGlobs")),
+                excludeGlobs = sList(o.optJSONArray("excludeGlobs")),
+                cssOrigin = if (o.optString("cssOrigin", "author").equals("user", ignoreCase = true)) "user" else "author",
+                persistAcrossSessions = o.optBoolean("persistAcrossSessions", true),
             )
         }
         val bgObj = j.optJSONObject("background")
@@ -511,6 +627,7 @@ object WebExtPkg {
                 scripts = sList(it.optJSONArray("scripts")),
                 page = it.optString("page").takeIf(String::isNotEmpty),
                 isModule = it.optBoolean("isModule", false),
+                persistent = it.optBoolean("persistent", mv == 2),
             )
         }
         val actObj = j.optJSONObject("action")
@@ -527,6 +644,7 @@ object WebExtPkg {
             WebAccessibleEntry(
                 resources = sList(o.optJSONArray("resources")),
                 matches = sList(o.optJSONArray("matches")),
+                extensionIds = sList(o.optJSONArray("extensionIds")),
             )
         }
         val dnrArr = j.optJSONArray("dnrRulesets")
@@ -538,15 +656,17 @@ object WebExtPkg {
                 path = o.optString("path"),
             )
         }
-        val locObj = j.optJSONObject("locales")
-        val locales = LinkedHashMap<String, String>()
-        if (locObj != null) {
-            val keys = locObj.keys()
+        fun sMap(o: JSONObject?): Map<String, String> {
+            if (o == null) return emptyMap()
+            val out = LinkedHashMap<String, String>()
+            val keys = o.keys()
             while (keys.hasNext()) {
                 val k = keys.next()
-                locales[k] = locObj.optString(k, "")
+                out[k] = o.optString(k, "")
             }
+            return out
         }
+        val locales = sMap(j.optJSONObject("locales"))
         return Manifest(
             manifestVersion = mv,
             name = j.optString("name", "Extension"),
@@ -564,6 +684,16 @@ object WebExtPkg {
             dnrRulesets = dnrRulesets,
             locales = locales,
             storeId = j.optString("storeId").takeIf(String::isNotEmpty),
+            optionalPermissions = sList(j.optJSONArray("optionalPermissions")),
+            optionalHostPermissions = sList(j.optJSONArray("optionalHostPermissions")),
+            commands = sMap(j.optJSONObject("commands")),
+            sidePanelPath = j.optString("sidePanelPath").takeIf(String::isNotEmpty),
+            devtoolsPage = j.optString("devtoolsPage").takeIf(String::isNotEmpty),
+            chromeUrlOverrides = sMap(j.optJSONObject("chromeUrlOverrides")),
+            omniboxKeyword = j.optString("omniboxKeyword").takeIf(String::isNotEmpty),
+            sandboxPages = sList(j.optJSONArray("sandboxPages")),
+            externallyConnectableMatches = sList(j.optJSONArray("externallyConnectableMatches")),
+            externallyConnectableIds = sList(j.optJSONArray("externallyConnectableIds")),
         )
     }
 
@@ -577,8 +707,20 @@ object WebExtPkg {
         val out = LinkedHashMap<String, String>()
         for ((k, v) in parsed) {
             val key = k as? String ?: continue
-            val msg = (v as? Map<*, *>)?.get("message") as? String ?: continue
-            out[key] = msg
+            val entry = v as? Map<*, *> ?: continue
+            val msg = entry["message"] as? String ?: continue
+            // Placeholders ride along as `message\u0001{"name":"$1",…}` (name -> content)
+            // so the shim's i18n.getMessage can substitute $name$; no placeholders = plain.
+            val placeholders = entry["placeholders"] as? Map<*, *>
+            val phJson = if (placeholders.isNullOrEmpty()) null else {
+                val parts = placeholders.entries.mapNotNull { (pk, pv) ->
+                    val phName = pk as? String ?: return@mapNotNull null
+                    val content = (pv as? Map<*, *>)?.get("content") as? String ?: return@mapNotNull null
+                    ExtMeta.jsonQuote(phName) + ":" + ExtMeta.jsonQuote(content)
+                }
+                if (parts.isEmpty()) null else parts.joinToString(",", "{", "}")
+            }
+            out[key] = if (phJson == null) msg else msg + "\u0001" + phJson
         }
         return out
     }
@@ -587,7 +729,10 @@ object WebExtPkg {
         if (!raw.contains("__MSG_") || locales.isEmpty()) return raw
         return Regex("__MSG_([A-Za-z0-9_@-]+)__").replace(raw) { m ->
             val key = m.groupValues[1]
-            locales[key] ?: locales.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value ?: m.value
+            val hit = locales[key]
+                ?: locales.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+            // Strip the placeholders encoding: manifest name/description take the plain message.
+            hit?.substringBefore('\u0001') ?: m.value
         }
     }
 

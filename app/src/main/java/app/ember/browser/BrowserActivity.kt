@@ -306,6 +306,40 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 tabs.firstOrNull { it.id == tabId }?.webView?.evaluateJavascript(js, null)
             }
         }
+        app.ember.browser.ext.Extensions.onWxEvalInTab = { tabId, js, cb ->
+            runOnUiThread {
+                val w = tabs.firstOrNull { it.id == tabId }?.webView
+                if (w == null) cb(null) else w.evaluateJavascript(js) { r -> cb(r) }
+            }
+        }
+        app.ember.browser.ext.Extensions.onWxTabAction = { action, tabId, props ->
+            var result: Any? = null
+            runOnUiThread { result = wxTabAction(action, tabId, props) }
+            result
+        }
+        app.ember.browser.ext.Extensions.onWxCaptureTab = { tabId, format, quality ->
+            var result: String? = null
+            runOnUiThread { result = wxCaptureTab(tabId, format, quality) }
+            result
+        }
+        app.ember.browser.ext.Extensions.onWxOpenActionPopup = { ext, path ->
+            runOnUiThread {
+                val open = Runnable { openExtPopup(ext, path) }
+                if (peek != null) {
+                    peek?.leave(0)
+                    main.postDelayed(open, 400)
+                } else open.run()
+            }
+        }
+        app.ember.browser.ext.Extensions.onWxSearchQuery = { text, disposition ->
+            runOnUiThread {
+                val url = Prefs.searchUrl(text)
+                when (disposition) {
+                    "CURRENT_TAB" -> current?.let { load(it, url) } ?: openTab(url, parent = null)
+                    else -> openTab(url, parent = current, incognito = current?.incognito == true, select = true)
+                }
+            }
+        }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
         chromeVer = UserClient.extractChromeVersion(def)
@@ -427,6 +461,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onWxTabCreate = null
         app.ember.browser.ext.Extensions.onWxOpenExtPage = null
         app.ember.browser.ext.Extensions.onWxExecuteInTab = null
+        app.ember.browser.ext.Extensions.onWxEvalInTab = null
+        app.ember.browser.ext.Extensions.onWxTabAction = null
+        app.ember.browser.ext.Extensions.onWxCaptureTab = null
+        app.ember.browser.ext.Extensions.onWxOpenActionPopup = null
+        app.ember.browser.ext.Extensions.onWxSearchQuery = null
         app.ember.browser.ext.WebExtBgHost.destroyAll()
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         // answer every callback the page is still waiting on, or its renderer hangs on
@@ -1292,6 +1331,97 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     // =================================================================== tabs
 
+    private fun wxTabJson(t: Tab): JSONObject = JSONObject()
+        .put("id", t.id).put("url", t.url).put("title", t.title)
+        .put("active", t === current).put("highlighted", t === current)
+        .put("incognito", t.incognito).put("windowId", 1)
+        .put("index", tabs.indexOf(t)).put("pinned", t.pinned)
+        .put("status", if (t.progress >= 100) "complete" else "loading")
+        .put("audible", false).put("mutedInfo", JSONObject().put("muted", false))
+        .put("favIconUrl", "")
+
+    /** chrome.tabs actions from an extension (UI thread). Zoom maps to per-site text zoom. */
+    private fun wxTabAction(action: String, tabId: Long, props: JSONObject): Any? {
+        val t = tabs.firstOrNull { it.id == tabId } ?: current ?: return null
+        return when (action) {
+            "update" -> {
+                props.optString("url").takeIf {
+                    it.startsWith("http://", true) || it.startsWith("https://", true)
+                }?.let { u -> load(t, u) }
+                if (props.has("pinned")) { t.pinned = props.optBoolean("pinned"); saveTabs() }
+                if (props.optBoolean("active", false) || props.optBoolean("highlighted", false)) select(t)
+                wxTabJson(t)
+            }
+            "reload" -> {
+                val w = t.webView
+                if (w != null) w.reload() else if (t.url.startsWith("http")) load(t, t.url)
+                true
+            }
+            "remove" -> { closeTab(t); true }
+            "duplicate" -> {
+                val nt = openTab(t.url, parent = t, incognito = t.incognito, select = false)
+                nt.pinned = t.pinned
+                wxTabJson(nt)
+            }
+            "move" -> {
+                val idx = props.optInt("index", -1)
+                if (idx >= 0 && tabs.remove(t)) {
+                    tabs.add(idx.coerceIn(0, tabs.size), t)
+                    saveTabs()
+                }
+                wxTabJson(t)
+            }
+            "highlight" -> {
+                val ids = props.optJSONArray("tabs")
+                val firstId = if (ids != null && ids.length() > 0) ids.optLong(0) else tabId
+                val target = tabs.firstOrNull { it.id == firstId } ?: t
+                select(target)
+                wxTabJson(target)
+            }
+            "getZoom" -> (t.webView?.settings?.textZoom ?: Prefs.textZoomFor(t.host)) / 100.0
+            "setZoom" -> {
+                val zoom = props.optDouble("zoomFactor", props.optDouble("zoom", 1.0))
+                val pct = (zoom * 100).toInt().coerceIn(25, 500)
+                t.webView?.settings?.textZoom = pct
+                t.host?.let { Prefs.setTextZoomFor(it, pct) }
+                true
+            }
+            "goBack" -> t.webView?.let { w -> if (w.canGoBack()) { w.goBack(); true } else false } ?: false
+            "goForward" -> t.webView?.let { w -> if (w.canGoForward()) { w.goForward(); true } else false } ?: false
+            "discard" -> if (t !== current && t.webView != null) { sleep(t); true } else false
+            else -> null
+        }
+    }
+
+    /** chrome.tabs.captureVisibleTab: draw the tab's WebView, capped at 1280px wide. */
+    private fun wxCaptureTab(tabId: Long, format: String, quality: Int): String? {
+        val t = tabs.firstOrNull { it.id == tabId } ?: current ?: return null
+        val w = t.webView ?: return null
+        if (w.width == 0 || w.height == 0) return null
+        return runCatching {
+            val scale = min(1f, 1280f / w.width)
+            val bmp = Bitmap.createBitmap(
+                (w.width * scale).toInt().coerceAtLeast(1),
+                (w.height * scale).toInt().coerceAtLeast(1),
+                Bitmap.Config.ARGB_8888,
+            )
+            val c = Canvas(bmp)
+            c.drawColor(Color.WHITE)
+            c.scale(scale, scale)
+            c.translate(-w.scrollX.toFloat(), -w.scrollY.toFloat())
+            w.draw(c)
+            val out = java.io.ByteArrayOutputStream()
+            val png = format.equals("png", true)
+            bmp.compress(
+                if (png) Bitmap.CompressFormat.PNG else Bitmap.CompressFormat.JPEG,
+                quality.coerceIn(0, 100), out,
+            )
+            bmp.recycle()
+            "data:image/${if (png) "png" else "jpeg"};base64," +
+                android.util.Base64.encodeToString(out.toByteArray(), android.util.Base64.NO_WRAP)
+        }.getOrNull()
+    }
+
     private fun openTab(url: String, parent: Tab? = current, incognito: Boolean = parent?.incognito == true,
                         select: Boolean = true, load: Boolean = true): Tab {
         val t = Tab(nextId++, url, incognito = incognito, parentId = parent?.id)
@@ -1300,6 +1430,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val idx = parent?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
         if (idx != null) tabs.add(idx + 1, t) else tabs.add(t)
         if (!load) ensureWebView(t, loadUrl = false)
+        app.ember.browser.ext.Extensions.onTabCreated(t)
         if (select) select(t) else { island.flash("Opened in background"); saveTabs() }
         return t
     }
@@ -1329,6 +1460,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.visibility = View.VISIBLE
         webContainer.bringChildToFront(w)
         w.onResume()
+        if (prev !== t) app.ember.browser.ext.Extensions.onTabActivated(t)
         island.setReading(false)
         if (island.face == Face.FIND) island.rest()
         updateIsland()
@@ -2279,6 +2411,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val up = upgrade(t, uri.toString())
                 if (up != uri.toString()) { main.post { if (t.webView === view) view.loadUrl(up) }; return true }
             }
+            if (req.isForMainFrame && uri.host?.endsWith(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) == true) {
+                val extId = uri.host!!.removeSuffix(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)
+                val target = app.ember.browser.ext.Extensions.list()
+                    .firstOrNull { it.row.id == extId && it.row.enabled }
+                if (target != null) {
+                    val path = uri.path?.trimStart('/').orEmpty()
+                    val blankPopupTab = t.url.isEmpty()
+                    main.post {
+                        openExtPopup(target, path)
+                        if (blankPopupTab && t in tabs) closeTab(t)
+                    }
+                    return true
+                }
+            }
             if (req.isForMainFrame && app.ember.browser.ext.ExtMeta.isUserScriptUrl(uri.toString())) {
                 installExtensionUrl(uri.toString())
                 return true
@@ -2310,9 +2456,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
-            app.ember.browser.ext.Extensions.onPageStarted(t)
             val sameHost = Uri.parse(url).host == t.host
             t.url = url; t.pageUrl = url; t.mainNavUrl = url
+            app.ember.browser.ext.Extensions.onPageStarted(t)
             t.blocked.set(0)
             t.atTop = view.scrollY <= 0
             t.art = null; t.artUrl = null
@@ -2390,6 +2536,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t === current) view.post { updateNav() }
             val changed = url != t.url
             t.url = url; t.pageUrl = url
+            if (changed && url.startsWith("http")) {
+                app.ember.browser.ext.Extensions.onHistoryStateUpdated(t, url)
+            }
             if (changed && !t.incognito) saveTabs()
             // Single-page sites (YouTube…) change videos without a new page load: refresh the tile.
             if (changed && !t.incognito) {
@@ -2406,12 +2555,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
             if (req.isForMainFrame) req.url?.toString()?.let { t.mainNavUrl = it }
             app.ember.browser.ext.Extensions.intercept(req, t.incognito)?.let { return it }
+            var dnrAllow = false
             when (val dnr = app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito, t.id)) {
                 is app.ember.browser.ext.Extensions.DnrOutcome.Response -> return dnr.resp
                 // allow/allowAllRequests won: extension says let it through, adblock too
-                app.ember.browser.ext.Extensions.DnrOutcome.Allow -> return null
+                app.ember.browser.ext.Extensions.DnrOutcome.Allow -> dnrAllow = true
                 app.ember.browser.ext.Extensions.DnrOutcome.None -> Unit
             }
+            when (val wr = app.ember.browser.ext.Extensions.interceptWebRequest(req, t.pageUrl, t.incognito, t.id)) {
+                is app.ember.browser.ext.Extensions.DnrOutcome.Response -> return wr.resp
+                app.ember.browser.ext.Extensions.DnrOutcome.Allow -> dnrAllow = true
+                app.ember.browser.ext.Extensions.DnrOutcome.None -> Unit
+            }
+            if (dnrAllow || app.ember.browser.ext.Extensions.isAdblockSessionAllowed(t.id, t.pageUrl)) return null
             val r = Adblock.intercept(req, t.pageUrl) ?: return null
             t.blocked.incrementAndGet()
             sessionBlocked.incrementAndGet()
@@ -2419,7 +2575,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
-            if (!req.isForMainFrame) return
+            if (!req.isForMainFrame) {
+                app.ember.browser.ext.Extensions.notifyWebRequestError(
+                    req.url?.toString(), t.id, t.incognito, error.description?.toString(),
+                )
+                return
+            }
             if (refreshingTab === t) stopRefreshing()
             // An app link that got past shouldOverrideUrlLoading (loadUrl, some redirects): open the app, no error page.
             if (!isWebScheme(req.url.scheme)) { leaveForApp(t, view, req.url.toString()); return }
@@ -2800,6 +2961,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 val u = req.url?.toString() ?: return false
                 if (u.startsWith("$origin/")) return false
+                val uHost = req.url?.host
+                if (uHost != null && uHost.endsWith(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)) {
+                    val other = app.ember.browser.ext.Extensions.list().firstOrNull {
+                        it.row.id == uHost.removeSuffix(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) &&
+                            it.row.enabled
+                    }
+                    if (other != null) {
+                        val path = req.url?.path?.trimStart('/').orEmpty()
+                        peek?.leave(0)
+                        main.postDelayed({ openExtPopup(other, path) }, 400)
+                    }
+                    return true
+                }
                 if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
                     peek?.leave(0)
                     openTab(u, parent = current, incognito = incog, select = true)
@@ -3031,6 +3205,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 s.option("Search image with Google Lens", null, R.drawable.ic_search) { openTab("https://lens.google.com/uploadbyurl?url=" + Uri.encode(image), parent = t) }
             }
             s.option("Copy image link", null, R.drawable.ic_link) { copy(image) }
+        }
+        for (item in app.ember.browser.ext.Extensions.contextMenuItems(t, link, image, null)) {
+            s.option(item.title, item.extName, null) {
+                val info = JSONObject()
+                    .put("menuItemId", item.menuId)
+                    .put("pageUrl", t.url)
+                    .put("frameUrl", t.url)
+                    .put("selectionText", "")
+                    .put("editable", false)
+                    .put("mediaType", if (image != null) "image" else "link")
+                if (link != null) info.put("linkUrl", link)
+                if (image != null) info.put("srcUrl", image)
+                app.ember.browser.ext.Extensions.invokeContextMenu(item, info, wxTabJson(t))
+            }
         }
         s.show()
     }

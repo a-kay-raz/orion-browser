@@ -118,8 +118,8 @@ class ExtStoreParserTest {
             }
         """.trimIndent()
         val items = ExtStoreParser.parseAmoJson(amo)
-        assertEquals(listOf("LikelyExt", "PartialExt", "BlockedExt"), items.map { it.title })
-        assertEquals(listOf("likely", "partial", "blocked"), items.map { it.compatHint })
+        assertEquals(listOf("LikelyExt", "BlockedExt", "PartialExt"), items.map { it.title })
+        assertEquals(listOf("likely", "partial", "partial"), items.map { it.compatHint })
     }
 
     @Test fun parsesCwsHtmlForSearchAndCategoryMarkup() {

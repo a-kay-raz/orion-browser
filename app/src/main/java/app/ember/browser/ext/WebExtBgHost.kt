@@ -30,10 +30,15 @@ object WebExtBgHost {
         val extId: String,
         val webView: WebView,
         var idleRunnable: Runnable? = null,
+        /** MV2 `background.persistent: true`: never idle-sleep. */
+        val persistent: Boolean = false,
     )
+
+    private data class OffEntry(val webView: WebView, val pageTabId: Long)
 
     private val main = Handler(Looper.getMainLooper())
     private val hosts = ConcurrentHashMap<String, HostEntry>()
+    private val offscreens = ConcurrentHashMap<String, OffEntry>()
     private val crashCounts = ConcurrentHashMap<String, Int>()
     @Volatile private var appCtx: Context? = null
 
@@ -66,6 +71,10 @@ object WebExtBgHost {
         for (id in hosts.keys.toList()) {
             if (id !in keep) stop(id)
         }
+        val keepOff = activeExts.filter { it.row.enabled }.map { it.row.id }.toSet()
+        for (id in offscreens.keys.toList()) {
+            if (id !in keepOff) closeOffscreen(id)
+        }
     }
 
     fun stop(extId: String) {
@@ -84,7 +93,85 @@ object WebExtBgHost {
 
     fun destroyAll() {
         for (id in hosts.keys.toList()) stop(id)
+        for (id in offscreens.keys.toList()) closeOffscreen(id)
         crashCounts.clear()
+    }
+
+    /** Evaluate JS in the background host (webRequest blocking stages). False if not running. */
+    fun evaluate(extId: String, js: String, cb: (String?) -> Unit): Boolean {
+        val entry = hosts[extId] ?: return false
+        main.post {
+            touch(extId)
+            runCatching { entry.webView.evaluateJavascript(js) { r -> cb(r) } }
+                .onFailure { cb(null) }
+        }
+        return true
+    }
+
+    fun isRunning(extId: String): Boolean = hosts.containsKey(extId)
+
+    /** `chrome.runtime.reload()`: restart the background host. */
+    fun restart(ext: Extensions.LoadedExt) {
+        stop(ext.row.id)
+        main.postDelayed({ ensureStarted(ext) }, 350L)
+    }
+
+    // ---------- offscreen documents (chrome.offscreen) ----------
+
+    fun hasOffscreen(extId: String): Boolean = offscreens.containsKey(extId)
+
+    @SuppressLint("SetJavaScriptEnabled")
+    fun createOffscreen(ext: Extensions.LoadedExt, path: String): Boolean {
+        if (offscreens.containsKey(ext.row.id)) return true
+        val ctx = appCtx ?: return false
+        if (!ext.row.enabled) return false
+        main.post {
+            if (offscreens.containsKey(ext.row.id)) return@post
+            if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return@post
+            val origin = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
+            val shimJs = Extensions.buildExtensionPageShim(ext, contextKind = "offscreen") ?: return@post
+            val w = runCatching { WebView(ctx) }.getOrNull() ?: return@post
+            w.settings.apply {
+                javaScriptEnabled = true
+                domStorageEnabled = true
+                allowFileAccess = false
+                allowContentAccess = false
+            }
+            val pageTabId = ExtMeta.nextPopupTabId()
+            val listener = Extensions.makeExtensionPageListener(ext, incognito = false, pageTabId = pageTabId)
+            runCatching {
+                WebViewCompat.addWebMessageListener(w, Extensions.WX_PAGE_BRIDGE, setOf(origin), listener)
+                if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(w, shimJs, setOf(origin))
+                }
+            }
+            w.webViewClient = object : WebViewClient() {
+                override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
+                    Extensions.intercept(req, incognito = false, ownerExtId = ext.row.id)
+
+                override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
+                    offscreens.remove(ext.row.id)?.let { Extensions.onTabClosed(it.pageTabId) }
+                    runCatching { view.destroy() }
+                    return true
+                }
+            }
+            offscreens[ext.row.id] = OffEntry(w, pageTabId)
+            w.loadUrl("$origin/${path.trimStart('/')}")
+        }
+        return true
+    }
+
+    fun closeOffscreen(extId: String): Boolean {
+        val entry = offscreens.remove(extId) ?: return false
+        Extensions.onTabClosed(entry.pageTabId)
+        main.post {
+            runCatching {
+                entry.webView.stopLoading()
+                entry.webView.loadUrl("about:blank")
+                entry.webView.destroy()
+            }
+        }
+        return true
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -148,7 +235,7 @@ object WebExtBgHost {
             }
         }
 
-        val entry = HostEntry(ext.row.id, w)
+        val entry = HostEntry(ext.row.id, w, persistent = bg.persistent)
         hosts[ext.row.id] = entry
         scheduleIdle(entry)
 
@@ -158,6 +245,8 @@ object WebExtBgHost {
 
     private fun scheduleIdle(entry: HostEntry) {
         entry.idleRunnable?.let { main.removeCallbacks(it) }
+        entry.idleRunnable = null
+        if (entry.persistent) return // MV2 persistent background: no idle sleep
         val r = Runnable { stop(entry.extId) }
         entry.idleRunnable = r
         main.postDelayed(r, IDLE_SLEEP_MS)

@@ -7,7 +7,7 @@ import java.io.File
  * Pure Kotlin/JDK (no Android runtime calls) so it stays fast and JVM unit-testable.
  *
  * The capability tables mirror what [WebExtShim] actually implements today — including
- * honest distinction between working APIs and stubbed/no-op methods.
+ * the honest distinction between working APIs and the genuinely partial ones.
  */
 object ExtCompat {
 
@@ -28,52 +28,159 @@ object ExtCompat {
     private const val MAX_SCAN_FILE_BYTES = 2 * 1024 * 1024
     private const val MAX_SCAN_FILES = 25
 
-    /** Working or stubbed members currently exposed on `chrome.*` / `browser.*` by [WebExtShim]. */
+    /** Members exposed on `chrome.*` / `browser.*` by [WebExtShim] (working unless in [PARTIAL_APIS]). */
     val SHIMMED_APIS: Map<String, Set<String>> = mapOf(
         "runtime" to setOf(
             "id", "lastError", "getURL", "getManifest", "setUninstallURL", "openOptionsPage",
-            "sendMessage", "connect", "onMessage", "onConnect", "onInstalled", "onStartup",
+            "sendMessage", "connect", "onMessage", "onConnect", "onMessageExternal", "onConnectExternal",
+            "onInstalled", "onStartup", "onSuspend", "onUpdateAvailable",
+            "getPlatformInfo", "getContexts", "reload", "restart", "requestUpdateCheck",
+            "sendNativeMessage", "connectNative",
         ),
-        "storage" to setOf("local", "sync", "session", "onChanged"),
+        "storage" to setOf("local", "sync", "session", "managed", "onChanged"),
         "tabs" to setOf(
-            "query", "create", "update", "reload", "remove",
-            "executeScript", "insertCSS", "removeCSS", "sendMessage",
-            "onUpdated", "onActivated", "onRemoved",
+            "query", "get", "getCurrent", "create", "update", "reload", "remove", "duplicate",
+            "move", "highlight", "detectLanguage", "captureVisibleTab", "goBack", "goForward",
+            "getZoom", "setZoom", "discard", "group", "ungroup",
+            "executeScript", "insertCSS", "removeCSS", "sendMessage", "connect",
+            "onCreated", "onUpdated", "onActivated", "onRemoved", "onMoved", "onHighlighted",
+            "onDetached", "onAttached", "onReplaced", "onZoomChanged",
         ),
-        "action" to setOf("setBadgeText", "setBadgeBackgroundColor", "setTitle", "setIcon", "onClicked"),
-        "browserAction" to setOf("setBadgeText", "setBadgeBackgroundColor", "setTitle", "setIcon", "onClicked"),
+        "tabGroups" to setOf(
+            "get", "query", "update", "move", "onCreated", "onUpdated", "onMoved", "onRemoved",
+        ),
+        "action" to setOf(
+            "setBadgeText", "getBadgeText", "setBadgeBackgroundColor", "getBadgeBackgroundColor",
+            "setBadgeTextColor", "setTitle", "getTitle", "setIcon", "setPopup", "getPopup",
+            "enable", "disable", "isEnabled", "openPopup", "getUserSettings", "onClicked",
+            "onUserSettingsChanged",
+        ),
+        "browserAction" to setOf(
+            "setBadgeText", "getBadgeText", "setBadgeBackgroundColor", "getBadgeBackgroundColor",
+            "setTitle", "getTitle", "setIcon", "setPopup", "getPopup", "enable", "disable",
+            "isEnabled", "openPopup", "onClicked",
+        ),
+        "pageAction" to setOf(
+            "show", "hide", "setTitle", "getTitle", "setIcon", "setPopup", "getPopup", "onClicked",
+        ),
         "alarms" to setOf("create", "get", "getAll", "clear", "clearAll", "onAlarm"),
         "permissions" to setOf("contains", "getAll", "request", "remove", "onAdded", "onRemoved"),
         "commands" to setOf("getAll", "onCommand"),
         "contextMenus" to setOf("create", "update", "remove", "removeAll", "onClicked"),
-        "fontSettings" to setOf("getFontList"),
-        "windows" to setOf("getCurrent", "getLastFocused", "create", "update"),
-        "scripting" to setOf("executeScript", "insertCSS", "removeCSS"),
-        "i18n" to setOf("getMessage", "getUILanguage"),
-        "extension" to setOf("getURL", "isAllowedFileSchemeAccess", "isAllowedIncognitoAccess"),
+        "fontSettings" to setOf(
+            "getFontList", "getFont", "setFont", "clearFont", "getDefaultFontSize",
+            "setDefaultFontSize", "clearDefaultFontSize", "getMinimumFontSize",
+            "setMinimumFontSize", "clearMinimumFontSize", "onFontChanged",
+            "onDefaultFontSizeChanged", "onMinimumFontSizeChanged",
+        ),
+        "windows" to setOf(
+            "getCurrent", "getLastFocused", "get", "getAll", "create", "update", "remove",
+            "onCreated", "onRemoved", "onFocusChanged", "onBoundsChanged",
+        ),
+        "scripting" to setOf(
+            "executeScript", "insertCSS", "removeCSS",
+            "registerContentScripts", "unregisterContentScripts", "updateContentScripts",
+            "getRegisteredContentScripts",
+        ),
+        "i18n" to setOf("getMessage", "getUILanguage", "getAcceptLanguages", "detectLanguage"),
+        "extension" to setOf(
+            "getURL", "getViews", "getBackgroundPage", "isAllowedFileSchemeAccess",
+            "isAllowedIncognitoAccess", "isAllowedIncognitoMode",
+        ),
+        "cookies" to setOf("get", "getAll", "set", "remove", "getAllCookieStores", "onChanged"),
+        "downloads" to setOf(
+            "download", "search", "pause", "resume", "cancel", "erase", "removeFile",
+            "open", "show", "showDefaultFolder", "setShelfEnabled", "setUiOptions",
+            "onCreated", "onChanged", "onDeterminingFilename", "onErased",
+        ),
+        "notifications" to setOf(
+            "create", "update", "clear", "getAll", "getPermissionLevel",
+            "onClicked", "onButtonClicked", "onClosed", "onPermissionLevelChanged", "onShowSettings",
+        ),
+        "management" to setOf(
+            "get", "getAll", "getSelf", "install", "uninstall", "uninstallSelf", "setEnabled",
+            "launchApp", "createAppShortcut", "setLaunchType", "generateAppForLink",
+            "onInstalled", "onUninstalled", "onEnabled", "onDisabled",
+        ),
+        "history" to setOf(
+            "search", "getVisits", "addUrl", "deleteUrl", "deleteRange", "deleteAll",
+            "onVisited", "onVisitRemoved",
+        ),
+        "bookmarks" to setOf(
+            "get", "getChildren", "getRecent", "getTree", "getSubTree", "search", "create",
+            "move", "update", "remove", "removeTree", "onCreated", "onRemoved", "onChanged",
+            "onMoved", "onChildrenReordered", "onImportBegan", "onImportEnded",
+        ),
+        "topSites" to setOf("get"),
+        "sessions" to setOf("getRecentlyClosed", "getDevices", "restore", "onChanged"),
+        "idle" to setOf("queryState", "setDetectionInterval", "onStateChanged"),
+        "power" to setOf("requestKeepAwake", "releaseKeepAwake"),
+        "search" to setOf("query"),
+        "tts" to setOf("speak", "stop", "pause", "resume", "isSpeaking", "getVoices", "onEvent"),
+        "sidePanel" to setOf(
+            "open", "close", "setOptions", "getOptions", "setPanelBehavior", "getPanelBehavior",
+            "onOpened", "onClosed",
+        ),
+        "offscreen" to setOf("createDocument", "closeDocument", "hasDocument", "Reason"),
+        "userScripts" to setOf(
+            "register", "unregister", "update", "getScripts", "configureWorld",
+            "resetWorldConfiguration", "getWorldConfigurations",
+        ),
+        "webRequest" to setOf(
+            "onBeforeRequest", "onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived",
+            "onAuthRequired", "onResponseStarted", "onBeforeRedirect", "onCompleted",
+            "onErrorOccurred", "handlerBehaviorChanged",
+        ),
+        "declarativeNetRequest" to setOf(
+            "updateDynamicRules", "getDynamicRules", "updateSessionRules", "getSessionRules",
+            "updateEnabledRulesets", "getEnabledRulesets", "getAvailableStaticRuleCount",
+            "getDisabledRuleIds", "updateStaticRules", "testMatchOutcome", "getMatchedRules",
+            "setExtensionActionOptions", "onRuleMatchedDebug",
+        ),
+        "webNavigation" to setOf(
+            "getFrame", "getAllFrames", "onBeforeNavigate", "onCommitted", "onDOMContentLoaded",
+            "onCompleted", "onErrorOccurred", "onCreatedNavigationTarget",
+            "onReferenceFragmentUpdated", "onTabReplaced", "onHistoryStateUpdated",
+        ),
+        "identity" to setOf(
+            "getAuthToken", "removeCachedAuthToken", "clearAllCachedAuthTokens",
+            "launchWebAuthFlow", "getProfileUserInfo", "getRedirectURL", "onSignInChanged",
+        ),
+        "omnibox" to setOf(
+            "setDefaultSuggestion", "onInputStarted", "onInputChanged", "onInputEntered",
+            "onInputCancelled", "onDeleteSuggestion",
+        ),
+        "browsingData" to setOf("settings", "remove", "removeAppcache", "removeCache",
+            "removeCookies", "removeDownloads", "removeFileSystems", "removeFormData",
+            "removeHistory", "removeIndexedDB", "removeLocalStorage", "removePasswords",
+            "removePluginData", "removeServiceWorkers", "removeWebSQL"),
     )
 
-    /** Shimmed members that are currently no-ops or incomplete stubs inside [WebExtShim]. */
+    /**
+     * Shimmed members that are genuinely partial today: blocking webRequest header
+     * rewriting, identity auth flows, offscreen documents, userScripts, the
+     * contextMenus UI surface, and commands keyboard shortcuts.
+     */
     val PARTIAL_APIS: Set<String> = setOf(
-        "runtime.openOptionsPage",
-        "tabs.update", "tabs.reload", "tabs.remove",
-        "tabs.executeScript", "tabs.insertCSS", "tabs.removeCSS",
-        "scripting.executeScript", "scripting.insertCSS", "scripting.removeCSS",
-        "contextMenus.create", "contextMenus.update", "contextMenus.remove", "contextMenus.removeAll",
-        "commands.getAll",
-        "permissions.remove",
-        "windows.update",
-        "alarms.create",
+        "webRequest.onBeforeRequest", "webRequest.onBeforeSendHeaders",
+        "webRequest.onHeadersReceived", "webRequest.onAuthRequired",
+        "identity.getAuthToken", "identity.launchWebAuthFlow", "identity.getProfileUserInfo",
+        "offscreen.createDocument", "offscreen.closeDocument", "offscreen.hasDocument",
+        "userScripts.register", "userScripts.unregister", "userScripts.update",
+        "userScripts.getScripts", "userScripts.configureWorld",
+        "contextMenus.create", "contextMenus.update", "contextMenus.remove",
+        "contextMenus.removeAll", "contextMenus.onClicked",
+        "commands.getAll", "commands.onCommand",
     )
 
     /** Namespaces known to be WebExtension APIs (so bare `chrome.cookies` accesses are caught too). */
     private val KNOWN_NAMESPACES: Set<String> = SHIMMED_APIS.keys + setOf(
-        "webRequest", "declarativeNetRequest", "cookies", "proxy", "debugger",
-        "nativeMessaging", "identity", "offscreen", "sidePanel", "devtools",
-        "downloads", "history", "bookmarks", "sessions", "idle", "privacy",
-        "management", "topSites", "omnibox", "tabCapture", "desktopCapture",
-        "userScripts", "webNavigation", "notifications", "pageAction", "clipboard",
-        "browsingData", "search", "tts",
+        "proxy", "debugger", "nativeMessaging", "devtools", "tabCapture", "desktopCapture",
+        "privacy", "clipboard", "ttsEngine", "declarativeContent", "contentSettings",
+        "readingList", "favicon", "gcm", "instanceID", "loginState", "system", "input",
+        "enterprise", "vpnProvider", "fileSystemProvider", "certificateProvider",
+        "documentScan", "platformKeys", "networking", "processes", "signedInDevices",
+        "webAuthenticationProxy", "captivePortal", "dns", "proxyScript",
     )
 
     private val API_CALL_RE = Regex("""\b(?:chrome|browser)\.([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?""")

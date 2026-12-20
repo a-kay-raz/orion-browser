@@ -292,6 +292,7 @@ object ExtMeta {
                         rules += "https://$normWild"
                     }
                 }
+                // file/ftp/ws/wss and anything else WebView origin rules can't express.
                 else -> return setOf("*")
             }
         }
@@ -319,8 +320,9 @@ object ExtMeta {
     }
 
     private fun defaultPort(scheme: String?): Int = when (scheme?.lowercase(Locale.US)) {
-        "http" -> 80
-        "https" -> 443
+        "http", "ws" -> 80
+        "https", "wss" -> 443
+        "ftp" -> 21
         else -> -1
     }
 
@@ -441,27 +443,51 @@ object ExtMeta {
         return true
     }
 
+    /** Schemes a match pattern can name explicitly; `<all_urls>` covers all of them. */
+    private val MATCH_SCHEMES = setOf("http", "https", "file", "ftp", "ws", "wss")
+
     fun matchPattern(pattern: String, url: String): Boolean {
         val p = pattern.trim()
-        if (p == "<all_urls>") return url.startsWith("http://") || url.startsWith("https://")
+        val u = runCatching { URI(url.trim()) }.getOrNull() ?: return false
+        val uScheme = u.scheme?.lowercase(Locale.US) ?: return false
+        if (p == "<all_urls>") return uScheme in MATCH_SCHEMES
         val schemeEnd = p.indexOf("://")
         if (schemeEnd <= 0) return false
-        val pScheme = p.substring(0, schemeEnd)
+        val pScheme = p.substring(0, schemeEnd).lowercase(Locale.US)
         val rest = p.substring(schemeEnd + 3)
         val slash = rest.indexOf('/')
-        val pHost = if (slash >= 0) rest.substring(0, slash) else rest
+        val pHostPort = if (slash >= 0) rest.substring(0, slash) else rest
         val pPath = if (slash >= 0) rest.substring(slash) else "/*"
 
-        val u = runCatching { URI(url) }.getOrNull() ?: return false
-        val uScheme = u.scheme?.lowercase(Locale.US) ?: return false
-        val uHost = u.host?.lowercase(Locale.US) ?: return false
-        when (pScheme.lowercase(Locale.US)) {
+        when (pScheme) {
+            // "*" is http/https only in Chrome; file/ftp/ws/wss must be named explicitly.
             "*" -> if (uScheme != "http" && uScheme != "https") return false
-            else -> if (uScheme != pScheme.lowercase(Locale.US)) return false
+            in MATCH_SCHEMES -> if (uScheme != pScheme) return false
+            else -> return false
         }
-        val lh = pHost.lowercase(Locale.US).substringBefore(':')
+
+        // Split host[:port]; port may be "*" (any) or a number that must match the
+        // URL's effective port (explicit or scheme default).
+        val bracketEnd = if (pHostPort.startsWith("[")) pHostPort.indexOf(']') else -1
+        val portSep = if (bracketEnd >= 0) {
+            if (bracketEnd + 1 < pHostPort.length && pHostPort[bracketEnd + 1] == ':') bracketEnd + 1 else -1
+        } else {
+            pHostPort.lastIndexOf(':')
+        }
+        val lh = (if (portSep >= 0) pHostPort.substring(0, portSep) else pHostPort)
+            .lowercase(Locale.US).removeSurrounding("[", "]")
+        val pPort = if (portSep >= 0) pHostPort.substring(portSep + 1) else null
+        if (pPort != null && pPort != "*") {
+            val want = pPort.toIntOrNull() ?: return false
+            val have = if (u.port > 0) u.port else defaultPort(uScheme)
+            if (have != want) return false
+        }
+
+        // file:// URLs have an empty (or localhost) host; other schemes need a real host.
+        val uHost = u.host?.lowercase(Locale.US).orEmpty()
         val hostOk = when {
             lh == "*" -> true
+            lh.isEmpty() -> uHost.isEmpty() || uHost == "localhost"
             lh.startsWith("*.") -> {
                 val base = lh.substring(2)
                 uHost == base || uHost.endsWith(".$base")
@@ -469,8 +495,8 @@ object ExtMeta {
             else -> uHost == lh
         }
         if (!hostOk) return false
-        val pathPart = u.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
-        val uPath = pathPart + (u.rawQuery?.let { "?$it" } ?: "")
+        // Chrome match-pattern paths carry no query: match the path only, ignore ?query.
+        val uPath = u.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
         return globMatches(pPath, uPath)
     }
 
