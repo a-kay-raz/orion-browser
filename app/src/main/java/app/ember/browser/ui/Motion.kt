@@ -68,7 +68,9 @@ fun <T : View> T.spring(
 
 fun View.stopSprings() {
     @Suppress("UNCHECKED_CAST")
-    (getTag(R.id.springs) as? HashMap<Any, SpringSlot>)?.values?.forEach { it.anim.cancel() }
+    val map = getTag(R.id.springs) as? HashMap<Any, SpringSlot> ?: return
+    map.values.forEach { it.onEnd = null; it.anim.cancel() }
+    setTag(R.id.springs, null)
 }
 
 /** Small, consistent haptic vocabulary. Respects the system "touch feedback" setting. */

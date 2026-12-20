@@ -7,3 +7,6 @@ app/src/main/jniLibs/
 *.log
 *.apk
 rust-build.log
+keystore.properties
+*.keystore
+*.jks

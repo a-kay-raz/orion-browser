@@ -101,8 +101,10 @@ object UserCss {
         return vars
     }
 
-    fun stripHeaderComment(raw: String): String =
-        raw.replace(Regex("/\\*[\\s\\S]*?==UserStyle==[\\s\\S]*?==/UserStyle==[\\s\\S]*?\\*/"), "")
+    fun stripHeaderComment(raw: String): String {
+        val m = Regex("/\\*(?:(?!\\*/)[\\s\\S])*?==UserStyle==[\\s\\S]*?==/UserStyle==[\\s\\S]*?\\*/").find(raw)
+        return if (m != null) raw.removeRange(m.range) else raw
+    }
 
     fun substituteUsoVars(css: String, vars: Map<String, String>): String {
         if (vars.isEmpty() || "/*[[" !in css) return css
@@ -419,10 +421,15 @@ object UserCss {
 
     private fun findClosingParen(s: String, open: Int): Int {
         var i = open + 1
+        var depth = 1
         while (i < s.length) {
             val c = s[i]
             if (c == '\'' || c == '"') { i = scanQuoted(s, i); continue }
-            if (c == ')') return i
+            if (c == '(') depth++
+            else if (c == ')') {
+                depth--
+                if (depth == 0) return i
+            }
             i++
         }
         return s.length

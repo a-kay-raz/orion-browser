@@ -226,6 +226,27 @@ object ExtStoreParser {
         return fallbackCss
     }
 
+    private val STORE_HOSTS = mapOf(
+        StoreKey.GREASYFORK to setOf("greasyfork.org"),
+        StoreKey.USERSTYLES to setOf("userstyles.world"),
+        StoreKey.OPENUSERJS to setOf("openuserjs.org"),
+        StoreKey.GITHUB to setOf("github.com", "raw.githubusercontent.com", "gist.github.com"),
+        StoreKey.AMO to setOf("addons.mozilla.org", "addons.cdn.mozilla.net"),
+        StoreKey.CWS to setOf("chromewebstore.google.com", "clients2.google.com", "clients2.googleusercontent.com"),
+    )
+
+    fun isAllowedStoreUrl(store: StoreKey, rawUrl: String?): Boolean {
+        if (rawUrl.isNullOrBlank()) return false
+        val uri = runCatching { java.net.URI(rawUrl) }.getOrNull() ?: return false
+        if (!uri.scheme.equals("https", ignoreCase = true)) return false
+        val host = uri.host?.lowercase(java.util.Locale.US) ?: return false
+        val allowed = STORE_HOSTS[store] ?: return false
+        return allowed.any { host == it || host.endsWith(".$it") }
+    }
+
+    fun isValidGitHubRepo(fullName: String): Boolean =
+        Regex("^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$").matches(fullName) && !fullName.contains("..")
+
     fun parseExtractedJson(store: StoreKey, rawEvalResult: String?): ExtractResult {
         val unwrapped = unwrapJsString(rawEvalResult) ?: return ExtractResult("ok", emptyList())
         val obj = runCatching { JSONObject(unwrapped) }.getOrNull() ?: return ExtractResult("ok", emptyList())
@@ -238,7 +259,8 @@ object ExtStoreParser {
             val o = objItem(arr, i) ?: continue
             val title = o.optString("title").trim()
             val pageUrl = o.optString("pageUrl").trim()
-            if (title.isEmpty() || pageUrl.isEmpty() || !seen.add(pageUrl)) continue
+            if (title.isEmpty() || !isAllowedStoreUrl(store, pageUrl) || !seen.add(pageUrl)) continue
+            val installUrl = o.optString("installUrl").trim().takeIf { isAllowedStoreUrl(store, it) }
             out += StoreItem(
                 store = store,
                 title = title,
@@ -247,7 +269,7 @@ object ExtStoreParser {
                 meta = formatInstallMeta(o.optString("meta").trim()),
                 badge = o.optString("badge").trim().ifEmpty { defaultBadge },
                 pageUrl = pageUrl,
-                installUrl = o.optString("installUrl").trim().ifEmpty { null },
+                installUrl = installUrl,
             )
         }
         return ExtractResult(status, out)

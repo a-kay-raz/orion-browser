@@ -113,7 +113,7 @@ object Adblock {
             if (txt == null) failed++
             if (raw != null) { texts += Lists.preprocess(raw) { include(it, l.url) }; trusted += l.trusted }
         }
-        runCatching { File(dir, "meta.json").writeText(meta.toString()) }
+        writeAtomicText(File(dir, "meta.json"), meta.toString())
         if (texts.isEmpty()) {
             setStatus(if (ready) "Update failed, using saved lists" else "No filter lists yet (offline?)")
             return
@@ -155,13 +155,37 @@ object Adblock {
             }
             if (c.responseCode == HttpURLConnection.HTTP_NOT_MODIFIED && saved.exists()) return saved.readText()
             if (c.responseCode != 200) return null
-            val txt = c.inputStream.bufferedReader().use { it.readText() }
+            val txt = readBoundedText(c.inputStream, 32 * 1024 * 1024) ?: return null
             if (txt.length < 100) return null
-            saved.writeText(txt)
+            writeAtomicText(saved, txt)
             meta.put(l.id, JSONObject().put("etag", c.getHeaderField("ETag") ?: "").put("lm", c.getHeaderField("Last-Modified") ?: ""))
             return txt
         } finally {
             c.disconnect()
+        }
+    }
+
+    private fun readBoundedText(inp: java.io.InputStream, maxBytes: Int): String? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        inp.use {
+            while (true) {
+                val n = it.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return null
+                out.write(buf, 0, n)
+            }
+        }
+        return out.toString(Charsets.UTF_8.name())
+    }
+
+    private fun writeAtomicText(target: File, text: String) {
+        runCatching {
+            val tmp = File(target.parentFile, "${target.name}.tmp")
+            tmp.writeText(text)
+            if (!tmp.renameTo(target)) { target.writeText(text); tmp.delete() }
         }
     }
 
@@ -176,10 +200,10 @@ object Adblock {
             val c = URL(parentUrl.substringBeforeLast('/') + "/" + name).openConnection() as HttpURLConnection
             try {
                 c.connectTimeout = 15000; c.readTimeout = 30000
-                if (c.responseCode == 200) c.inputStream.bufferedReader().use { it.readText() } else null
+                if (c.responseCode == 200) readBoundedText(c.inputStream, 32 * 1024 * 1024) else null
             } finally { c.disconnect() }
         }.getOrNull()
-        if (txt != null) runCatching { cache.writeText(txt) }
+        if (txt != null) writeAtomicText(cache, txt)
         return txt ?: cache.takeIf { it.exists() }?.readText()
     }
 

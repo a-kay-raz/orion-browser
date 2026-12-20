@@ -233,7 +233,10 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                         val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: error("no storage")
                         sinkUri = uri; sink = activity.contentResolver.openOutputStream(uri)
                     } else {
-                        if (!BrowserActivity.ensureStoragePermission(activity)) error("storage permission needed")
+                        if (activity.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                            activity.runOnUiThread { BrowserActivity.ensureStoragePermission(activity) }
+                            error("storage permission needed")
+                        }
                         @Suppress("DEPRECATION")
                         val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
                         sinkUri = null; sink = File(dir, cleanName).outputStream()
@@ -337,9 +340,18 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 put(MediaStore.Downloads.MIME_TYPE, mime)
             }
             val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: error("no storage")
-            activity.contentResolver.openOutputStream(uri)!!.use { it.write(bytes) }
+            try {
+                val out = activity.contentResolver.openOutputStream(uri) ?: error("no output stream")
+                out.use { it.write(bytes) }
+            } catch (t: Throwable) {
+                runCatching { activity.contentResolver.delete(uri, null, null) }
+                throw t
+            }
         } else {
-            if (!BrowserActivity.ensureStoragePermission(activity)) error("storage permission needed")
+            if (activity.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                activity.runOnUiThread { BrowserActivity.ensureStoragePermission(activity) }
+                error("storage permission needed")
+            }
             @Suppress("DEPRECATION")
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
             File(dir, cleanName).writeBytes(bytes)

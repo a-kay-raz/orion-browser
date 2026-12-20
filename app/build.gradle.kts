@@ -1,7 +1,30 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// Load release signing settings outside git: keystore.properties, ~/.gradle/gradle.properties,
+// or ORION_* environment variables. Release packaging fails fast if any value is missing.
+val keystoreProps = Properties().apply {
+    val f = rootProject.file("keystore.properties")
+    if (f.exists()) f.inputStream().use(::load)
+}
+fun signingProp(propKey: String, envKey: String): String? =
+    (keystoreProps.getProperty(propKey)
+        ?: findProperty(propKey) as String?
+        ?: System.getenv(envKey))?.takeIf { it.isNotBlank() }
+
+val orionKeystore = signingProp("orionKeystore", "ORION_KEYSTORE")
+    ?.let { file(it) }?.takeIf { it.exists() }
+val orionStorePassword = signingProp("orionStorePassword", "ORION_STORE_PASSWORD")
+val orionKeyAlias = signingProp("orionKeyAlias", "ORION_KEY_ALIAS")
+val orionKeyPassword = signingProp("orionKeyPassword", "ORION_KEY_PASSWORD")
+val hasOrionSigning = orionKeystore != null &&
+    orionStorePassword != null &&
+    orionKeyAlias != null &&
+    orionKeyPassword != null
 
 android {
     namespace = "app.ember.browser"
@@ -15,16 +38,12 @@ android {
         versionName = "0.9.15"
     }
 
-    // Releases are signed with the Orion key (the phone's debug keystore). Where that file lives is set
-    // outside the repo: `orionKeystore=/path/to/keystore` in ~/.gradle/gradle.properties. Without it
-    // (on the phone, where it is the default debug keystore) the debug key is used, as before.
-    val orionKeystore = (findProperty("orionKeystore") as String?)?.let { file(it) }?.takeIf { it.exists() }
     signingConfigs {
-        if (orionKeystore != null) create("orion") {
+        if (hasOrionSigning) create("orion") {
             storeFile = orionKeystore
-            storePassword = "android"
-            keyAlias = "androiddebugkey"
-            keyPassword = "android"
+            storePassword = orionStorePassword
+            keyAlias = orionKeyAlias
+            keyPassword = orionKeyPassword
         }
     }
 
@@ -38,7 +57,9 @@ android {
             isMinifyEnabled = true
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
-            signingConfig = signingConfigs.findByName("orion") ?: signingConfigs.getByName("debug")
+            if (hasOrionSigning) {
+                signingConfig = signingConfigs.getByName("orion")
+            }
         }
     }
     compileOptions {
@@ -64,4 +85,23 @@ dependencies {
     implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
     implementation("androidx.dynamicanimation:dynamicanimation:1.0.0")
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+}
+
+gradle.taskGraph.whenReady {
+    val wantsReleasePackage = allTasks.any { t ->
+        t.project == project &&
+            t.name.contains("Release") &&
+            (t.name.startsWith("assemble") ||
+                t.name.startsWith("bundle") ||
+                t.name.startsWith("package") ||
+                t.name.startsWith("validateSigning"))
+    }
+    if (wantsReleasePackage && !hasOrionSigning) {
+        throw GradleException(
+            "Missing release signing config. Set orionKeystore, orionStorePassword, " +
+                "orionKeyAlias, and orionKeyPassword in keystore.properties, " +
+                "~/.gradle/gradle.properties, or env vars (ORION_KEYSTORE, " +
+                "ORION_STORE_PASSWORD, ORION_KEY_ALIAS, ORION_KEY_PASSWORD)."
+        )
+    }
 }

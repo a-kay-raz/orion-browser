@@ -14,7 +14,7 @@ import java.util.Locale
 object WebExtDnr {
 
     private const val MAX_RULES_PER_EXT = 5_000
-    private const val MAX_JSON_BYTES = 4 * 1024 * 1024
+    internal const val MAX_JSON_BYTES = 4 * 1024 * 1024
 
     enum class ActionType { BLOCK, ALLOW, REDIRECT, UPGRADE_SCHEME }
 
@@ -196,19 +196,42 @@ object WebExtDnr {
         if (r.excludedInitiatorDomains.isNotEmpty() && initHost != null && domainMatchesAny(initHost, r.excludedInitiatorDomains)) {
             return false
         }
-        if (r.urlRegex != null && !r.urlRegex.containsMatchIn(requestUrl)) return false
+        if (r.urlRegex != null) {
+            val hit = runCatching { r.urlRegex.containsMatchIn(TimedCharSequence(requestUrl, 25L, true)) }.getOrDefault(false)
+            if (!hit) return false
+        }
         return true
     }
 
     private fun domainMatchesAny(host: String, domains: Set<String>): Boolean =
         domains.any { d -> host == d || host.endsWith(".$d") }
 
+    private val MULTI_PART_TLDS = setOf(
+        "co.uk", "org.uk", "gov.uk", "ac.uk", "net.uk",
+        "co.in", "org.in", "net.in", "gov.in", "ac.in",
+        "com.au", "net.au", "org.au", "edu.au", "gov.au",
+        "co.jp", "ne.jp", "or.jp", "go.jp", "ac.jp",
+        "co.nz", "net.nz", "org.nz", "com.br", "net.br", "org.br",
+        "co.za", "com.cn", "net.cn", "org.cn", "com.mx", "com.sg", "com.hk",
+        "co.kr", "com.tr", "com.ar", "com.tw", "com.ua", "co.il", "co.id",
+    )
+
+    private fun registrableDomain(host: String): String {
+        val parts = host.trim('.').lowercase(Locale.US).split('.')
+        if (parts.size <= 2) return parts.joinToString(".")
+        val last2 = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        return if (last2 in MULTI_PART_TLDS && parts.size >= 3) {
+            "${parts[parts.size - 3]}.$last2"
+        } else {
+            last2
+        }
+    }
+
     private fun sameSite(a: String, b: String): Boolean {
         if (a == b) return true
-        val pa = a.split('.')
-        val pb = b.split('.')
+        val pa = a.split('.'); val pb = b.split('.')
         if (pa.size < 2 || pb.size < 2) return false
-        return pa.takeLast(2) == pb.takeLast(2)
+        return registrableDomain(a) == registrableDomain(b)
     }
 
     /** Compile MV3 `urlFilter` (`||`, `|`, `*`, `^`) into a Kotlin [Regex]. */
@@ -216,7 +239,7 @@ object WebExtDnr {
         var s = filter
         val sb = StringBuilder()
         if (s.startsWith("||")) {
-            sb.append("^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/?#]*\\.)?")
+            sb.append("^[a-zA-Z][a-zA-Z0-9+.-]*://(?:[^/?#@]*\\.)?")
             s = s.substring(2)
         } else if (s.startsWith("|")) {
             sb.append("^")
@@ -237,8 +260,50 @@ object WebExtDnr {
         return Regex(sb.toString(), opts)
     }
 
+    /** Bounds regex matching time so pathological DNR regexFilters can't stall WebView IO threads. */
+    private class TimedCharSequence(
+        private val inner: CharSequence,
+        private val deadline: Long,
+    ) : CharSequence {
+        constructor(inner: CharSequence, timeoutMs: Long, isTimeout: Boolean) :
+            this(inner, System.nanoTime() + timeoutMs * 1_000_000L)
+        override val length: Int get() = inner.length
+        override fun get(index: Int): Char {
+            if (System.nanoTime() > deadline) throw IllegalStateException("Regex timeout")
+            return inner[index]
+        }
+        override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
+            TimedCharSequence(inner.subSequence(startIndex, endIndex), deadline)
+    }
+
+    private fun hasNestedQuantifier(pattern: String): Boolean {
+        var inClass = false
+        var escaped = false
+        val groupHasQuantifier = ArrayDeque<Boolean>()
+        var curHasQuant = false
+        for (i in pattern.indices) {
+            val ch = pattern[i]
+            if (escaped) { escaped = false; continue }
+            if (ch == '\\') { escaped = true; continue }
+            if (inClass) { if (ch == ']') inClass = false; continue }
+            when (ch) {
+                '[' -> inClass = true
+                '(' -> { groupHasQuantifier.addLast(curHasQuant); curHasQuant = false }
+                ')' -> {
+                    val innerQuant = curHasQuant
+                    val prevQuant = groupHasQuantifier.removeLastOrNull() ?: false
+                    val next = pattern.getOrNull(i + 1)
+                    if (innerQuant && (next == '+' || next == '*' || next == '{')) return true
+                    curHasQuant = prevQuant || innerQuant
+                }
+                '+', '*', '{' -> curHasQuant = true
+            }
+        }
+        return false
+    }
+
     private fun compileSafeRegex(pattern: String, caseSensitive: Boolean): Regex? {
-        if (pattern.length > 512) return null
+        if (pattern.length > 512 || hasNestedQuantifier(pattern)) return null
         val opts = if (caseSensitive) emptySet() else setOf(RegexOption.IGNORE_CASE)
         return runCatching { Regex(pattern, opts) }.getOrNull()
     }

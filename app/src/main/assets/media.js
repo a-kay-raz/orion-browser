@@ -9,16 +9,22 @@
   if (!bridge) return;
   var last = null;
 
-  // Background play: pages that pause when they think nobody's looking (YouTube) keep playing.
+  // Background play: only spoof visibility/focus while media is actively playing or popped out.
   try {
     if (bridge.bg && bridge.bg()) {
-      Object.defineProperty(Document.prototype, 'hidden', { get: function () { return false; }, configurable: true });
-      Object.defineProperty(Document.prototype, 'visibilityState', { get: function () { return 'visible'; }, configurable: true });
-      Object.defineProperty(Document.prototype, 'webkitHidden', { get: function () { return false; }, configurable: true });
-      Object.defineProperty(Document.prototype, 'webkitVisibilityState', { get: function () { return 'visible'; }, configurable: true });
-      Document.prototype.hasFocus = function () { return true; };
-      ['visibilitychange', 'webkitvisibilitychange'].forEach(function (t) { document.addEventListener(t, function (e) { e.stopImmediatePropagation(); }, true); });
-      ['blur', 'pagehide', 'freeze'].forEach(function (t) { window.addEventListener(t, function (e) { if (e.target === window || e.target === document) e.stopImmediatePropagation(); }, true); });
+      var origHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'hidden');
+      var origVis = Object.getOwnPropertyDescriptor(Document.prototype, 'visibilityState');
+      var origWHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitHidden');
+      var origWVis = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitVisibilityState');
+      var origHasFocus = Document.prototype.hasFocus;
+      var activeMedia = function () { return Boolean(popped) || anyPlaying(); };
+      Object.defineProperty(Document.prototype, 'hidden', { get: function () { return activeMedia() ? false : (origHidden && origHidden.get ? origHidden.get.call(this) : false); }, configurable: true });
+      Object.defineProperty(Document.prototype, 'visibilityState', { get: function () { return activeMedia() ? 'visible' : (origVis && origVis.get ? origVis.get.call(this) : 'visible'); }, configurable: true });
+      Object.defineProperty(Document.prototype, 'webkitHidden', { get: function () { return activeMedia() ? false : (origWHidden && origWHidden.get ? origWHidden.get.call(this) : false); }, configurable: true });
+      Object.defineProperty(Document.prototype, 'webkitVisibilityState', { get: function () { return activeMedia() ? 'visible' : (origWVis && origWVis.get ? origWVis.get.call(this) : 'visible'); }, configurable: true });
+      Document.prototype.hasFocus = function () { return activeMedia() ? true : origHasFocus.call(this); };
+      ['visibilitychange', 'webkitvisibilitychange'].forEach(function (t) { document.addEventListener(t, function (e) { if (activeMedia()) e.stopImmediatePropagation(); }, true); });
+      ['blur', 'pagehide', 'freeze'].forEach(function (t) { window.addEventListener(t, function (e) { if (activeMedia() && (e.target === window || e.target === document)) e.stopImmediatePropagation(); }, true); });
     }
   } catch (_) {}
 

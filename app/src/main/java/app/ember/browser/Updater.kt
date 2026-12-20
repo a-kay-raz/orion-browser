@@ -20,6 +20,8 @@ import org.json.JSONObject
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
+import java.security.MessageDigest
+import java.util.Locale
 
 /**
  * Updates from GitHub releases (no server needed): the latest release's tag is compared with the
@@ -33,7 +35,10 @@ object Updater {
     private const val JOB_ID = 4201
     private const val NOTIFY_ID = 4202
 
-    data class Release(val version: String, val notes: String, val apkUrl: String, val size: Long)
+    data class Release(val version: String, val notes: String, val apkUrl: String, val size: Long, val sha256: String? = null)
+
+    private fun sanitizeVersion(raw: String): String =
+        raw.removePrefix("v").replace(Regex("[^A-Za-z0-9._+-]"), "").replace("..", ".")
 
     fun installedVersion(c: Context): String =
         runCatching { c.packageManager.getPackageInfo(c.packageName, 0).versionName }.getOrNull() ?: "0"
@@ -79,8 +84,8 @@ object Updater {
         conn.setRequestProperty("User-Agent", "OSIRIS-Updater")
         val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
         Prefs.lastUpdateCheck = System.currentTimeMillis()
-        val version = o.getString("tag_name").removePrefix("v")
-        if (!isNewer(version, installedVersion(c))) return null
+        val version = sanitizeVersion(o.getString("tag_name"))
+        if (version.isEmpty() || !isNewer(version, installedVersion(c))) return null
         val assets = o.getJSONArray("assets")
         val names = (0 until assets.length()).map { assets.getJSONObject(it) }
         // the APK built for this CPU, else the universal one
@@ -88,33 +93,101 @@ object Updater {
         val pick = names.firstOrNull { it.getString("name").contains(abi) && it.getString("name").endsWith(".apk") }
             ?: names.firstOrNull { it.getString("name").contains("universal") }
             ?: return null
-        Release(version, o.optString("body"), pick.getString("browser_download_url"), pick.optLong("size"))
+        val apkUrl = pick.getString("browser_download_url")
+        if (!apkUrl.startsWith("https://", ignoreCase = true)) return null
+        val digest = pick.optString("digest").takeIf { it.startsWith("sha256:", ignoreCase = true) }
+            ?.substringAfter(':')?.lowercase(Locale.US)?.takeIf { it.length == 64 }
+        Release(version, o.optString("body"), apkUrl, pick.optLong("size"), digest)
         }.getOrNull()
     }
 
-    /** Download into the cache. progress: 0..1. Blocking. */
+    /** Download into the cache and verify HTTPS, HTTP 200, optional SHA-256, and matching signing cert. Blocking. */
     fun download(c: Context, r: Release, progress: (Float) -> Unit): File? = runCatching {
+        val safeVersion = sanitizeVersion(r.version)
+        if (safeVersion.isEmpty()) return@runCatching null
+        if (!r.apkUrl.startsWith("https://", ignoreCase = true)) return@runCatching null
         val dir = File(c.cacheDir, "updates").apply { mkdirs() }
         dir.listFiles()?.forEach { it.delete() }
-        val out = File(dir, "orion-${r.version}.apk")
-        val conn = URL(r.apkUrl).openConnection() as HttpURLConnection
-        conn.instanceFollowRedirects = true
-        conn.connectTimeout = 10000; conn.readTimeout = 20000
-        conn.setRequestProperty("User-Agent", "OSIRIS-Updater")
-        val total = conn.contentLengthLong.takeIf { it > 0 } ?: r.size
-        conn.inputStream.use { input ->
-            out.outputStream().use { o ->
-                val buf = ByteArray(64 * 1024); var done = 0L; var last = 0L
-                while (true) {
-                    val n = input.read(buf); if (n < 0) break
-                    o.write(buf, 0, n); done += n
-                    if (total > 0 && done - last > 64 * 1024) { last = done; progress(done.toFloat() / total) }
+        val out = File(dir, "orion-$safeVersion.apk")
+        var currentUrl = URL(r.apkUrl)
+        var conn: HttpURLConnection? = null
+        try {
+            var hops = 0
+            while (true) {
+                if (!currentUrl.protocol.equals("https", ignoreCase = true)) return@runCatching null
+                val next = (currentUrl.openConnection() as HttpURLConnection).apply {
+                    instanceFollowRedirects = false
+                    connectTimeout = 10000
+                    readTimeout = 20000
+                    setRequestProperty("User-Agent", "OSIRIS-Updater")
+                }
+                val code = next.responseCode
+                if (code in 300..399) {
+                    val loc = next.getHeaderField("Location")
+                    next.disconnect()
+                    if (loc.isNullOrBlank() || ++hops > 5) return@runCatching null
+                    val target = URL(currentUrl, loc)
+                    if (!target.protocol.equals("https", ignoreCase = true)) return@runCatching null
+                    currentUrl = target
+                    continue
+                }
+                conn = next
+                if (code != HttpURLConnection.HTTP_OK) return@runCatching null
+                break
+            }
+            val total = conn.contentLengthLong.takeIf { it > 0 } ?: r.size
+            val md = MessageDigest.getInstance("SHA-256")
+            conn.inputStream.use { input ->
+                out.outputStream().use { o ->
+                    val buf = ByteArray(64 * 1024); var done = 0L; var last = 0L
+                    while (true) {
+                        val n = input.read(buf); if (n < 0) break
+                        o.write(buf, 0, n); md.update(buf, 0, n); done += n
+                        if (total > 0 && done - last > 64 * 1024) { last = done; progress(done.toFloat() / total) }
+                    }
                 }
             }
+            val gotHex = md.digest().joinToString("") { "%02x".format(it) }
+            if (r.sha256 != null && !MessageDigest.isEqual(gotHex.toByteArray(Charsets.US_ASCII), r.sha256.toByteArray(Charsets.US_ASCII))) {
+                out.delete()
+                return@runCatching null
+            }
+            if (!verifyApkMatchesInstalled(c, out)) {
+                out.delete()
+                return@runCatching null
+            }
+            progress(1f)
+            out
+        } finally {
+            conn?.disconnect()
         }
-        progress(1f)
-        out
     }.getOrNull()
+
+    @Suppress("DEPRECATION")
+    private fun certDigests(pm: PackageManager, pkgInfo: android.content.pm.PackageInfo?): Set<String> {
+        if (pkgInfo == null) return emptySet()
+        val sigs = if (Build.VERSION.SDK_INT >= 28) {
+            val si = pkgInfo.signingInfo ?: return emptySet()
+            if (si.hasMultipleSigners()) si.apkContentsSigners else si.signingCertificateHistory
+        } else {
+            pkgInfo.signatures
+        } ?: return emptySet()
+        return sigs.mapTo(HashSet()) { sig ->
+            MessageDigest.getInstance("SHA-256").digest(sig.toByteArray()).joinToString("") { "%02x".format(it) }
+        }
+    }
+
+    @Suppress("DEPRECATION")
+    private fun verifyApkMatchesInstalled(c: Context, apk: File): Boolean {
+        val pm = c.packageManager
+        val flags = if (Build.VERSION.SDK_INT >= 28) PackageManager.GET_SIGNING_CERTIFICATES else PackageManager.GET_SIGNATURES
+        val installed = runCatching { pm.getPackageInfo(c.packageName, flags) }.getOrNull() ?: return false
+        val archive = runCatching { pm.getPackageArchiveInfo(apk.absolutePath, flags) }.getOrNull() ?: return false
+        if (archive.packageName != c.packageName) return false
+        val expected = certDigests(pm, installed)
+        val actual = certDigests(pm, archive)
+        return expected.isNotEmpty() && actual.isNotEmpty() && expected.any { it in actual }
+    }
 
     /** Hand the APK to Android's installer (asks once to allow installs from Orion). */
     fun install(c: Context, apk: File) {

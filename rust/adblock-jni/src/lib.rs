@@ -4,6 +4,7 @@
 //! Engines are passed to Kotlin as opaque `jlong` handles (Box<Engine> pointers).
 
 use std::collections::HashSet;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 use adblock::lists::{FilterSet, ParseOptions};
 use adblock::resources::{PermissionMask, Resource};
@@ -34,27 +35,50 @@ fn jstr(env: &mut JNIEnv, s: &JString) -> String {
     if s.is_null() {
         return String::new();
     }
-    env.get_string(s).map(|s| s.into()).unwrap_or_default()
+    match env.get_string(s) {
+        Ok(val) => val.into(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            String::new()
+        }
+    }
 }
 
 fn jstr_array(env: &mut JNIEnv, arr: &JObjectArray) -> Vec<String> {
     if arr.is_null() {
         return Vec::new();
     }
-    let len = env.get_array_length(arr).unwrap_or(0);
+    let len = match env.get_array_length(arr) {
+        Ok(l) => l.max(0),
+        Err(_) => {
+            let _ = env.exception_clear();
+            return Vec::new();
+        }
+    };
     let mut out = Vec::with_capacity(len as usize);
     for i in 0..len {
-        if let Ok(obj) = env.get_object_array_element(arr, i) {
-            let js = JString::from(obj);
-            out.push(jstr(env, &js));
-            let _ = env.delete_local_ref(js);
+        match env.get_object_array_element(arr, i) {
+            Ok(obj) => {
+                let js = JString::from(obj);
+                out.push(jstr(env, &js));
+                let _ = env.delete_local_ref(js);
+            }
+            Err(_) => {
+                let _ = env.exception_clear();
+            }
         }
     }
     out
 }
 
 fn new_jstring(env: &mut JNIEnv, s: &str) -> jstring {
-    env.new_string(s).map(|s| s.into_raw()).unwrap_or(std::ptr::null_mut())
+    match env.new_string(s) {
+        Ok(val) => val.into_raw(),
+        Err(_) => {
+            let _ = env.exception_clear();
+            std::ptr::null_mut()
+        }
+    }
 }
 
 /// Build an engine from the text of several filter lists. `trusted[i]` marks lists from uBlock
@@ -66,25 +90,34 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_createFromLi
     lists: JObjectArray,
     trusted: JBooleanArray,
 ) -> jlong {
-    let lists = jstr_array(&mut env, &lists);
-    let mut flags = vec![0u8; lists.len()];
-    if !trusted.is_null() {
-        let t_len = env.get_array_length(&trusted).unwrap_or(0).max(0) as usize;
-        let n = flags.len().min(t_len);
-        if n > 0 && env.get_boolean_array_region(&trusted, 0, &mut flags[..n]).is_err() {
-            let _ = env.exception_clear();
-            flags[..n].fill(0);
+    catch_unwind(AssertUnwindSafe(|| {
+        let lists = jstr_array(&mut env, &lists);
+        let mut flags = vec![0u8; lists.len()];
+        if !trusted.is_null() {
+            let t_len = match env.get_array_length(&trusted) {
+                Ok(l) => l.max(0) as usize,
+                Err(_) => {
+                    let _ = env.exception_clear();
+                    0
+                }
+            };
+            let n = flags.len().min(t_len);
+            if n > 0 && env.get_boolean_array_region(&trusted, 0, &mut flags[..n]).is_err() {
+                let _ = env.exception_clear();
+                flags[..n].fill(0);
+            }
         }
-    }
-    let mut fs = FilterSet::new(false);
-    for (i, l) in lists.into_iter().enumerate() {
-        let mut opts = ParseOptions::default();
-        if flags.get(i).copied().unwrap_or(0) != 0 {
-            opts.permissions = PermissionMask::from_bits(TRUSTED);
+        let mut fs = FilterSet::new(false);
+        for (i, l) in lists.into_iter().enumerate() {
+            let mut opts = ParseOptions::default();
+            if flags.get(i).copied().unwrap_or(0) != 0 {
+                opts.permissions = PermissionMask::from_bits(TRUSTED);
+            }
+            fs.add_filter_list(l, opts);
         }
-        fs.add_filter_list(l, opts);
-    }
-    Box::into_raw(Box::new(Engine::new_with_filter_set(fs))) as jlong
+        Box::into_raw(Box::new(Engine::new_with_filter_set(fs))) as jlong
+    }))
+    .unwrap_or(0)
 }
 
 /// Load scriptlet / redirect resources (JSON array of adblock `Resource`s). Must be called before
@@ -96,49 +129,69 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_useResources
     h: jlong,
     json: JString,
 ) -> jint {
-    if h == 0 {
-        return -1;
-    }
-    let json = jstr(&mut env, &json);
-    let Ok(res) = serde_json::from_str::<Vec<Resource>>(&json) else {
-        return -1;
-    };
-    let n = res.len() as jint;
-    let e = unsafe { &mut *(h as *mut Engine) };
-    e.use_resources(res);
-    n
+    catch_unwind(AssertUnwindSafe(|| {
+        if h == 0 {
+            return -1;
+        }
+        let json = jstr(&mut env, &json);
+        let Ok(res) = serde_json::from_str::<Vec<Resource>>(&json) else {
+            return -1;
+        };
+        let n = res.len() as jint;
+        let e = unsafe { &mut *(h as *mut Engine) };
+        e.use_resources(res);
+        n
+    }))
+    .unwrap_or(-1)
 }
 
 /// Load an engine from bytes produced by `serialize`. Returns 0 on failure.
 #[no_mangle]
 pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_deserialize(
-    env: JNIEnv,
+    mut env: JNIEnv,
     _c: JClass,
     data: JByteArray,
 ) -> jlong {
-    let bytes = match env.convert_byte_array(&data) {
-        Ok(b) => b,
-        Err(_) => return 0,
-    };
-    let mut e = Engine::new_with_filter_set(FilterSet::new(false));
-    match e.deserialize(&bytes) {
-        Ok(()) => Box::into_raw(Box::new(e)) as jlong,
-        Err(_) => 0,
-    }
+    catch_unwind(AssertUnwindSafe(|| {
+        if data.is_null() {
+            return 0;
+        }
+        let bytes = match env.convert_byte_array(&data) {
+            Ok(b) => b,
+            Err(_) => {
+                let _ = env.exception_clear();
+                return 0;
+            }
+        };
+        let mut e = Engine::new_with_filter_set(FilterSet::new(false));
+        match e.deserialize(&bytes) {
+            Ok(()) => Box::into_raw(Box::new(e)) as jlong,
+            Err(_) => 0,
+        }
+    }))
+    .unwrap_or(0)
 }
 
 #[no_mangle]
 pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_serialize<'a>(
-    env: JNIEnv<'a>,
+    mut env: JNIEnv<'a>,
     _c: JClass,
     h: jlong,
 ) -> JByteArray<'a> {
-    let Some(e) = engine(h) else {
-        return JByteArray::default();
-    };
-    let data = e.serialize();
-    env.byte_array_from_slice(&data)
-        .unwrap_or_else(|_| JByteArray::default())
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(e) = engine(h) else {
+            return JByteArray::default();
+        };
+        let data = e.serialize();
+        match env.byte_array_from_slice(&data) {
+            Ok(arr) => arr,
+            Err(_) => {
+                let _ = env.exception_clear();
+                JByteArray::default()
+            }
+        }
+    }))
+    .unwrap_or_else(|_| JByteArray::default())
 }
 
 #[no_mangle]
@@ -147,9 +200,11 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_destroy(
     _c: JClass,
     h: jlong,
 ) {
-    if h != 0 {
-        unsafe { drop(Box::from_raw(h as *mut Engine)) };
-    }
+    let _ = catch_unwind(AssertUnwindSafe(|| {
+        if h != 0 {
+            unsafe { drop(Box::from_raw(h as *mut Engine)) };
+        }
+    }));
 }
 
 /// Network check. Returns null = allow, "" = block, or a `data:` URL to serve instead
@@ -164,23 +219,26 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_check(
     rtype: JString,
     method: JString,
 ) -> jstring {
-    let Some(e) = engine(h) else { return std::ptr::null_mut() };
-    let url = jstr(&mut env, &url);
-    let source = jstr(&mut env, &source);
-    let rtype = jstr(&mut env, &rtype);
-    let method = jstr(&mut env, &method);
-    let m = if method.is_empty() { "GET" } else { method.as_str() };
-    let Ok(req) = Request::new(&url, &source, &rtype, m) else {
-        return std::ptr::null_mut();
-    };
-    let r = e.check_network_request(&req);
-    if let Some(redirect) = r.redirect {
-        return new_jstring(&mut env, &redirect);
-    }
-    if r.filter.is_some() && r.exception.is_none() {
-        return new_jstring(&mut env, "");
-    }
-    std::ptr::null_mut()
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(e) = engine(h) else { return std::ptr::null_mut() };
+        let url = jstr(&mut env, &url);
+        let source = jstr(&mut env, &source);
+        let rtype = jstr(&mut env, &rtype);
+        let method = jstr(&mut env, &method);
+        let m = if method.is_empty() { "GET" } else { method.as_str() };
+        let Ok(req) = Request::new(&url, &source, &rtype, m) else {
+            return std::ptr::null_mut();
+        };
+        let r = e.check_network_request(&req);
+        if let Some(redirect) = r.redirect {
+            return new_jstring(&mut env, &redirect);
+        }
+        if r.filter.is_some() && r.exception.is_none() {
+            return new_jstring(&mut env, "");
+        }
+        std::ptr::null_mut()
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Cosmetic resources for a page URL as JSON:
@@ -192,19 +250,22 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_cosmetic(
     h: jlong,
     url: JString,
 ) -> jstring {
-    let Some(e) = engine(h) else {
-        return new_jstring(&mut env, "{}");
-    };
-    let url = jstr(&mut env, &url);
-    let r = e.url_cosmetic_resources(&url);
-    let json = serde_json::json!({
-        "hide": r.hide_selectors,
-        "exceptions": r.exceptions,
-        "generichide": r.generichide,
-        "script": r.injected_script,
-        "procedural": r.procedural_actions,
-    });
-    new_jstring(&mut env, &json.to_string())
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(e) = engine(h) else {
+            return new_jstring(&mut env, "{}");
+        };
+        let url = jstr(&mut env, &url);
+        let r = e.url_cosmetic_resources(&url);
+        let json = serde_json::json!({
+            "hide": r.hide_selectors,
+            "exceptions": r.exceptions,
+            "generichide": r.generichide,
+            "script": r.injected_script,
+            "procedural": r.procedural_actions,
+        });
+        new_jstring(&mut env, &json.to_string())
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 /// Generic hide selectors for the classes / ids seen on a page. Returns a JSON array.
@@ -217,14 +278,17 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_hiddenClassI
     ids: JObjectArray,
     exceptions: JObjectArray,
 ) -> jstring {
-    let Some(e) = engine(h) else {
-        return new_jstring(&mut env, "[]");
-    };
-    let classes = jstr_array(&mut env, &classes);
-    let ids = jstr_array(&mut env, &ids);
-    let exceptions: HashSet<String> = jstr_array(&mut env, &exceptions).into_iter().collect();
-    let sel = e.hidden_class_id_selectors(&classes, &ids, &exceptions);
-    new_jstring(&mut env, &serde_json::to_string(&sel).unwrap_or_else(|_| "[]".into()))
+    catch_unwind(AssertUnwindSafe(|| {
+        let Some(e) = engine(h) else {
+            return new_jstring(&mut env, "[]");
+        };
+        let classes = jstr_array(&mut env, &classes);
+        let ids = jstr_array(&mut env, &ids);
+        let exceptions: HashSet<String> = jstr_array(&mut env, &exceptions).into_iter().collect();
+        let sel = e.hidden_class_id_selectors(&classes, &ids, &exceptions);
+        new_jstring(&mut env, &serde_json::to_string(&sel).unwrap_or_else(|_| "[]".into()))
+    }))
+    .unwrap_or(std::ptr::null_mut())
 }
 
 #[cfg(test)]

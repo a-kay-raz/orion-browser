@@ -31,9 +31,12 @@ class MediaService : Service() {
         private var session: MediaSession? = null
         private var title = ""; private var site = ""; private var playing = false; private var art: Bitmap? = null
         private var running = false
+        private var fgStarted = false
+        private var stopRequested = false
 
         fun update(c: Context, title: String, site: String, playing: Boolean, art: Bitmap?) {
             this.title = title; this.site = site; this.playing = playing; this.art = art
+            stopRequested = false
             val s = session ?: MediaSession(c.applicationContext, "orion").also { s ->
                 session = s
                 s.setCallback(object : MediaSession.Callback() {
@@ -56,15 +59,33 @@ class MediaService : Service() {
                 .build())
             s.isActive = true
             if (!running) {
-                if (runCatching { c.startForegroundService(Intent(c, MediaService::class.java)) }.isSuccess) running = true
+                if (runCatching { c.startForegroundService(Intent(c, MediaService::class.java)) }.isSuccess) {
+                    running = true
+                    fgStarted = false
+                }
             } else c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
         }
 
         fun stop(c: Context) {
-            session?.let { it.isActive = false; it.release() }; session = null
-            if (running) { running = false; c.stopService(Intent(c, MediaService::class.java)) }
+            releaseSession()
+            if (running) {
+                if (fgStarted) {
+                    running = false
+                    fgStarted = false
+                    stopRequested = false
+                    runCatching { c.stopService(Intent(c, MediaService::class.java)) }
+                } else {
+                    // Defer stop until onStartCommand() promotes the service to foreground (Android 12-15 rule).
+                    stopRequested = true
+                }
+            }
             art = null; title = ""; site = ""; playing = false
             c.getSystemService(NotificationManager::class.java).cancel(ID)
+        }
+
+        private fun releaseSession() {
+            session?.let { it.isActive = false; it.release() }
+            session = null
         }
 
         private fun build(c: Context): Notification {
@@ -91,16 +112,41 @@ class MediaService : Service() {
         }
     }
 
+    private var startedForeground = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         val n = build(this)
-        if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
-        else startForeground(ID, n)
+        val ok = runCatching {
+            if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
+            else startForeground(ID, n)
+        }.isSuccess
+        if (!ok) {
+            running = false
+            fgStarted = false
+            stopRequested = false
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
+        startedForeground = true
+        fgStarted = true
+        if (stopRequested) {
+            running = false
+            fgStarted = false
+            stopRequested = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         intent?.action?.let { onAction?.invoke(it) }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
         running = false
+        fgStarted = false
+        stopRequested = false
+        startedForeground = false
+        releaseSession()
         super.onDestroy()
     }
 

@@ -349,8 +349,9 @@ object WebExtPkg {
             val path = cleanRelPath(str(rs["path"])) ?: continue
             val enabled = rs["enabled"] != false
             dnrRulesets += DnrRuleset(id = id, enabled = enabled, path = path)
-            val rf = File(pkgDir, path)
-            if (rf.isFile) {
+            val pkgCanon = pkgDir.canonicalFile
+            val rf = File(pkgCanon, path).canonicalFile
+            if (rf.path.startsWith(pkgCanon.path + File.separator) && rf.isFile && rf.length() <= WebExtDnr.MAX_JSON_BYTES) {
                 val rules = runCatching { MiniJson.parse(stripBom(rf.readText(Charsets.UTF_8))) as? List<*> }.getOrNull()
                 for (r in rules.orEmpty()) {
                     val actMap = (r as? Map<*, *>)?.get("action") as? Map<*, *>
@@ -602,7 +603,7 @@ object WebExtPkg {
     private fun cleanRelPath(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val p = raw.trim().replace('\\', '/').trimStart('/')
-        if (p.isEmpty() || '\u0000' in p || p.split('/').any { it == ".." }) return null
+        if (p.isEmpty() || '\u0000' in p || p.any { it == '"' || it == '\'' || it == '<' || it == '>' || it == '&' } || p.split('/').any { it == ".." }) return null
         return p
     }
 

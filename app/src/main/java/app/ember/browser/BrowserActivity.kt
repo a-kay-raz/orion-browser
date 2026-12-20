@@ -148,6 +148,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var insetTop = 0
     private var insetBottom = 0
     private var insetNav = 0
+    private var insetLeft = 0
+    private var insetRight = 0
 
     // =================================================================== lifecycle
 
@@ -232,12 +234,25 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             arr
         }
         app.ember.browser.ext.Extensions.onWxTabCreate = { url ->
-            var created: org.json.JSONObject? = null
-            runOnUiThread {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
                 val nt = openTab(url, parent = current, incognito = current?.incognito == true, select = true)
-                created = org.json.JSONObject().put("id", nt.id).put("url", nt.url).put("active", true)
+                org.json.JSONObject().put("id", nt.id).put("url", nt.url).put("active", true)
+            } else {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var created: org.json.JSONObject? = null
+                runOnUiThread {
+                    try {
+                        if (!isFinishing && !isDestroyed) {
+                            val nt = openTab(url, parent = current, incognito = current?.incognito == true, select = true)
+                            created = org.json.JSONObject().put("id", nt.id).put("url", nt.url).put("active", true)
+                        }
+                    } finally {
+                        latch.countDown()
+                    }
+                }
+                latch.await(3L, java.util.concurrent.TimeUnit.SECONDS)
+                created ?: org.json.JSONObject().put("url", url)
             }
-            created ?: org.json.JSONObject().put("url", url)
         }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
@@ -386,6 +401,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val n = sessionBlocked.getAndSet(0)
         if (n > 0) Prefs.totalBlocked += n
         CookieManager.getInstance().flush()
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager.flush() }
+        }
     }
 
     // In the background (screen off, another app), playing media is held: the page can't pause it
@@ -453,30 +471,38 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val ime = insets.getInsets(WindowInsets.Type.ime())
                 // full screen hides the status bar, but pages still keep clear of the camera hole
                 val cut = insets.getInsets(WindowInsets.Type.displayCutout())
-                applyInsets(max(bars.top, cut.top), max(bars.bottom, ime.bottom), bars.bottom)
-                // the pill sits right on the keyboard: a page's bottom bar is hidden under it anyway
                 val kb = ime.bottom > bars.bottom
                 if (kb != imeOpen) { imeOpen = kb; updateLift() }
+                applyInsets(max(bars.top, cut.top), max(bars.bottom, ime.bottom), bars.bottom, max(bars.left, cut.left), max(bars.right, cut.right))
                 insets
             }
         } else {
             // Android 8-10: the system already places us below the status bar and resizes for the keyboard.
-            root.post { applyInsets(0, 0, 0) }
+            root.post { applyInsets(0, 0, 0, 0, 0) }
         }
-        // Root height is only known after layout: recompute the island's available height then.
-        root.addOnLayoutChangeListener { _, _, t, _, b, _, ot, _, ob -> if (b - t != ob - ot) applyInsets(insetTop, insetBottom, insetNav) }
+        // Root size is only known after layout: recompute the island's available height on width or height changes.
+        root.addOnLayoutChangeListener { _, l, t, r, b, ol, ot, or, ob ->
+            if (b - t != ob - ot || r - l != or - ol) applyInsets(insetTop, insetBottom, insetNav, insetLeft, insetRight)
+        }
     }
 
-    private fun applyInsets(top: Int, bottom: Int, nav: Int) {
-        insetTop = top; insetBottom = bottom; insetNav = nav
-        // + barInsetPx: settle mode (see updateLift) reserves the site bar's height below the
-        // web content, so the page itself sits above the pill instead of the pill jumping over it.
-        swipe.setPadding(0, top, 0, bottom + barInsetPx)
+    private fun applyInsets(top: Int, bottom: Int, nav: Int, left: Int = insetLeft, right: Int = insetRight) {
+        insetTop = top; insetBottom = bottom; insetNav = nav; insetLeft = left; insetRight = right
+        // Avoid resizing the WebView on every IME animation frame; reserve nav + barInsetPx when keyboard is open
+        // unless IME is fully closed (island lifts above the keyboard either way).
+        val swipeBottom = if (imeOpen) bottom else nav + barInsetPx
+        if (swipe.paddingLeft != left || swipe.paddingTop != top || swipe.paddingRight != right || swipe.paddingBottom != swipeBottom) {
+            swipe.setPadding(left, top, right, swipeBottom)
+        }
         val lp = island.layoutParams as FrameLayout.LayoutParams
         val m = bottom + dp(12)
-        if (lp.bottomMargin != m) { lp.bottomMargin = m; island.layoutParams = lp }
+        if (lp.bottomMargin != m || lp.leftMargin != left || lp.rightMargin != right) {
+            lp.bottomMargin = m; lp.leftMargin = left; lp.rightMargin = right
+            island.layoutParams = lp
+        }
         island.setAvailableHeight(root.height - top - m - dp(16))
         wallet.setInsets(top, nav)
+        peek?.updateInsets(top, nav, left, right)
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
@@ -1196,7 +1222,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
         w.onResume()
         island.setReading(false)
-        if (island.face == Face.FIND) island.rest()
+        swipe.isRefreshing = false
+        if (island.face == Face.FIND || island.face == Face.SHIELD || island.face == Face.ACTIONS) island.rest()
         updateIsland()
         updateLift()
         if (t.isHome) w.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
@@ -1313,7 +1340,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         w.settings.apply {
             javaScriptEnabled = true
-            domStorageEnabled = true
+            domStorageEnabled = !t.incognito || WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
             mediaPlaybackRequiresUserGesture = true
             setSupportZoom(true)
             builtInZoomControls = true
@@ -1343,7 +1370,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.addJavascriptInterface(MediaBridge(t), PageScripts.MEDIA)
         w.addJavascriptInterface(ScrollBridge(t), PageScripts.SCROLL)
         w.addJavascriptInterface(FocusBridge(t), PageScripts.FOCUS)
-        w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
+        if (t.url == HOME_URL) w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         if (docStartScripts) {
             WebViewCompat.addDocumentStartJavaScript(w, PageScripts.main, setOf("*"))
             if (Palette.theme == app.ember.browser.ui.Theme.PAPER) WebViewCompat.addDocumentStartJavaScript(w, PageScripts.paper, setOf("*"))
@@ -1382,7 +1409,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.setOnLongClickListener { onLongPress(t, w) }
         w.setFindListener { active, count, done -> if (done) island.setFindCount(if (count == 0) "0/0" else "${active + 1}/$count") }
         w.setOnScrollChangeListener { _, _, y, _, oldY -> onPageScroll(t, w, y, oldY) }
-        CookieManager.getInstance().setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
+        val cm = if (t.incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+                ?: CookieManager.getInstance()
+        } else {
+            CookieManager.getInstance()
+        }
+        cm.setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
         w.setBackgroundColor(Kit.Colors(this).bg)
         t.webView = w
         val saved = t.saved
@@ -1517,7 +1550,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val w = t.webView ?: return
         if (t.reader) { t.reader = false; w.reload(); return }
         val js = assets.open("reader.js").bufferedReader().use { it.readText() }
-        w.evaluateJavascript(js) { r ->
+        val theme = Palette.theme.name.lowercase()
+        w.evaluateJavascript("window.__emberReaderTheme='$theme';$js") { r ->
             if (r == "true") { t.reader = true; island.flash("📖 " + if (t.readMinutes > 0) "${t.readMinutes} min read" else "Reader view") }
             else island.flash("No article found on this page")
         }
@@ -1564,8 +1598,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Hosts whose https timed out this session (not saved: could have been a slow network). */
     private val sessionHttp = HashSet<String>()
 
-    /** Hosts the user chose "Proceed anyway" for after a certificate error (this session only). */
+    /** SSL error exceptions chosen via "Proceed anyway" (session only, scoped by origin+port, mode, error, cert SHA-256). */
     private val sslBypassHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    private fun sslCertSha256(error: SslError): String = runCatching {
+        val cert = error.certificate?.x509Certificate ?: return@runCatching "no-cert"
+        java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
+    }.getOrDefault("no-cert")
+
+    private fun sslBypassKey(errUrl: String, incognito: Boolean, error: SslError): String? {
+        val u = runCatching { Uri.parse(errUrl) }.getOrNull() ?: return null
+        val host = u.host?.lowercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
+        val scheme = u.scheme?.lowercase(java.util.Locale.US) ?: "https"
+        val port = if (u.port > 0) u.port else if (scheme == "http") 80 else 443
+        return "${if (incognito) "i" else "n"}|$scheme|$host|$port|${error.primaryError}|${sslCertSha256(error)}"
+    }
 
     /** Same document? Compares scheme/host/path (query and fragment can differ across redirects). */
     private fun sslSameUrl(a: String?, b: String?): Boolean {
@@ -1595,7 +1642,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // Like Chrome: a secure version that hasn't shown anything after 5 s probably doesn't exist
         // (port 443 silently dropped). Fall back, but don't remember it: it may be a slow network.
         main.postDelayed({
-            if (t.upgradedHost == host && Uri.parse(t.pageUrl ?: "").host == host) t.webView?.let { httpsFailed(t, it, t.pageUrl!!, remember = false) }
+            val cur = t.pageUrl ?: return@postDelayed
+            if (t.upgradedHost == host && Uri.parse(cur).host == host) t.webView?.let { httpsFailed(t, it, cur, remember = false) }
         }, 5000)
         return https
     }
@@ -1606,7 +1654,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val host = u.host ?: return false
         if (u.scheme != "https" || t.upgradedHost != host) return false
         t.upgradedHost = null
-        if (remember) Prefs.setHttpOnly(host) else sessionHttp += host
+        if (remember && !t.incognito) Prefs.setHttpOnly(host) else sessionHttp += host
         view.stopLoading()
         view.loadUrl("http://" + url.substring(8))
         if (t === current) island.flash("⚠ ${host.removePrefix("www.")} has no secure version")
@@ -1636,7 +1684,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val h = Uri.parse(u).host
         applyDesktop(t, Prefs.isDesktopFor(h), h)
         w.settings.textZoom = Prefs.textZoomFor(h)
-        t.url = u; t.pageUrl = u
+        t.url = u; t.pageUrl = u; t.mainNavUrl = u
+        if (u == HOME_URL) w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
+        else w.removeJavascriptInterface(PageScripts.HOME)
         t.fresh = true; t.backedHome = false
         w.loadUrl(u)
         if (t === current) updateIsland()
@@ -1726,24 +1776,50 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         return "https://i.ytimg.com/vi/$id/mqdefault.jpg"
     }
 
+    private fun runIo(task: () -> Unit) {
+        if (isDestroyed || io.isShutdown) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
+
+    private fun readBounded(inp: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = inp.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** Fetch the page picture, small: it only fills a 54×30 dp tile. */
     private fun loadArt(t: Tab, url: String) {
         t.artUrl = url
-        io.execute {
+        runIo {
             val bmp = runCatching {
                 val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                c.connectTimeout = 5000; c.readTimeout = 6000
-                c.setRequestProperty("User-Agent", mobileUA)
-                val bytes = c.inputStream.use { it.readBytes() }
-                val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-                var s = 1; while (o.outWidth / (s * 2) >= 220) s *= 2
-                android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
-                    android.graphics.BitmapFactory.Options().apply { inSampleSize = s })
-            }.getOrNull() ?: return@execute
-            runOnUiThread {
-                if (t.artUrl == url) { t.art = bmp; if (t === current) updateIsland(); if (t === mediaTab) updateMediaIsland() }
-            }
+                try {
+                    c.connectTimeout = 5000; c.readTimeout = 6000
+                    c.setRequestProperty("User-Agent", mobileUA)
+                    val ct = c.contentType?.lowercase().orEmpty()
+                    if (ct.isNotEmpty() && !ct.startsWith("image/")) return@runCatching null
+                    val bytes = c.inputStream.use { readBounded(it, 2 * 1024 * 1024) } ?: return@runCatching null
+                    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                    var s = 1; while (o.outWidth / (s * 2) >= 220) s *= 2
+                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size,
+                        android.graphics.BitmapFactory.Options().apply { inSampleSize = s })
+                } finally {
+                    c.disconnect()
+                }
+            }.getOrNull()
+            main.post { if (!isDestroyed && t.artUrl == url) { t.art = bmp; if (t === current) updateIsland(); if (t === mediaTab) updateMediaIsland() } }
         }
     }
 
@@ -1860,7 +1936,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun toast(msg: String) = island.flash(msg)
 
     private inner class HomeBridge(val t: Tab) {
-        private fun ok() = t.pageUrl == HOME_URL || t.url == HOME_URL
+        private fun ok() = t.pageUrl == HOME_URL && t.url == HOME_URL && t.mainNavUrl == HOME_URL
 
         private fun hex(c: Int) = String.format("#%06X", c and 0xFFFFFF)
 
@@ -2049,7 +2125,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             if (req.isForMainFrame && uri.scheme == "http" && req.method == "GET") {
                 // A site that redirects https back to http doesn't have a working secure version.
-                if (req.isRedirect && t.upgradedHost == uri.host) { uri.host?.let { Prefs.setHttpOnly(it) }; t.upgradedHost = null; return false }
+                if (req.isRedirect && t.upgradedHost == uri.host) {
+                    uri.host?.let { if (!t.incognito) Prefs.setHttpOnly(it) else sessionHttp += it }
+                    t.upgradedHost = null; return false
+                }
                 val up = upgrade(t, uri.toString())
                 if (up != uri.toString()) { main.post { if (t.webView === view) view.loadUrl(up) }; return true }
             }
@@ -2057,6 +2136,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 installExtensionUrl(uri.toString())
                 return true
             }
+            if (uri.scheme?.lowercase() in BLOCKED_NAV_SCHEMES) return true
             if (isWebScheme(uri.scheme)) {
                 if (req.isForMainFrame && req.method == "GET" && !req.isRedirect) {
                     app.ember.browser.ext.Extensions.dnrMainFrameRedirect(uri.toString(), t.pageUrl, t.incognito)?.let { nextUrl ->
@@ -2144,9 +2224,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val jump = t.jump
                 val parent = if (t.fresh) null else t.trail
                 if (url != t.trail) {
-                    io.execute { Db.addVisit(url, title, parent, setParent = !jump) }
+                    runIo { Db.addVisit(url, title, parent, setParent = !jump) }
                     t.trail = url
-                } else io.execute { Db.addVisit(url, title) }
+                } else runIo { Db.addVisit(url, title) }
                 t.fresh = false; t.jump = false
             }
         }
@@ -2180,6 +2260,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
             if (!req.isForMainFrame) return
             // An app link that got past shouldOverrideUrlLoading (loadUrl, some redirects): open the app, no error page.
+            if (req.url.scheme?.lowercase() in BLOCKED_NAV_SCHEMES) return
             if (!isWebScheme(req.url.scheme)) { leaveForApp(t, view, req.url.toString()); return }
             // Any failure of an upgraded page falls back to http://. Only errors that clearly mean
             // "no https here" are remembered (not being offline or a slow network).
@@ -2211,8 +2292,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             val errUrl = error.url ?: ""
             val host = runCatching { Uri.parse(errUrl).host }.getOrNull()
-            // The user already chose "Proceed anyway" for this host: accept and load.
-            if (!host.isNullOrEmpty() && host in sslBypassHosts) { handler.proceed(); return }
+            val bypassKey = sslBypassKey(errUrl, t.incognito, error)
+            // The user already chose "Proceed anyway" for this exact origin/mode/error/cert: accept and load.
+            if (bypassKey != null && bypassKey in sslBypassHosts) { handler.proceed(); return }
             handler.cancel()
             // SSL errors also fire for subresources (images/scripts/iframes on other hosts with
             // bad certificates). Those must only block that resource — never replace the page.
@@ -2228,23 +2310,32 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             errorPage(view, errUrl, "Not safe", "OSIRIS didn't open it. $what", "Go back")
             island.ask("⚠", "Not secure", "${host ?: errUrl}\n$what\n\nProceed anyway? Your connection won't be private or authenticated.", "Back", "Proceed anyway") { yes ->
                 if (yes) {
-                    host?.let { sslBypassHosts += it }
+                    bypassKey?.let { sslBypassHosts += it }
                     view.loadUrl(errUrl)
                 }
             }
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
-            val user = EditText(this@BrowserActivity).apply { hint = "Username"; setSingleLine() }
-            val pass = EditText(this@BrowserActivity).apply {
-                hint = "Password"; setSingleLine()
-                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+            var handled = false
+            val col = Kit.Colors(this@BrowserActivity)
+            val user = Kit.editText(this@BrowserActivity, "Username", color = col.ink, hintColor = col.soft).apply {
+                background = app.ember.browser.ui.rounded(col.raised, dp(18).toFloat())
+                setPadding(dp(16), 0, dp(16), 0)
             }
-            val box = LinearLayout(this@BrowserActivity).apply { orientation = LinearLayout.VERTICAL; setPadding(dp(20), 0, dp(20), 0); addView(user); addView(pass) }
-            AlertDialog.Builder(this@BrowserActivity).setTitle("Sign in to $host").setView(box)
-                .setPositiveButton("Sign in") { _, _ -> handler.proceed(user.text.toString(), pass.text.toString()) }
-                .setNegativeButton("Cancel") { _, _ -> handler.cancel() }
-                .setOnCancelListener { handler.cancel() }
+            val pass = Kit.editText(this@BrowserActivity, "Password", color = col.ink, hintColor = col.soft).apply {
+                inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+                background = app.ember.browser.ui.rounded(col.raised, dp(18).toFloat())
+                setPadding(dp(16), 0, dp(16), 0)
+            }
+            val lp = { LinearLayout.LayoutParams(-1, dp(52)).apply { setMargins(dp(16), dp(8), dp(16), 0) } }
+            Sheet(this@BrowserActivity, "Sign in to $host", realm.ifBlank { null })
+                .add(user, lp()).add(pass, lp())
+                .buttons("Cancel", "Sign in") {
+                    handled = true
+                    handler.proceed(user.text.toString(), pass.text.toString())
+                }
+                .onDismiss { if (!handled) handler.cancel() }
                 .show()
         }
     }
@@ -2260,7 +2351,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t === current) updateIsland()
             if (t === peekTab) updatePeek()
             val url = view.url
-            if (!t.incognito && url != null && title != null) io.execute { Db.updateTitle(url, title) }
+            if (!t.incognito && url != null && title != null) runIo { Db.updateTitle(url, title) }
         }
 
         override fun onReceivedIcon(view: WebView, icon: Bitmap?) {
@@ -2309,7 +2400,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
             val host = Uri.parse(origin).host ?: origin
             val decide = { ok: Boolean ->
-                if (!ok) { blockedPerms += "geo:$host"; callback.invoke(origin, false, false) }
+                if (!ok) { blockedPerms += "${if (t.incognito) "i" else "n"}:geo:$host"; callback.invoke(origin, false, false) }
                 else {
                     val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
                     if (perms.any { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
@@ -2324,7 +2415,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             when {
                 !t.incognito && Prefs.permAllowed(host, "geo") -> decide(true)
-                "geo:$host" in blockedPerms -> callback.invoke(origin, false, false)
+                "${if (t.incognito) "i" else "n"}:geo:$host" in blockedPerms -> callback.invoke(origin, false, false)
                 else -> island.ask("📍", host, "wants to know your location", "Block", "Allow", cb = decide)
             }
         }
@@ -2341,6 +2432,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         customCallback?.onCustomViewHidden(); customCallback = null
         setSystemBars(!Prefs.fullscreen)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        root.requestApplyInsets()
     }
 
     @Suppress("DEPRECATION")
@@ -2370,7 +2462,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     // =================================================================== external apps & intents
 
-    private fun isWebScheme(s: String?) = s?.lowercase() in setOf("http", "https", "file", "about", "data", "javascript", "blob", null)
+    private fun isWebScheme(s: String?) = s?.lowercase() in setOf("http", "https", "about", "blob", null)
+
+    private val BLOCKED_NAV_SCHEMES = setOf("file", "data", "javascript")
 
     /**
      * Every link that isn't a web page (intent://, market://, whatsapp://, capcut://, …) goes here: the
@@ -2452,7 +2546,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         Prefs.lastLink = target
         if (wallet.showing) wallet.dismiss()
         if (app.ember.browser.ext.ExtMeta.isUserScriptUrl(target)) {
-            installExtensionUrl(target)
+            val host = runCatching { Uri.parse(target).host }.getOrNull() ?: target
+            island.ask("🧩", "Install userscript?", "From $host\nReview before downloading and installing.", "Cancel", "Review") { yes ->
+                if (yes) installExtensionUrl(target)
+            }
             return true
         }
         val cur = current
@@ -2551,7 +2648,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!pt.incognito) chips += Triple(R.drawable.ic_incognito, "Incognito") { val u = now(); peek?.leave(0); openTab(u, parent = null, incognito = true); Unit }
         chips += Triple(R.drawable.ic_external, "App") { openExternal(Uri.parse(now()), null) }
         chips += Triple(R.drawable.ic_download, "Download") { downloads.start(w, url, mobileUA, null, null, pt.incognito) }
-        val p = Peek(this, swipe, w, insetTop, insetBottom, chips)
+        val p = Peek(this, swipe, w, insetTop, insetBottom, chips, incognito = pt.incognito)
         p.onDone = { how -> peekDone(p, pt, w, how) }
         peek = p
         root.addView(p, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))   // under the pill: it stays in charge
@@ -2625,21 +2722,27 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun linkMenu(t: Tab, link: String?, image: String?) {
         val host = (link ?: image)?.let { Uri.parse(it).host?.removePrefix("www.") }
         val s = Sheet(this, if (link != null) (host ?: "Link") else "Image", (link ?: image)?.take(90))
-        if (image != null && image.startsWith("http")) {
+        if (!t.incognito && image != null && image.startsWith("http")) {
             val pic = android.widget.ImageView(this).apply {
                 scaleType = android.widget.ImageView.ScaleType.CENTER_CROP; clipToOutline = true
                 background = android.graphics.drawable.GradientDrawable().apply { setColor(Kit.Colors(this@BrowserActivity).raised); cornerRadius = dp(18).toFloat() }
             }
             s.add(pic, LinearLayout.LayoutParams(-1, dp(150)).apply { setMargins(dp(8), dp(4), dp(8), dp(10)) })
-            io.execute {
+            runIo {
                 val bmp = runCatching {
                     val c = java.net.URL(image).openConnection() as java.net.HttpURLConnection
-                    c.connectTimeout = 5000; c.readTimeout = 6000; c.setRequestProperty("User-Agent", mobileUA)
-                    val bytes = c.inputStream.use { it.readBytes() }
-                    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
-                    var k = 1; while (o.outWidth / (k * 2) >= 700) k *= 2
-                    android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = k })
+                    try {
+                        c.connectTimeout = 5000; c.readTimeout = 6000; c.setRequestProperty("User-Agent", mobileUA)
+                        val ct = c.contentType?.lowercase().orEmpty()
+                        if (ct.isNotEmpty() && !ct.startsWith("image/")) return@runCatching null
+                        val bytes = c.inputStream.use { readBounded(it, 4 * 1024 * 1024) } ?: return@runCatching null
+                        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                        var k = 1; while (o.outWidth / (k * 2) >= 700) k *= 2
+                        android.graphics.BitmapFactory.decodeByteArray(bytes, 0, bytes.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = k })
+                    } finally {
+                        c.disconnect()
+                    }
                 }.getOrNull()
                 runOnUiThread { if (bmp != null) pic.setImageBitmap(bmp) else pic.visibility = View.GONE }
             }
@@ -2723,7 +2826,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val host = req.origin.host ?: req.origin.toString()
         val kinds = wanted.map { when (it) { PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "cam"; PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "mic"; else -> "drm" } }
         val decide = { ok: Boolean ->
-            if (!ok) { kinds.forEach { blockedPerms += "$it:$host" }; req.deny() }
+            if (!ok) { kinds.forEach { blockedPerms += "${if (incognito) "i" else "n"}:$it:$host" }; req.deny() }
             else {
                 val need = ArrayList<String>()
                 if (cam) need += Manifest.permission.CAMERA
@@ -2741,7 +2844,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         when {
             !incognito && kinds.all { Prefs.permAllowed(host, it) } -> decide(true)
-            kinds.any { "$it:$host" in blockedPerms } -> req.deny()
+            kinds.any { "${if (incognito) "i" else "n"}:$it:$host" in blockedPerms } -> req.deny()
             else -> island.ask(icon, host, what, "Block", "Allow", cb = decide)
         }
     }
@@ -2801,7 +2904,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         webContainer.addView(sc.root, FrameLayout.LayoutParams(-1, -1))
         sc.onShow()
         island.setReading(false)
-        if (island.face == Face.FIND) island.rest()
+        swipe.isRefreshing = false
+        if (island.face == Face.FIND || island.face == Face.SHIELD || island.face == Face.ACTIONS) island.rest()
         updateIsland()
         updateLift()
         main.post { sleepTabs(liveTabLimit) }
@@ -2843,7 +2947,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         screenRequests.remove(requestCode)?.let { it.onActivityResult(requestCode - 4000, resultCode, data); return }
         com.google.zxing.integration.android.IntentIntegrator.parseActivityResult(requestCode, resultCode, data)?.let { r ->
             val text = r.contents ?: return
-            val url = UrlUtil.fromInput(text)
+            val url = UrlUtil.fromInput(text, allowLocalSchemes = false)
             val cur = current
             if (cur != null && cur.isHome) load(cur, url) else openTab(url, parent = null)
             return

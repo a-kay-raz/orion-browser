@@ -169,13 +169,16 @@ object Extensions {
     }
 
     private data class PendingWxMsg(
+        val extId: String,
         val senderProxy: JavaScriptReplyProxy,
         val callId: Long,
+        val targets: List<JavaScriptReplyProxy>,
         val remaining: java.util.concurrent.atomic.AtomicInteger,
         val done: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
     )
 
     private data class WxPortEntry(
+        val extId: String,
         val opener: JavaScriptReplyProxy,
         val peers: java.util.concurrent.CopyOnWriteArrayList<JavaScriptReplyProxy> = java.util.concurrent.CopyOnWriteArrayList(),
         val pendingToPeers: java.util.concurrent.ConcurrentLinkedQueue<String> = java.util.concurrent.ConcurrentLinkedQueue(),
@@ -183,6 +186,7 @@ object Extensions {
     )
 
     private val lock = Any()
+    private val reloadLock = Any()
     private val bgWakeLock = Object()
     @Volatile private var loadedList: List<LoadedExt> = emptyList()
     @Volatile private var byId: Map<String, LoadedExt> = emptyMap()
@@ -204,7 +208,7 @@ object Extensions {
     /** Ephemeral per-process incognito `@connect` allow/deny decisions (never written to Prefs on disk). */
     private val incogConnectDecisions = ConcurrentHashMap<String, Boolean>()
     /** In-memory `chrome.storage.session` per extension. */
-    private val wxSessionStorage = ConcurrentHashMap<String, ConcurrentHashMap<String, String>>()
+    private val wxSessionStorage = ConcurrentHashMap<Pair<String, Boolean>, ConcurrentHashMap<String, String>>()
     /** Pending `chrome.runtime.sendMessage` calls awaiting async `sendResponse`. */
     private val wxPendingMsgs = ConcurrentHashMap<String, PendingWxMsg>()
     /** Active `chrome.runtime.connect` ports: portId -> port state. */
@@ -244,7 +248,7 @@ object Extensions {
 
     fun list(): List<LoadedExt> = loadedList
 
-    fun reloadFromDb() {
+    fun reloadFromDb() = synchronized(reloadLock) {
         val rows = Db.extensions()
         val list = ArrayList<LoadedExt>(rows.size)
         val idMap = HashMap<String, LoadedExt>(rows.size)
@@ -256,9 +260,6 @@ object Extensions {
             idMap[r.id] = ext
             secMap[sec] = ext
         }
-        loadedList = list
-        byId = idMap
-        bySecret = secMap
         val normalRules = ArrayList<WebExtDnr.Rule>()
         val incogRules = ArrayList<WebExtDnr.Rule>()
         for (ext in list) {
@@ -271,6 +272,9 @@ object Extensions {
         }
         dnrRulesNormal = normalRules
         dnrRulesIncog = incogRules
+        byId = idMap
+        bySecret = secMap
+        loadedList = list
         WebExtBgHost.syncEnabled(list)
     }
 
@@ -516,6 +520,16 @@ object Extensions {
         processSecrets.remove(id)
         proxies.remove(id)
         incogStorage.remove(id)
+        wxSessionStorage.remove(id to false)
+        wxSessionStorage.remove(id to true)
+        wxPendingMsgs.keys.removeIf { it.startsWith("$id:") }
+        wxPorts.keys.removeIf { it.startsWith("$id:") }
+        wxActionBadges.remove(id)
+        wxActionTitles.remove(id)
+        notifyLastMs.remove(id)
+        connectLockMap.remove(id)
+        activeXhrs.keys.removeIf { it.startsWith("$id:") }
+        compilingStylus.remove(id)
         runtimeMissingApis.remove(id)
         runtimeErrors.remove(id)
         incogConnectDecisions.keys.removeIf { it.startsWith("$id:") }
@@ -527,6 +541,7 @@ object Extensions {
     fun clearIncognitoStorage() {
         cancelDocStartRefreshes(extIdSuffix = ":true")
         incogStorage.clear()
+        wxSessionStorage.keys.removeIf { it.second }
         incogConnectDecisions.clear()
         for (extMap in proxies.values) {
             extMap.entries.removeIf { it.value.incognito }
@@ -593,62 +608,75 @@ object Extensions {
     }
 
     fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
+        // Pre-read extension bundles and storage outside `lock` so I/O never stalls other tabs/detach.
+        val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
+        val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
+        val useIso = isIsolatedWorldSupported()
+        val isoExts = if (active.isNotEmpty() && webMsgOk && useIso) active.filter { !it.runsInPageWorld } else emptyList()
+        val pageExts = if (active.isNotEmpty() && webMsgOk) (if (useIso) active.filter { it.runsInPageWorld } else active) else emptyList()
+        val isoBundles = ArrayList<Pair<LoadedExt, String>>(isoExts.size)
+        for (ext in isoExts) {
+            val js = if (ext.kind == "webext") {
+                buildWebExtContentBundle(ext, worldFilter = "ISOLATED", includeApiShim = true)
+            } else {
+                buildSpec(ext, tab.incognito)?.let {
+                    ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(it))
+                }
+            }
+            if (js != null) isoBundles += ext to js
+        }
+        val mainWorldWxJs = if (active.isNotEmpty() && webMsgOk) {
+            active.filter { it.kind == "webext" }
+                .mapNotNull { buildWebExtContentBundle(it, worldFilter = "MAIN", includeApiShim = false) }
+        } else emptyList()
+        val pageSpecs = pageExts.mapNotNull { buildSpec(it, tab.incognito) }
+        val combinedPageJs = if (pageSpecs.isNotEmpty() || mainWorldWxJs.isNotEmpty()) {
+            buildString {
+                if (pageSpecs.isNotEmpty()) {
+                    append(ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = pageSpecs))
+                    append('\n')
+                }
+                for (wxJs in mainWorldWxJs) append(wxJs).append('\n')
+            }
+        } else null
+
+        for ((ext, _) in isoBundles) {
+            if (ext.kind == "webext" && ext.webExt?.background != null) {
+                WebExtBgHost.ensureStarted(ext)
+            }
+        }
+
         synchronized(lock) {
             detachLocked(w, clearMenus = false)
             val state = AttachedState(tab.id, tab.incognito)
             if (docStartSupported) {
                 state.storeHandle = attachStoreHelper(w)
             }
-            val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
-            val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             if (active.isEmpty() || !webMsgOk) {
                 if (state.storeHandle != null) attached[w] = state
                 return
             }
 
-            val useIso = isIsolatedWorldSupported()
-            val isoExts = if (useIso) active.filter { !it.runsInPageWorld } else emptyList()
-            val pageExts = if (useIso) active.filter { it.runsInPageWorld } else active
-
-            for (ext in isoExts) {
-                if (ext.kind == "webext" && ext.webExt?.background != null) {
-                    WebExtBgHost.ensureStarted(ext)
-                }
+            for ((ext, js) in isoBundles) {
                 runCatching {
                     val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
-                    val js = if (ext.kind == "webext") {
-                        buildWebExtContentBundle(ext, worldFilter = "ISOLATED", includeApiShim = true) ?: return@runCatching
-                    } else {
-                        val spec = buildSpec(ext, tab.incognito) ?: return@runCatching
-                        ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
-                    }
                     WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, ext.originRules, world, makeListener(tab.id, tab.incognito, expectedExt = ext))
                     state.isolatedWorlds[ext.row.id] = world to ISOLATED_BRIDGE
                     state.isoHandles[ext.row.id] = WebViewCompat.addJavaScriptOnEvent(w, js, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, ext.originRules, world)
                 }
             }
 
-            val mainWorldWxJs = active.filter { it.kind == "webext" }
-                .mapNotNull { buildWebExtContentBundle(it, worldFilter = "MAIN", includeApiShim = false) }
-            val pageSpecs = pageExts.mapNotNull { buildSpec(it, tab.incognito) }
-            if (pageSpecs.isNotEmpty() || mainWorldWxJs.isNotEmpty()) {
-                val combined = buildString {
-                    if (pageSpecs.isNotEmpty()) {
-                        append(ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = pageSpecs))
-                        append('\n')
-                    }
-                    for (wxJs in mainWorldWxJs) append(wxJs).append('\n')
-                }
+            if (combinedPageJs != null) {
                 if (pageSpecs.isNotEmpty()) {
                     WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, expectedExt = null))
                     state.pageBridgeBound = true
                 }
                 if (docStartSupported) {
                     runCatching {
-                        state.pageHandle = WebViewCompat.addDocumentStartJavaScript(w, combined, setOf("*"))
+                        state.pageHandle = WebViewCompat.addDocumentStartJavaScript(w, combinedPageJs, setOf("*"))
                     }
                 } else {
-                    w.evaluateJavascript(combined, null)
+                    w.evaluateJavascript(combinedPageJs, null)
                 }
             }
             attached[w] = state
@@ -787,7 +815,7 @@ object Extensions {
         return when (val d = WebExtDnr.evaluate(rules, urlStr, pageUrl, resType)) {
             is WebExtDnr.Decision.None, is WebExtDnr.Decision.Allow -> null
             is WebExtDnr.Decision.Block -> emptyResp(204, "Blocked by Extension")
-            is WebExtDnr.Decision.Redirect -> serveLocalDnrRedirect(d.extId, d.targetUrl, incognito)
+            is WebExtDnr.Decision.Redirect -> serveLocalDnrRedirect(d.extId, d.targetUrl, pageUrl, incognito)
         }
     }
 
@@ -805,13 +833,15 @@ object Extensions {
         }
     }
 
-    private fun serveLocalDnrRedirect(extId: String, targetUrl: String, incognito: Boolean): WebResourceResponse? {
+    private fun serveLocalDnrRedirect(extId: String, targetUrl: String, pageUrl: String?, incognito: Boolean): WebResourceResponse? {
         val prefix = "https://$extId${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/"
         if (!targetUrl.startsWith(prefix)) return null
         val ext = byId[extId]
         if (ext == null || !ext.row.enabled || (incognito && !ext.row.incognito)) return null
-        val rawRel = targetUrl.removePrefix(prefix).trimStart('/').replace('\\', '/')
+        val rawRel = targetUrl.removePrefix(prefix).substringBefore('#').substringBefore('?').trimStart('/').replace('\\', '/')
         if (rawRel.isEmpty() || '\u0000' in rawRel || rawRel.split('/').any { it == ".." }) return null
+        val war = ext.webExt?.webAccessible ?: return null
+        if (!WebExtPkg.isWebAccessible(rawRel, pageUrl, war)) return null
         val pkgDir = File(File(extRoot, extId), "pkg").canonicalFile
         val target = File(pkgDir, rawRel).canonicalFile
         if (!target.path.startsWith(pkgDir.path + File.separator) || !target.isFile) return null
@@ -1068,9 +1098,14 @@ object Extensions {
 
             "notify" -> if (hasAnyGrant(ext, "GM_notification", "GM.notification")) {
                 val now = android.os.SystemClock.elapsedRealtime()
-                val prev = notifyLastMs[ext.row.id] ?: 0L
-                if (now - prev >= 1000L) {
-                    notifyLastMs[ext.row.id] = now
+                var allowed = false
+                notifyLastMs.compute(ext.row.id) { _, prev ->
+                    if (prev == null || now - prev >= 1000L) {
+                        allowed = true
+                        now
+                    } else prev
+                }
+                if (allowed) {
                     val fallbackTitle = ExtMeta.sanitizeNotifyText(ext.row.name, 60)
                     val title = ExtMeta.sanitizeNotifyText(args.optString("title"), 60).ifEmpty { fallbackTitle }
                     val text = ExtMeta.sanitizeNotifyText(args.optString("text"), 140)
@@ -1139,13 +1174,23 @@ object Extensions {
                         val keyList = ArrayList<String>()
                         while (keys.hasNext()) keyList += keys.next()
                         val prev = readWxStorage(ext.row.id, area, incognito, keyList)
+                        val staged = LinkedHashMap<String, Pair<Any, String>>(keyList.size)
                         for (k in keyList) {
                             val newVal = items.get(k)
                             val newJson = JSONObject.wrap(newVal)?.let {
                                 JSONObject().put("v", it).toString().removePrefix("{\"v\":").removeSuffix("}")
                             } ?: "null"
-                            writeWxStorage(ext.row.id, area, incognito, k, newJson)
-                            val delta = JSONObject().put("newValue", newVal)
+                            staged[k] = newVal to newJson
+                        }
+                        // Validate projected total size across the whole batch before persisting any key.
+                        val currentAll = readWxStorage(ext.row.id, area, incognito, null).toMutableMap()
+                        for ((k, pair) in staged) {
+                            ExtMeta.validateInMemoryStorageQuota(currentAll, k, pair.second)
+                            currentAll[k] = pair.second
+                        }
+                        for ((k, pair) in staged) {
+                            writeWxStorage(ext.row.id, area, incognito, k, pair.second)
+                            val delta = JSONObject().put("newValue", pair.first)
                             prev[k]?.let { delta.put("oldValue", decodeJsonVal(it) ?: JSONObject.NULL) }
                             changes.put(k, delta)
                         }
@@ -1199,8 +1244,8 @@ object Extensions {
                     if (targets.isEmpty()) {
                         replyOkAny(replyProxy, callId, null)
                     } else {
-                        val msgId = "${ext.row.id}:${randomHex(6)}"
-                        val pending = PendingWxMsg(replyProxy, callId, java.util.concurrent.atomic.AtomicInteger(targets.size))
+                        val msgId = "${ext.row.id}:${randomHex(12)}"
+                        val pending = PendingWxMsg(ext.row.id, replyProxy, callId, targets, java.util.concurrent.atomic.AtomicInteger(targets.size))
                         wxPendingMsgs[msgId] = pending
                         val senderObj = JSONObject().put("id", ext.row.id).put("url", validEnvPage ?: existingLp?.pageUrl ?: "$originStr/")
                         if (tabId > 0) senderObj.put("tab", JSONObject().put("id", tabId).put("url", validEnvPage ?: existingLp?.pageUrl ?: ""))
@@ -1230,8 +1275,8 @@ object Extensions {
 
             "wx.runtime.reply" -> if (ext.kind == "webext") {
                 val msgId = args.optString("msgId")
-                val p = wxPendingMsgs.remove(msgId)
-                if (p != null && p.done.compareAndSet(false, true)) {
+                val p = if (msgId.startsWith("${ext.row.id}:")) wxPendingMsgs[msgId] else null
+                if (p != null && p.extId == ext.row.id && p.targets.any { it === replyProxy } && wxPendingMsgs.remove(msgId, p) && p.done.compareAndSet(false, true)) {
                     replyOkAny(p.senderProxy, p.callId, args.opt("resp"))
                 }
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
@@ -1239,9 +1284,9 @@ object Extensions {
 
             "wx.runtime.noReply" -> if (ext.kind == "webext") {
                 val msgId = args.optString("msgId")
-                val p = wxPendingMsgs[msgId]
-                if (p != null && p.remaining.decrementAndGet() <= 0) {
-                    wxPendingMsgs.remove(msgId)
+                val p = if (msgId.startsWith("${ext.row.id}:")) wxPendingMsgs[msgId] else null
+                if (p != null && p.extId == ext.row.id && p.targets.any { it === replyProxy } && p.remaining.decrementAndGet() <= 0) {
+                    wxPendingMsgs.remove(msgId, p)
                     if (p.done.compareAndSet(false, true)) replyOkAny(p.senderProxy, p.callId, null)
                 }
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
@@ -1250,51 +1295,61 @@ object Extensions {
             "wx.port.connect" -> if (ext.kind == "webext") {
                 val portId = args.optString("portId")
                 val name = args.optString("name")
-                val entry = WxPortEntry(opener = replyProxy)
-                wxPorts[portId] = entry
-                val connectPeers: () -> Unit = {
-                    if (tabId != ExtMeta.BG_HOST_TAB_ID) WebExtBgHost.touch(ext.row.id)
-                    val peers = extProxies.values.filter {
-                        it.proxy !== replyProxy &&
-                            ExtMeta.canRouteRuntimeMessage(tabId, incognito, it.tabId, it.incognito, ext.row.incognito)
-                    }.map { it.proxy }
-                    entry.peers.addAll(peers)
-                    entry.ready = true
-                    val senderObj = JSONObject().put("id", ext.row.id).put("url", validEnvPage ?: existingLp?.pageUrl ?: "$originStr/")
-                    val push = JSONObject().put("sec", ext.secret).put("push", "wx.port.connect")
-                        .put("portId", portId).put("name", name).put("sender", senderObj).toString()
-                    val queued = ArrayList<String>()
-                    while (true) queued += entry.pendingToPeers.poll() ?: break
-                    main.post {
-                        peers.forEach { p -> runCatching { p.postMessage(push) } }
-                        for (q in queued) peers.forEach { p -> runCatching { p.postMessage(q) } }
-                    }
-                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
-                }
-                val needsWake = ext.webExt?.background != null &&
-                    tabId != ExtMeta.BG_HOST_TAB_ID &&
-                    extProxies.values.none { it.tabId == ExtMeta.BG_HOST_TAB_ID }
-                if (needsWake) {
-                    rpcIo.execute {
-                        awaitBgProxy(ext)
-                        connectPeers()
-                    }
+                if (portId.isEmpty() || portId.length > 128) {
+                    replyErr(replyProxy, callId, "Invalid portId")
                 } else {
-                    connectPeers()
+                    val portKey = "${ext.row.id}:$portId"
+                    val entry = WxPortEntry(extId = ext.row.id, opener = replyProxy)
+                    if (wxPorts.putIfAbsent(portKey, entry) != null) {
+                        replyErr(replyProxy, callId, "Port already exists")
+                    } else {
+                        val connectPeers: () -> Unit = {
+                            if (tabId != ExtMeta.BG_HOST_TAB_ID) WebExtBgHost.touch(ext.row.id)
+                            val peers = extProxies.values.filter {
+                                it.proxy !== replyProxy &&
+                                    ExtMeta.canRouteRuntimeMessage(tabId, incognito, it.tabId, it.incognito, ext.row.incognito)
+                            }.map { it.proxy }
+                            entry.peers.addAll(peers)
+                            entry.ready = true
+                            val senderObj = JSONObject().put("id", ext.row.id).put("url", validEnvPage ?: existingLp?.pageUrl ?: "$originStr/")
+                            val push = JSONObject().put("sec", ext.secret).put("push", "wx.port.connect")
+                                .put("portId", portId).put("name", name).put("sender", senderObj).toString()
+                            val queued = ArrayList<String>()
+                            while (true) queued += entry.pendingToPeers.poll() ?: break
+                            main.post {
+                                peers.forEach { p -> runCatching { p.postMessage(push) } }
+                                for (q in queued) peers.forEach { p -> runCatching { p.postMessage(q) } }
+                            }
+                            replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                        }
+                        val needsWake = ext.webExt?.background != null &&
+                            tabId != ExtMeta.BG_HOST_TAB_ID &&
+                            extProxies.values.none { it.tabId == ExtMeta.BG_HOST_TAB_ID }
+                        if (needsWake) {
+                            rpcIo.execute {
+                                awaitBgProxy(ext)
+                                connectPeers()
+                            }
+                        } else {
+                            connectPeers()
+                        }
+                    }
                 }
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
             "wx.port.post" -> if (ext.kind == "webext") {
                 val portId = args.optString("portId")
-                val entry = wxPorts[portId]
-                if (entry != null) {
+                val entry = wxPorts["${ext.row.id}:$portId"]
+                val isOpener = entry != null && replyProxy === entry.opener
+                val isPeer = entry != null && entry.peers.any { it === replyProxy }
+                if (entry != null && entry.extId == ext.row.id && (isOpener || isPeer)) {
                     if (tabId != ExtMeta.BG_HOST_TAB_ID) WebExtBgHost.touch(ext.row.id)
                     val push = JSONObject().put("sec", ext.secret).put("push", "wx.port.message")
                         .put("portId", portId).put("msg", args.opt("msg") ?: JSONObject.NULL).toString()
-                    if (replyProxy === entry.opener && !entry.ready) {
+                    if (isOpener && !entry.ready) {
                         entry.pendingToPeers.add(push)
                     } else {
-                        val targets = if (replyProxy === entry.opener) entry.peers.toList() else listOf(entry.opener)
+                        val targets = if (isOpener) entry.peers.toList() else listOf(entry.opener)
                         main.post { targets.forEach { p -> runCatching { p.postMessage(push) } } }
                     }
                 }
@@ -1303,9 +1358,12 @@ object Extensions {
 
             "wx.port.disconnect" -> if (ext.kind == "webext") {
                 val portId = args.optString("portId")
-                val entry = wxPorts.remove(portId)
-                if (entry != null) {
-                    val targets = if (replyProxy === entry.opener) entry.peers.toList() else listOf(entry.opener)
+                val portKey = "${ext.row.id}:$portId"
+                val entry = wxPorts[portKey]
+                val isOpener = entry != null && replyProxy === entry.opener
+                val isPeer = entry != null && entry.peers.any { it === replyProxy }
+                if (entry != null && entry.extId == ext.row.id && (isOpener || isPeer) && wxPorts.remove(portKey, entry)) {
+                    val targets = if (isOpener) entry.peers.toList() else listOf(entry.opener)
                     val push = JSONObject().put("sec", ext.secret).put("push", "wx.port.disconnect")
                         .put("portId", portId).toString()
                     main.post { targets.forEach { p -> runCatching { p.postMessage(push) } } }
@@ -1371,8 +1429,8 @@ object Extensions {
                 if (targets.isEmpty()) {
                     replyOkAny(replyProxy, callId, null)
                 } else {
-                    val msgId = "${ext.row.id}:${randomHex(6)}"
-                    val pending = PendingWxMsg(replyProxy, callId, java.util.concurrent.atomic.AtomicInteger(targets.size))
+                    val msgId = "${ext.row.id}:${randomHex(12)}"
+                    val pending = PendingWxMsg(ext.row.id, replyProxy, callId, targets, java.util.concurrent.atomic.AtomicInteger(targets.size))
                     wxPendingMsgs[msgId] = pending
                     val senderObj = JSONObject().put("id", ext.row.id).put("url", "$originStr/")
                     val push = JSONObject().put("sec", ext.secret).put("push", "wx.runtime.message")
@@ -1479,7 +1537,7 @@ object Extensions {
 
     private fun readWxStorage(extId: String, area: String, incognito: Boolean, keys: List<String>?): Map<String, String> {
         if (area == "session") {
-            val map = wxSessionStorage[extId] ?: return emptyMap()
+            val map = wxSessionStorage[extId to incognito] ?: return emptyMap()
             return synchronized(map) {
                 if (keys == null) map.toMap() else keys.mapNotNull { k -> map[k]?.let { k to it } }.toMap()
             }
@@ -1499,7 +1557,7 @@ object Extensions {
 
     private fun writeWxStorage(extId: String, area: String, incognito: Boolean, key: String, valueJson: String) {
         if (area == "session") {
-            val map = wxSessionStorage.getOrPut(extId) { ConcurrentHashMap() }
+            val map = wxSessionStorage.getOrPut(extId to incognito) { ConcurrentHashMap() }
             synchronized(map) {
                 ExtMeta.validateInMemoryStorageQuota(map, key, valueJson)
                 map[key] = valueJson
@@ -1511,7 +1569,7 @@ object Extensions {
 
     private fun deleteWxStorage(extId: String, area: String, incognito: Boolean, key: String) {
         if (area == "session") {
-            wxSessionStorage[extId]?.remove(key)
+            wxSessionStorage[extId to incognito]?.remove(key)
             return
         }
         deleteExtStorage(extId, incognito, "$area:$key")
@@ -2165,7 +2223,8 @@ object Extensions {
     ) : SSLSocketFactory() {
         override fun getDefaultCipherSuites(): Array<String> = base.defaultCipherSuites
         override fun getSupportedCipherSuites(): Array<String> = base.supportedCipherSuites
-        override fun createSocket(): Socket = base.createSocket()
+        override fun createSocket(): Socket =
+            throw UnsupportedOperationException("PinnedIpSslFactory requires an explicit host/port connect")
         override fun createSocket(s: Socket?, host: String?, port: Int, autoClose: Boolean): Socket {
             if (s == null) return connectPinned(host ?: pinnedIp.hostAddress ?: "", port)
             if (ExtMeta.checkWrappedSocket(s, pinnedIp)) {
