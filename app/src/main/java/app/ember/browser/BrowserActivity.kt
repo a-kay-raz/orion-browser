@@ -220,7 +220,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         docStartScripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         Adblock.onEngineChanged = { refreshScriptlets() }
         app.ember.browser.ext.Extensions.onDocStartStorageChanged = { extId, incognito ->
-            runOnUiThread { app.ember.browser.ext.Extensions.refreshStorageScripts(extId, incognito, tabs, docStartScripts) }
+            runOnUiThread {
+                // WebExtensions register content scripts dynamically (scripting API):
+                // a full re-attach rebuilds isolated + MAIN world bundles and listeners.
+                if (app.ember.browser.ext.Extensions.list().any { it.row.id == extId && it.kind == "webext" }) {
+                    app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)
+                } else {
+                    app.ember.browser.ext.Extensions.refreshStorageScripts(extId, incognito, tabs, docStartScripts)
+                }
+            }
         }
         app.ember.browser.ext.Extensions.onOpenTabRequest = { url, active ->
             openTab(url, parent = current, incognito = current?.incognito == true, select = active)
@@ -262,6 +270,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                         .put("title", tab.title)
                         .put("active", tab === cur)
                         .put("incognito", tab.incognito)
+                        .put("windowId", 1)
+                        .put("index", tabs.indexOf(tab))
+                        .put("highlighted", tab === cur)
+                        .put("pinned", tab.pinned)
+                        .put("status", if (tab.progress >= 100) "complete" else "loading")
+                        .put("audible", false)
+                        .put("mutedInfo", org.json.JSONObject().put("muted", false))
+                        .put("favIconUrl", "")
                 )
             }
             arr
@@ -273,6 +289,22 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 created = org.json.JSONObject().put("id", nt.id).put("url", nt.url).put("active", true)
             }
             created ?: org.json.JSONObject().put("url", url)
+        }
+        app.ember.browser.ext.Extensions.onWxOpenExtPage = { ext, path ->
+            runOnUiThread {
+                val open = Runnable { openExtPopup(ext, path) }
+                if (peek != null) {
+                    peek?.leave(0)
+                    main.postDelayed(open, 400)
+                } else {
+                    open.run()
+                }
+            }
+        }
+        app.ember.browser.ext.Extensions.onWxExecuteInTab = { tabId, js ->
+            runOnUiThread {
+                tabs.firstOrNull { it.id == tabId }?.webView?.evaluateJavascript(js, null)
+            }
         }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
@@ -393,6 +425,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onNotificationRequest = null
         app.ember.browser.ext.Extensions.onWxTabsQuery = null
         app.ember.browser.ext.Extensions.onWxTabCreate = null
+        app.ember.browser.ext.Extensions.onWxOpenExtPage = null
+        app.ember.browser.ext.Extensions.onWxExecuteInTab = null
         app.ember.browser.ext.WebExtBgHost.destroyAll()
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         // answer every callback the page is still waiting on, or its renderer hangs on
@@ -2326,6 +2360,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun onPageFinished(view: WebView, url: String) {
             t.title = view.title ?: ""
+            app.ember.browser.ext.Extensions.onPageFinished(t)
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (url == HOME_URL && t.incognito) view.evaluateJavascript("document.documentElement.classList.add('incog')", null)
             if (refreshingTab === t) stopRefreshing()
@@ -2371,7 +2406,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
             if (req.isForMainFrame) req.url?.toString()?.let { t.mainNavUrl = it }
             app.ember.browser.ext.Extensions.intercept(req, t.incognito)?.let { return it }
-            app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito)?.let { return it }
+            when (val dnr = app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito, t.id)) {
+                is app.ember.browser.ext.Extensions.DnrOutcome.Response -> return dnr.resp
+                // allow/allowAllRequests won: extension says let it through, adblock too
+                app.ember.browser.ext.Extensions.DnrOutcome.Allow -> return null
+                app.ember.browser.ext.Extensions.DnrOutcome.None -> Unit
+            }
             val r = Adblock.intercept(req, t.pageUrl) ?: return null
             t.blocked.incrementAndGet()
             sessionBlocked.incrementAndGet()
@@ -2712,15 +2752,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Hold a link: it opens as a live card over the page (see [Peek]); the page stays as it was. */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun openExtPopup(ext: app.ember.browser.ext.Extensions.LoadedExt) {
+    private fun openExtPopup(ext: app.ember.browser.ext.Extensions.LoadedExt, pageOverride: String? = null) {
         if (peek != null || !ext.row.enabled) return
         val incog = current?.incognito == true
         if (incog && !ext.row.incognito) {
             island.flash("Enable ${ext.row.name} in Incognito first")
             return
         }
-        val popupPath = ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
-        val pagePath = popupPath
+        val popupPath = if (pageOverride == null) {
+            ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+        } else null
+        val pagePath = pageOverride?.takeIf(String::isNotBlank)
+            ?: popupPath
             ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
             ?: return
         app.ember.browser.ext.WebExtBgHost.ensureStarted(ext)

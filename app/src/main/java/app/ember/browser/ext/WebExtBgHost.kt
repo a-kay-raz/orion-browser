@@ -170,8 +170,11 @@ object WebExtBgHost {
                 val typeAttr = if (bg.isModule) " type=\"module\"" else ""
                 append("<script$typeAttr src=\"/$sw\"></script>\n")
             } else {
+                // Firefox MV3 background scripts are ES modules (uBO Lite: background.js
+                // imports its managers); a classic script tag dies on the first import.
+                val typeAttr = if (bg.isModule) " type=\"module\"" else ""
                 for (s in bg.scripts) {
-                    append("<script src=\"/$s\"></script>\n")
+                    append("<script$typeAttr src=\"/$s\"></script>\n")
                 }
             }
         }

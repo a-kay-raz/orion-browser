@@ -243,6 +243,19 @@ object WebExtShim {
     } else if (m.push === 'wx.port.message') {
       const port = _ports.get(m.portId);
       if (port) port.onMessage._fire(m.msg, port);
+    } else if (m.push === 'wx.runtime.installed') {
+      _runtime.onInstalled._fire(m.details || { reason: 'install' });
+    } else if (m.push === 'wx.runtime.startup') {
+      _runtime.onStartup._fire();
+    } else if (m.push === 'wx.tabs.updated') {
+      _tabs.onUpdated._fire(m.tabId, m.changeInfo || {}, m.tab || {});
+    } else if (m.push === 'wx.tabs.activated') {
+      _tabs.onActivated._fire({ tabId: m.tabId, windowId: 1 });
+    } else if (m.push === 'wx.webNavigation.committed') {
+      _webNavigation.onCommitted._fire(m.details || {});
+      _webNavigation.onCompleted._fire(m.details || {});
+    } else if (m.push === 'wx.permissions.added') {
+      _permissions.onAdded._fire(m.perms || {});
     } else if (m.push === 'wx.port.disconnect') {
       const port = _ports.get(m.portId);
       if (port) {
@@ -278,7 +291,12 @@ object WebExtShim {
       clear(cb) {
         const p = _rpc('wx.storage.clear', { area }).then(() => undefined);
         return _withCb(p, cb);
-      }
+      },
+      getBytesInUse(keys, cb) {
+        if (typeof keys === 'function') { cb = keys; }
+        return _withCb(Promise.resolve(0), cb);
+      },
+      setAccessLevel(opts, cb) { return _withCb(Promise.resolve(), cb); }
     };
   }
 
@@ -293,7 +311,13 @@ object WebExtShim {
     getURL: _getURL,
     getManifest() { return JSON.parse(JSON.stringify(_MANIFEST)); },
     setUninstallURL(url, cb) { return _withCb(Promise.resolve(), cb); },
-    openOptionsPage(cb) { return _withCb(Promise.resolve(), cb); },
+    openOptionsPage(cb) { return _withCb(_rpc('wx.runtime.openOptionsPage', {}).then(() => undefined), cb); },
+    getPlatformInfo(cb) {
+      return _withCb(Promise.resolve({ os: 'android', arch: 'arm64', nacl_arch: 'arm64' }), cb);
+    },
+    getBackgroundPage(cb) { return _withCb(Promise.resolve(null), cb); },
+    reload() {},
+    requestUpdateCheck(cb) { return _withCb(Promise.resolve({ status: 'no_update' }), cb); },
     sendMessage(extIdOrMsg, msgOrCb, optsOrCb, maybeCb) {
       let msg = extIdOrMsg, cb = msgOrCb;
       if (typeof extIdOrMsg === 'string' && extIdOrMsg === _ID) {
@@ -314,8 +338,12 @@ object WebExtShim {
     },
     onMessage: _onMessage,
     onConnect: _onConnect,
+    onMessageExternal: _makeEvent(),
+    onConnectExternal: _makeEvent(),
     onInstalled: _makeEvent(),
-    onStartup: _makeEvent()
+    onStartup: _makeEvent(),
+    onSuspend: _makeEvent(),
+    onUpdateAvailable: _makeEvent()
   };
 
   const _alarmMap = new Map();
@@ -371,21 +399,14 @@ object WebExtShim {
 
   const _permissions = {
     contains(perms, cb) {
-      const pList = (_MANIFEST && _MANIFEST.permissions) || [];
-      const oList = (_MANIFEST && _MANIFEST.host_permissions) || [];
-      const reqP = (perms && perms.permissions) || [];
-      const reqO = (perms && perms.origins) || [];
-      const okP = reqP.every(p => pList.includes(p));
-      const okO = reqO.every(o => oList.includes(o) || oList.includes('<all_urls>') || pList.includes('<all_urls>'));
-      return _withCb(Promise.resolve(okP && okO), cb);
+      return _withCb(_rpc('wx.permissions.contains', { perms: perms || {} }), cb);
     },
     getAll(cb) {
-      return _withCb(Promise.resolve({
-        permissions: (_MANIFEST && _MANIFEST.permissions) || [],
-        origins: (_MANIFEST && _MANIFEST.host_permissions) || []
-      }), cb);
+      return _withCb(_rpc('wx.permissions.getAll', {}), cb);
     },
-    request(perms, cb) { return _permissions.contains(perms, cb); },
+    request(perms, cb) {
+      return _withCb(_rpc('wx.permissions.request', { perms: perms || {} }), cb);
+    },
     remove(perms, cb) { return _withCb(Promise.resolve(false), cb); },
     onAdded: _makeEvent(),
     onRemoved: _makeEvent()
@@ -418,6 +439,14 @@ object WebExtShim {
     getCurrent(info, cb) { if (typeof info === 'function') cb = info; return _withCb(Promise.resolve({ id: 1, focused: true, type: 'normal' }), cb); },
     getLastFocused(info, cb) { if (typeof info === 'function') cb = info; return _withCb(Promise.resolve({ id: 1, focused: true, type: 'normal' }), cb); },
     create(data, cb) { return _tabs.create({ url: data && data.url }, cb); },
+    getAll(info, cb) {
+      if (typeof info === 'function') cb = info;
+      return _withCb(_tabs.query({}).then(tabs => [{ id: 1, focused: true, type: 'normal', tabs }]), cb);
+    },
+    get(id, info, cb) {
+      if (typeof info === 'function') cb = info;
+      return _withCb(Promise.resolve({ id: id || 1, focused: true, type: 'normal' }), cb);
+    },
     update(id, info, cb) { return _withCb(Promise.resolve({ id: id || 1 }), cb); }
   };
 
@@ -438,7 +467,14 @@ object WebExtShim {
       }
       return v;
     },
-    getUILanguage() { return (typeof navigator !== 'undefined' && navigator.language) || 'en-US'; }
+    getUILanguage() { return (typeof navigator !== 'undefined' && navigator.language) || 'en-US'; },
+    getAcceptLanguages(cb) {
+      const langs = (typeof navigator !== 'undefined' && navigator.languages) || ['en-US'];
+      return _withCb(Promise.resolve(Array.from(langs)), cb);
+    },
+    detectLanguage(text, cb) {
+      return _withCb(Promise.resolve({ isReliable: false, languages: [{ language: 'en', percentage: 100 }] }), cb);
+    }
   };
 
   const _tabs = {
@@ -475,9 +511,113 @@ object WebExtShim {
       const cb = typeof optsOrCb === 'function' ? optsOrCb : maybeCb;
       return _withCb(_rpc('wx.tabs.sendMessage', { tabId, msg }), cb);
     },
+    get(tabId, cb) {
+      return _withCb(_tabs.query({}).then(list => list.find(t => t.id === tabId) || list[0]), cb);
+    },
+    getCurrent(cb) {
+      return _withCb(_tabs.query({ active: true, currentWindow: true }).then(list => list[0]), cb);
+    },
     onUpdated: _makeEvent(),
     onActivated: _makeEvent(),
-    onRemoved: _makeEvent()
+    onRemoved: _makeEvent(),
+    onCreated: _makeEvent(),
+    onMoved: _makeEvent(),
+    onAttached: _makeEvent(),
+    onDetached: _makeEvent(),
+    onReplaced: _makeEvent(),
+    onHighlighted: _makeEvent(),
+    onZoomChange: _makeEvent()
+  };
+
+  const _webNavigation = {
+    onBeforeNavigate: _makeEvent(),
+    onCommitted: _makeEvent(),
+    onDOMContentLoaded: _makeEvent(),
+    onCompleted: _makeEvent(),
+    onErrorOccurred: _makeEvent(),
+    onCreatedNavigationTarget: _makeEvent(),
+    onReferenceFragmentUpdated: _makeEvent(),
+    onTabReplaced: _makeEvent(),
+    onHistoryStateUpdated: _makeEvent(),
+    getFrame(details, cb) { return _withCb(Promise.resolve(null), cb); },
+    getAllFrames(details, cb) { return _withCb(Promise.resolve([]), cb); }
+  };
+
+  const _dnr = {
+    MAX_NUMBER_OF_STATIC_RULESETS: 100,
+    MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: 50,
+    MAX_NUMBER_OF_DYNAMIC_RULES: 30000,
+    MAX_NUMBER_OF_SESSION_RULES: 5000,
+    MAX_NUMBER_OF_REGEX_RULES: 1000,
+    GUARANTEED_MINIMUM_STATIC_RULES: 30000,
+    DYNAMIC_RULESET_ID: '_dynamic',
+    SESSION_RULESET_ID: '_session',
+    RuleActionType: { BLOCK: 'block', REDIRECT: 'redirect', ALLOW: 'allow', UPGRADE_SCHEME: 'upgradeScheme', MODIFY_HEADERS: 'modifyHeaders', ALLOW_ALL_REQUESTS: 'allowAllRequests' },
+    ResourceType: { MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame', STYLESHEET: 'stylesheet', SCRIPT: 'script', IMAGE: 'image', FONT: 'font', OBJECT: 'object', XMLHTTPREQUEST: 'xmlhttprequest', PING: 'ping', CSP_REPORT: 'csp_report', MEDIA: 'media', WEBSOCKET: 'websocket', OTHER: 'other' },
+    getEnabledRulesets(cb) { return _withCb(_rpc('wx.dnr.getEnabledRulesets', {}), cb); },
+    updateEnabledRulesets(opts, cb) {
+      return _withCb(_rpc('wx.dnr.updateEnabledRulesets', opts || {}).then(() => undefined), cb);
+    },
+    getDynamicRules(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = null; }
+      return _withCb(_rpc('wx.dnr.getDynamicRules', {}), cb);
+    },
+    updateDynamicRules(opts, cb) {
+      return _withCb(_rpc('wx.dnr.updateDynamicRules', opts || {}).then(() => undefined), cb);
+    },
+    getSessionRules(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = null; }
+      return _withCb(_rpc('wx.dnr.getSessionRules', {}), cb);
+    },
+    updateSessionRules(opts, cb) {
+      return _withCb(_rpc('wx.dnr.updateSessionRules', opts || {}).then(() => undefined), cb);
+    },
+    getAvailableStaticRuleCount(cb) {
+      return _withCb(_rpc('wx.dnr.getAvailableStaticRuleCount', {}), cb);
+    },
+    getMatchedRules(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = null; }
+      return _withCb(_rpc('wx.dnr.getMatchedRules', filter || {}), cb);
+    },
+    isRegexSupported(opts, cb) {
+      const rx = opts && opts.regex;
+      let ok = typeof rx === 'string' && rx.length <= 512;
+      if (ok) { try { new RegExp(rx); } catch (_) { ok = false; } }
+      return _withCb(Promise.resolve({ isSupported: ok }), cb);
+    },
+    setExtensionActionOptions(opts, cb) { return _withCb(Promise.resolve(), cb); },
+    onRuleMatchedDebug: _makeEvent()
+  };
+
+  function _scriptingInjection(inj) {
+    const out = Object.assign({}, inj || {});
+    if (typeof out.func === 'function') out.func = out.func.toString();
+    return out;
+  }
+  const _scripting = {
+    executeScript(inj, cb) {
+      return _withCb(_rpc('wx.scripting.executeScript', { injection: _scriptingInjection(inj) }), cb);
+    },
+    insertCSS(inj, cb) {
+      return _withCb(_rpc('wx.scripting.insertCSS', { injection: inj || {} }).then(() => undefined), cb);
+    },
+    removeCSS(inj, cb) {
+      return _withCb(_rpc('wx.scripting.removeCSS', { injection: inj || {} }).then(() => undefined), cb);
+    },
+    registerContentScripts(scripts, cb) {
+      return _withCb(_rpc('wx.scripting.register', { scripts: scripts || [] }).then(() => undefined), cb);
+    },
+    getRegisteredContentScripts(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = null; }
+      return _withCb(_rpc('wx.scripting.getRegistered', filter || {}), cb);
+    },
+    unregisterContentScripts(filter, cb) {
+      if (typeof filter === 'function') { cb = filter; filter = null; }
+      return _withCb(_rpc('wx.scripting.unregister', filter || {}).then(() => undefined), cb);
+    },
+    updateContentScripts(scripts, cb) {
+      return _withCb(_rpc('wx.scripting.update', { scripts: scripts || [] }).then(() => undefined), cb);
+    }
   };
 
   const _action = {
@@ -485,6 +625,37 @@ object WebExtShim {
     setBadgeBackgroundColor(details, cb) { return _withCb(Promise.resolve(), cb); },
     setTitle(details, cb) { return _withCb(_rpc('wx.action.setTitle', details || {}), cb); },
     setIcon(details, cb) { return _withCb(Promise.resolve(), cb); },
+    getBadgeText(details, cb) {
+      if (typeof details === 'function') cb = details;
+      return _withCb(_rpc('wx.action.getBadgeText', {}), cb);
+    },
+    getBadgeBackgroundColor(details, cb) {
+      if (typeof details === 'function') cb = details;
+      return _withCb(Promise.resolve([0, 0, 0, 0]), cb);
+    },
+    getTitle(details, cb) {
+      if (typeof details === 'function') cb = details;
+      return _withCb(_rpc('wx.action.getTitle', {}), cb);
+    },
+    setPopup(details, cb) { return _withCb(Promise.resolve(), cb); },
+    getPopup(details, cb) {
+      if (typeof details === 'function') cb = details;
+      const pop = (_MANIFEST.action && _MANIFEST.action.default_popup) ||
+        (_MANIFEST.browser_action && _MANIFEST.browser_action.default_popup) || '';
+      return _withCb(Promise.resolve(pop ? _getURL(pop) : ''), cb);
+    },
+    enable(tabId, cb) {
+      if (typeof tabId === 'function') cb = tabId;
+      return _withCb(Promise.resolve(), cb);
+    },
+    disable(tabId, cb) {
+      if (typeof tabId === 'function') cb = tabId;
+      return _withCb(Promise.resolve(), cb);
+    },
+    isEnabled(tabId, cb) {
+      if (typeof tabId === 'function') cb = tabId;
+      return _withCb(Promise.resolve(true), cb);
+    },
     onClicked: _makeEvent()
   };
 
@@ -505,16 +676,16 @@ object WebExtShim {
     contextMenus: _contextMenus,
     fontSettings: _fontSettings,
     windows: _windows,
-    scripting: {
-      executeScript(inj, cb) { return _withCb(Promise.resolve([]), cb); },
-      insertCSS(inj, cb) { return _withCb(Promise.resolve(), cb); },
-      removeCSS(inj, cb) { return _withCb(Promise.resolve(), cb); }
-    },
+    scripting: _scripting,
+    declarativeNetRequest: _dnr,
+    webNavigation: _webNavigation,
     i18n: _i18n,
     extension: {
       getURL: _getURL,
       isAllowedFileSchemeAccess(cb) { return _withCb(Promise.resolve(false), cb); },
-      isAllowedIncognitoAccess(cb) { return _withCb(Promise.resolve(true), cb); }
+      isAllowedIncognitoAccess(cb) { return _withCb(Promise.resolve(true), cb); },
+      getViews() { return []; },
+      getBackgroundPage() { return null; }
     }
   };
 

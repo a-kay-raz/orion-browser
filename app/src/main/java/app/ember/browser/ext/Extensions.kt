@@ -85,6 +85,10 @@ object Extensions {
     var onConnectConfirmRequest: ((extName: String, targetHost: String, pageHost: String?, callback: (Boolean) -> Unit) -> Unit)? = null
     var onWxTabsQuery: ((activeOnly: Boolean, allowIncognitoTabs: Boolean) -> JSONArray)? = null
     var onWxTabCreate: ((url: String) -> JSONObject?)? = null
+    /** Open an extension-owned page (options/dashboard) in the peek card. */
+    var onWxOpenExtPage: ((ext: LoadedExt, path: String) -> Unit)? = null
+    /** Evaluate JS in a tab's page world (scripting.executeScript / insertCSS). */
+    var onWxExecuteInTab: ((tabId: Long, js: String) -> Unit)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -188,8 +192,17 @@ object Extensions {
     @Volatile private var loadedList: List<LoadedExt> = emptyList()
     @Volatile private var byId: Map<String, LoadedExt> = emptyMap()
     @Volatile private var bySecret: Map<String, LoadedExt> = emptyMap()
-    @Volatile private var dnrRulesNormal: List<WebExtDnr.Rule> = emptyList()
-    @Volatile private var dnrRulesIncog: List<WebExtDnr.Rule> = emptyList()
+    @Volatile private var dnrRulesNormal = WebExtDnr.IndexedRules(emptyList())
+    @Volatile private var dnrRulesIncog = WebExtDnr.IndexedRules(emptyList())
+    /** Parsed static rulesets, keyed extId|version|enabled-ids: reparsing 30k rules on
+     *  every reloadFromDb would stall install/enable toggles. */
+    private val dnrStaticCache = ConcurrentHashMap<String, List<WebExtDnr.Rule>>()
+    /** chrome.declarativeNetRequest session rules (memory only, per extension). */
+    private val dnrSessionRules = ConcurrentHashMap<String, JSONArray>()
+    /** Recent DNR matches for getMatchedRules: extId -> JSON entries, newest last. */
+    private val dnrMatched = ConcurrentHashMap<String, MutableList<JSONObject>>()
+    private val bgStartupFired = ConcurrentHashMap.newKeySet<String>()
+    private val wxStateLock = Any()
     private val processSecrets = ConcurrentHashMap<String, String>()
     private val attached = HashMap<WebView, AttachedState>()
     private val activeXhrs = ConcurrentHashMap<String, ActiveXhr>()
@@ -260,20 +273,96 @@ object Extensions {
         loadedList = list
         byId = idMap
         bySecret = secMap
-        val normalRules = ArrayList<WebExtDnr.Rule>()
-        val incogRules = ArrayList<WebExtDnr.Rule>()
-        for (ext in list) {
-            if (!ext.row.enabled || ext.kind != "webext") continue
-            val rs = ext.webExt?.dnrRulesets.orEmpty()
-            if (rs.isEmpty()) continue
-            val loaded = WebExtDnr.loadRulesForExtension(ext.row.id, File(File(extRoot, ext.row.id), "pkg"), rs)
-            normalRules += loaded
-            if (ext.row.incognito) incogRules += loaded
-        }
-        dnrRulesNormal = normalRules
-        dnrRulesIncog = incogRules
+        refreshDnrRules()
         WebExtBgHost.syncEnabled(list)
     }
+
+    // ---------- WebExtension runtime state (DNR, grants, registered scripts) ----------
+
+    /** Per-extension persisted runtime state beside pkg/: dynamic DNR rules, enabled-ruleset
+     *  overrides, granted optional permissions, dynamically registered content scripts,
+     *  and the version onInstalled last fired for. */
+    private fun wxStateFile(extId: String) = File(File(extRoot, extId), "wx-state.json")
+
+    private fun readWxState(extId: String): JSONObject = synchronized(wxStateLock) {
+        runCatching { JSONObject(wxStateFile(extId).readText()) }.getOrElse { JSONObject() }
+    }
+
+    private fun updateWxState(extId: String, mutate: (JSONObject) -> Unit): JSONObject =
+        synchronized(wxStateLock) {
+            val st = runCatching { JSONObject(wxStateFile(extId).readText()) }.getOrElse { JSONObject() }
+            mutate(st)
+            runCatching {
+                val f = wxStateFile(extId)
+                f.parentFile?.mkdirs()
+                f.writeText(st.toString())
+            }
+            st
+        }
+
+    private fun dnrEnabledIds(ext: LoadedExt): List<String> {
+        val overrides = readWxState(ext.row.id).optJSONObject("dnrEnabled")
+        return ext.webExt?.dnrRulesets.orEmpty()
+            .filter { rs -> overrides?.optBoolean(rs.id, rs.enabled) ?: rs.enabled }
+            .map { it.id }
+    }
+
+    private fun dnrStaticRules(ext: LoadedExt): List<WebExtDnr.Rule> {
+        val rs = ext.webExt?.dnrRulesets.orEmpty()
+        if (rs.isEmpty()) return emptyList()
+        val enabled = dnrEnabledIds(ext).toSet()
+        val key = ext.row.id + "|" + ext.row.version + "|" + enabled.sorted().joinToString(",")
+        return dnrStaticCache.getOrPut(key) {
+            WebExtDnr.loadRulesForExtension(
+                ext.row.id, File(File(extRoot, ext.row.id), "pkg"),
+                rs.map { it.copy(enabled = it.id in enabled) },
+            )
+        }
+    }
+
+    private fun dnrDynamicRules(ext: LoadedExt): JSONArray =
+        readWxState(ext.row.id).optJSONArray("dnrDynamic") ?: JSONArray()
+
+    /** Rebuild the live DNR index: enabled static rulesets + dynamic + session rules. */
+    fun refreshDnrRules() {
+        val normal = ArrayList<WebExtDnr.Rule>()
+        val incog = ArrayList<WebExtDnr.Rule>()
+        for (ext in loadedList) {
+            if (!ext.row.enabled || ext.kind != "webext") continue
+            val rules = ArrayList<WebExtDnr.Rule>()
+            rules += dnrStaticRules(ext)
+            rules += WebExtDnr.parseRulesJson(ext.row.id, dnrDynamicRules(ext).toString(), 30_000, "_dynamic")
+            dnrSessionRules[ext.row.id]?.let {
+                rules += WebExtDnr.parseRulesJson(ext.row.id, it.toString(), 5_000, "_session")
+            }
+            normal += rules
+            if (ext.row.incognito) incog += rules
+        }
+        dnrRulesNormal = WebExtDnr.IndexedRules(normal)
+        dnrRulesIncog = WebExtDnr.IndexedRules(incog)
+    }
+
+    private fun recordDnrMatch(extId: String, ruleId: Int, rulesetId: String, tabId: Long) {
+        val list = dnrMatched.getOrPut(extId) { java.util.Collections.synchronizedList(ArrayList()) }
+        synchronized(list) {
+            list += JSONObject()
+                .put("rule", JSONObject().put("ruleId", ruleId).put("rulesetId", rulesetId))
+                .put("tabId", tabId)
+                .put("timeStamp", System.currentTimeMillis())
+            while (list.size > 200) list.removeAt(0)
+        }
+    }
+
+    private fun grantedPerms(ext: LoadedExt): Pair<List<String>, List<String>> {
+        val st = readWxState(ext.row.id)
+        fun arr(k: String) = st.optJSONArray(k)?.let { a ->
+            (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+        }.orEmpty()
+        return arr("grantedPerms") to arr("grantedOrigins")
+    }
+
+    private fun registeredScripts(ext: LoadedExt): JSONArray =
+        readWxState(ext.row.id).optJSONArray("registeredScripts") ?: JSONArray()
 
     // ---------- Install, update & removal ----------
 
@@ -520,6 +609,10 @@ object Extensions {
         runtimeMissingApis.remove(id)
         runtimeErrors.remove(id)
         incogConnectDecisions.keys.removeIf { it.startsWith("$id:") }
+        dnrStaticCache.keys.removeIf { it.startsWith("$id|") }
+        dnrSessionRules.remove(id)
+        dnrMatched.remove(id)
+        bgStartupFired.remove(id)
         menus.values.forEach { list -> synchronized(list) { list.removeAll { it.extId == id } } }
         File(extRoot, id).deleteRecursively()
         reloadFromDb()
@@ -669,6 +762,37 @@ object Extensions {
 
     fun onPageStarted(tab: Tab) {
         menus[tab.id]?.let { list -> synchronized(list) { list.clear() } }
+        notifyTabEvent(tab, "loading")
+    }
+
+    fun onPageFinished(tab: Tab) = notifyTabEvent(tab, "complete")
+
+    /** Push chrome.tabs.onUpdated + webNavigation.onCommitted to background/popup contexts. */
+    private fun notifyTabEvent(tab: Tab, status: String) {
+        if (!tab.url.startsWith("http")) return
+        for (ext in loadedList) {
+            if (!ext.row.enabled || ext.kind != "webext") continue
+            if (tab.incognito && !ext.row.incognito) continue
+            val targets = proxies[ext.row.id]?.values
+                ?.filter { it.tabId < 0L && (!it.incognito || ext.row.incognito) }
+                ?.map { it.proxy }.orEmpty()
+            if (targets.isEmpty()) continue
+            val tabObj = JSONObject().put("id", tab.id).put("windowId", 1)
+                .put("active", true).put("incognito", tab.incognito).put("status", status)
+            if (ExtMeta.canAccessTabMetadata(tab.url, ext.webExt?.permissions.orEmpty(), ext.webExt?.hostPermissions.orEmpty())) {
+                tabObj.put("url", tab.url).put("title", tab.title)
+            }
+            val updated = JSONObject().put("sec", ext.secret).put("push", "wx.tabs.updated")
+                .put("tabId", tab.id)
+                .put("changeInfo", JSONObject().put("status", status).put("url", tabObj.optString("url", "")))
+                .put("tab", tabObj).toString()
+            val committed = JSONObject().put("sec", ext.secret).put("push", "wx.webNavigation.committed")
+                .put("details", JSONObject().put("tabId", tab.id).put("frameId", 0)
+                    .put("parentFrameId", -1).put("url", tabObj.optString("url", ""))
+                    .put("transitionType", "link").put("timeStamp", System.currentTimeMillis()))
+                .toString()
+            main.post { targets.forEach { runCatching { it.postMessage(updated) }; runCatching { it.postMessage(committed) } } }
+        }
     }
 
     fun detach(w: WebView) {
@@ -714,8 +838,13 @@ object Extensions {
                     st.isoHandles.remove(ext.row.id)?.let { runCatching { it.remove() } }
                     val world = st.isolatedWorlds[ext.row.id]?.first
                         ?: WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
-                    val spec = buildSpec(ext, t.incognito) ?: return@forEach
-                    val js = ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
+                    val js = if (ext.kind == "webext") {
+                        buildWebExtContentBundle(ext, worldFilter = "ISOLATED", includeApiShim = true)
+                            ?: return@forEach
+                    } else {
+                        val spec = buildSpec(ext, t.incognito) ?: return@forEach
+                        ExtMeta.buildScriptBundle(ISOLATED_BRIDGE, deleteFromWindow = false, specs = listOf(spec))
+                    }
                     runCatching {
                         st.isoHandles[ext.row.id] = WebViewCompat.addJavaScriptOnEvent(
                             w, js, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, ext.originRules, world
@@ -778,24 +907,42 @@ object Extensions {
         }
     }
 
-    /** Evaluate MV3 `declarativeNetRequest` static rules from enabled WebExtensions. */
-    fun interceptDnr(req: WebResourceRequest, pageUrl: String?, incognito: Boolean): WebResourceResponse? {
+    sealed class DnrOutcome {
+        data object None : DnrOutcome()
+        /** An allow/allowAllRequests rule won: skip the built-in adblock for this request too. */
+        data object Allow : DnrOutcome()
+        data class Response(val resp: WebResourceResponse) : DnrOutcome()
+    }
+
+    /** Evaluate MV3 `declarativeNetRequest` rules (static + dynamic + session). */
+    fun interceptDnr(req: WebResourceRequest, pageUrl: String?, incognito: Boolean, tabId: Long = -1L): DnrOutcome {
         val rules = if (incognito) dnrRulesIncog else dnrRulesNormal
-        if (rules.isEmpty()) return null
-        val urlStr = req.url?.toString() ?: return null
-        if (!urlStr.startsWith("http://", true) && !urlStr.startsWith("https://", true)) return null
+        if (rules.all.isEmpty()) return DnrOutcome.None
+        val urlStr = req.url?.toString() ?: return DnrOutcome.None
+        if (!urlStr.startsWith("http://", true) && !urlStr.startsWith("https://", true)) return DnrOutcome.None
         val resType = guessDnrResourceType(req, urlStr)
-        return when (val d = WebExtDnr.evaluate(rules, urlStr, pageUrl, resType)) {
-            is WebExtDnr.Decision.None, is WebExtDnr.Decision.Allow -> null
-            is WebExtDnr.Decision.Block -> emptyResp(204, "Blocked by Extension")
-            is WebExtDnr.Decision.Redirect -> serveLocalDnrRedirect(d.extId, d.targetUrl, incognito)
+        return when (val d = WebExtDnr.evaluate(rules, urlStr, pageUrl, resType, req.method, tabId.toInt())) {
+            is WebExtDnr.Decision.None -> DnrOutcome.None
+            is WebExtDnr.Decision.Allow -> {
+                recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
+                DnrOutcome.Allow
+            }
+            is WebExtDnr.Decision.Block -> {
+                recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
+                DnrOutcome.Response(emptyResp(204, "Blocked by Extension"))
+            }
+            is WebExtDnr.Decision.Redirect -> {
+                recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
+                serveLocalDnrRedirect(d.extId, d.targetUrl, incognito)
+                    ?.let { DnrOutcome.Response(it) } ?: DnrOutcome.None
+            }
         }
     }
 
     /** Evaluate DNR `upgradeScheme` / `redirect` rules for main-frame `shouldOverrideUrlLoading`. */
     fun dnrMainFrameRedirect(url: String, pageUrl: String?, incognito: Boolean): String? {
         val rules = if (incognito) dnrRulesIncog else dnrRulesNormal
-        if (rules.isEmpty()) return null
+        if (rules.all.isEmpty()) return null
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
         val d = WebExtDnr.evaluate(rules, url, pageUrl, "main_frame") as? WebExtDnr.Decision.Redirect ?: return null
         val target = d.targetUrl
@@ -964,7 +1111,40 @@ object Extensions {
                 }
                 val verifiedPageUrl = (validEnvPage ?: argsUrl?.takeIf { ExtMeta.sameOrigin(originStr, it) }) ?: "$originStr/"
                 extProxies[frameKey] = LiveProxy(tabId, ext.row.id, frameKey, isTop, incognito, verifiedPageUrl, originStr, replyProxy)
-                if (tabId == ExtMeta.BG_HOST_TAB_ID) notifyBgProxyReady()
+                if (tabId == ExtMeta.BG_HOST_TAB_ID) {
+                    notifyBgProxyReady()
+                    if (ext.kind == "webext") {
+                        // Module background scripts register listeners async after the shim's
+                        // hello, so deliver lifecycle events with a short delay.
+                        val prevVersion = readWxState(ext.row.id).optString("installedVersion", "")
+                        val fireInstalled = prevVersion != ext.row.version
+                        val fireStartup = bgStartupFired.add(ext.row.id)
+                        if (fireInstalled) {
+                            updateWxState(ext.row.id) { it.put("installedVersion", ext.row.version) }
+                        }
+                        if (fireInstalled || fireStartup) {
+                            val target = replyProxy
+                            main.postDelayed({
+                                if (fireStartup) runCatching {
+                                    target.postMessage(
+                                        JSONObject().put("sec", ext.secret)
+                                            .put("push", "wx.runtime.startup").toString(),
+                                    )
+                                }
+                                if (fireInstalled) runCatching {
+                                    target.postMessage(
+                                        JSONObject().put("sec", ext.secret)
+                                            .put("push", "wx.runtime.installed")
+                                            .put("details", JSONObject()
+                                                .put("reason", if (prevVersion.isEmpty()) "install" else "update")
+                                                .put("previousVersion", prevVersion))
+                                            .toString(),
+                                    )
+                                }
+                            }, 2_500L)
+                        }
+                    }
+                }
                 if (isTop && tabId > 0L) menus[tabId]?.let { list -> synchronized(list) { list.removeAll { it.extId == ext.row.id } } }
 
                 if (args.optBoolean("wantSnap", false)) {
@@ -1334,16 +1514,24 @@ object Extensions {
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
             "wx.tabs.query" -> if (ext.kind == "webext" && ext.webExt != null) {
-                val activeOnly = args.optBoolean("active", false)
+                val activeOnly = args.optBoolean("active", false) ||
+                    args.optBoolean("currentWindow", false) || args.optBoolean("lastFocusedWindow", false)
                 val allowIncog = incognito && ext.row.incognito
                 val raw = onWxTabsQuery?.invoke(activeOnly, allowIncog) ?: JSONArray()
+                val urlPats = when (val u = args.opt("url")) {
+                    is String -> listOf(u)
+                    is JSONArray -> (0 until u.length()).mapNotNull { u.optString(it).takeIf(String::isNotEmpty) }
+                    else -> emptyList()
+                }
+                val hostPerms = ext.webExt.hostPermissions + grantedPerms(ext).second
                 val filtered = JSONArray()
                 for (i in 0 until raw.length()) {
                     val obj = raw.optJSONObject(i) ?: continue
                     if (obj.optBoolean("incognito", false) && !allowIncog) continue
+                    if (urlPats.isNotEmpty() && urlPats.none { ExtMeta.matchPattern(it, obj.optString("url", "")) }) continue
                     val copy = JSONObject(obj.toString())
                     val tabUrl = copy.optString("url", "")
-                    if (!ExtMeta.canAccessTabMetadata(tabUrl, ext.webExt.permissions, ext.webExt.hostPermissions)) {
+                    if (!ExtMeta.canAccessTabMetadata(tabUrl, ext.webExt.permissions, hostPerms)) {
                         copy.remove("url")
                         copy.remove("title")
                     }
@@ -1354,9 +1542,17 @@ object Extensions {
 
             "wx.tabs.create" -> if (ext.kind == "webext") {
                 val url = args.optString("url")
-                val created = if (url.startsWith("http://", true) || url.startsWith("https://", true)) {
-                    onWxTabCreate?.invoke(url)
-                } else null
+                val ownPrefix = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/"
+                val created = when {
+                    url.startsWith(ownPrefix) -> {
+                        val path = url.removePrefix(ownPrefix).substringBefore('#')
+                        main.post { onWxOpenExtPage?.invoke(ext, path) }
+                        JSONObject().put("id", -1).put("url", url).put("active", true)
+                    }
+                    url.startsWith("http://", true) || url.startsWith("https://", true) ->
+                        onWxTabCreate?.invoke(url)
+                    else -> null
+                }
                 replyOkAny(replyProxy, callId, created ?: JSONObject())
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
@@ -1395,6 +1591,262 @@ object Extensions {
             "wx.action.setTitle" -> if (ext.kind == "webext") {
                 wxActionTitles[ext.row.id] = args.optString("title", "").take(80)
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.runtime.openOptionsPage" -> if (ext.kind == "webext") {
+                val path = ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
+                if (path == null) {
+                    replyErr(replyProxy, callId, "No options page")
+                } else {
+                    main.post { onWxOpenExtPage?.invoke(ext, path) }
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.permissions.contains", "wx.permissions.getAll", "wx.permissions.request" ->
+                if (ext.kind == "webext" && ext.webExt != null) {
+                    val (grantedP, grantedO) = grantedPerms(ext)
+                    val allP = (ext.webExt.permissions + grantedP).distinct()
+                    val allO = (ext.webExt.hostPermissions + grantedO).distinct()
+                    when (op) {
+                        "wx.permissions.getAll" -> replyOk(
+                            replyProxy, callId,
+                            JSONObject().put("permissions", JSONArray(allP)).put("origins", JSONArray(allO)),
+                        )
+                        "wx.permissions.contains" -> {
+                            val perms = args.optJSONObject("perms") ?: JSONObject()
+                            val reqP = perms.optJSONArray("permissions")?.let { a ->
+                                (0 until a.length()).map { a.optString(it) }
+                            }.orEmpty()
+                            val reqO = perms.optJSONArray("origins")?.let { a ->
+                                (0 until a.length()).map { a.optString(it) }
+                            }.orEmpty()
+                            val ok = reqP.all { it in allP } && reqO.all { o ->
+                                o in allO || "<all_urls>" in allO ||
+                                    allO.any { ExtMeta.matchPattern(it, o.replace("*://", "https://").replace("/*", "/")) }
+                            }
+                            replyOkAny(replyProxy, callId, ok)
+                        }
+                        else -> {
+                            // The user installed the extension and tapped in its UI: grant what
+                            // it asks for and persist, like accepting the browser prompt.
+                            val perms = args.optJSONObject("perms") ?: JSONObject()
+                            val reqP = perms.optJSONArray("permissions")?.let { a ->
+                                (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+                            }.orEmpty()
+                            val reqO = perms.optJSONArray("origins")?.let { a ->
+                                (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+                            }.orEmpty()
+                            updateWxState(ext.row.id) { st ->
+                                st.put("grantedPerms", JSONArray((grantedP + reqP).distinct()))
+                                st.put("grantedOrigins", JSONArray((grantedO + reqO).distinct()))
+                            }
+                            replyOkAny(replyProxy, callId, true)
+                        }
+                    }
+                } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.dnr.getEnabledRulesets" -> if (ext.kind == "webext") {
+                replyOkAny(replyProxy, callId, JSONArray(dnrEnabledIds(ext)))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.dnr.updateEnabledRulesets" -> if (ext.kind == "webext") {
+                rpcIo.execute {
+                    val enable = args.optJSONArray("enableRulesetIds")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }
+                    }.orEmpty()
+                    val disable = args.optJSONArray("disableRulesetIds")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }
+                    }.orEmpty()
+                    updateWxState(ext.row.id) { st ->
+                        val ov = st.optJSONObject("dnrEnabled") ?: JSONObject()
+                        enable.forEach { ov.put(it, true) }
+                        disable.forEach { ov.put(it, false) }
+                        st.put("dnrEnabled", ov)
+                    }
+                    refreshDnrRules()
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.dnr.getDynamicRules" -> if (ext.kind == "webext") {
+                replyOkAny(replyProxy, callId, dnrDynamicRules(ext))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.dnr.getSessionRules" -> if (ext.kind == "webext") {
+                replyOkAny(replyProxy, callId, dnrSessionRules[ext.row.id] ?: JSONArray())
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.dnr.updateDynamicRules", "wx.dnr.updateSessionRules" -> if (ext.kind == "webext") {
+                rpcIo.execute {
+                    val removeIds = args.optJSONArray("removeRuleIds")?.let { a ->
+                        (0 until a.length()).map { a.optInt(it) }.toSet()
+                    }.orEmpty()
+                    val add = args.optJSONArray("addRules") ?: JSONArray()
+                    val current = if (op == "wx.dnr.updateDynamicRules") {
+                        dnrDynamicRules(ext)
+                    } else {
+                        dnrSessionRules[ext.row.id] ?: JSONArray()
+                    }
+                    val kept = JSONArray()
+                    for (i in 0 until current.length()) {
+                        val r = current.optJSONObject(i) ?: continue
+                        if (r.optInt("id") !in removeIds) kept.put(r)
+                    }
+                    for (i in 0 until add.length()) {
+                        val r = add.optJSONObject(i) ?: continue
+                        if (r.optInt("id") > 0) kept.put(r)
+                    }
+                    if (op == "wx.dnr.updateDynamicRules") {
+                        updateWxState(ext.row.id) { it.put("dnrDynamic", kept) }
+                    } else {
+                        dnrSessionRules[ext.row.id] = kept
+                    }
+                    refreshDnrRules()
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.dnr.getAvailableStaticRuleCount" -> if (ext.kind == "webext") {
+                rpcIo.execute {
+                    val used = dnrStaticRules(ext).size
+                    replyOkAny(replyProxy, callId, (WebExtDnr.MAX_RULES_PER_EXT - used).coerceAtLeast(0))
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.dnr.getMatchedRules" -> if (ext.kind == "webext") {
+                val tabFilter = if (args.has("tabId")) args.optLong("tabId") else null
+                val entries = dnrMatched[ext.row.id]?.let { list ->
+                    synchronized(list) { list.toList() }
+                }.orEmpty().filter { tabFilter == null || it.optLong("tabId") == tabFilter }
+                replyOk(replyProxy, callId, JSONObject().put("rulesMatchedInfo", JSONArray(entries)))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.scripting.register", "wx.scripting.update" -> if (ext.kind == "webext") {
+                rpcIo.execute {
+                    val scripts = args.optJSONArray("scripts") ?: JSONArray()
+                    updateWxState(ext.row.id) { st ->
+                        val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
+                        val byIdMap = LinkedHashMap<String, JSONObject>()
+                        for (i in 0 until cur.length()) {
+                            cur.optJSONObject(i)?.let { byIdMap[it.optString("id")] = it }
+                        }
+                        for (i in 0 until scripts.length()) {
+                            val sc = scripts.optJSONObject(i) ?: continue
+                            val id = sc.optString("id").takeIf(String::isNotEmpty) ?: continue
+                            if (op == "wx.scripting.update" && id in byIdMap) {
+                                val merged = JSONObject(byIdMap.getValue(id).toString())
+                                val keys = sc.keys()
+                                while (keys.hasNext()) {
+                                    val k = keys.next()
+                                    merged.put(k, sc.get(k))
+                                }
+                                byIdMap[id] = merged
+                            } else {
+                                byIdMap[id] = sc
+                            }
+                        }
+                        st.put("registeredScripts", JSONArray(byIdMap.values.toList()))
+                    }
+                    scheduleDocStartRefresh(ext.row.id, incognito)
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.scripting.getRegistered" -> if (ext.kind == "webext") {
+                val ids = args.optJSONArray("ids")?.let { a ->
+                    (0 until a.length()).map { a.optString(it) }.toSet()
+                }
+                val all = registeredScripts(ext)
+                val out = JSONArray()
+                for (i in 0 until all.length()) {
+                    val sc = all.optJSONObject(i) ?: continue
+                    if (ids == null || sc.optString("id") in ids) out.put(sc)
+                }
+                replyOkAny(replyProxy, callId, out)
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.scripting.unregister" -> if (ext.kind == "webext") {
+                rpcIo.execute {
+                    val ids = args.optJSONArray("ids")?.let { a ->
+                        (0 until a.length()).map { a.optString(it) }.toSet()
+                    }
+                    updateWxState(ext.row.id) { st ->
+                        if (ids == null) {
+                            st.put("registeredScripts", JSONArray())
+                        } else {
+                            val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
+                            val kept = JSONArray()
+                            for (i in 0 until cur.length()) {
+                                val sc = cur.optJSONObject(i) ?: continue
+                                if (sc.optString("id") !in ids) kept.put(sc)
+                            }
+                            st.put("registeredScripts", kept)
+                        }
+                    }
+                    scheduleDocStartRefresh(ext.row.id, incognito)
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.scripting.executeScript", "wx.scripting.insertCSS", "wx.scripting.removeCSS" ->
+                if (ext.kind == "webext") {
+                    rpcIo.execute {
+                        val inj = args.optJSONObject("injection") ?: JSONObject()
+                        val targetTab = inj.optJSONObject("target")?.optLong("tabId", -1L) ?: -1L
+                        val pkgDir = File(File(extRoot, ext.row.id), "pkg")
+                        fun pkgText(rel: String): String? {
+                            val f = File(pkgDir, rel.trimStart('/')).canonicalFile
+                            val base = pkgDir.canonicalFile
+                            if (!f.path.startsWith(base.path + File.separator) || !f.isFile) return null
+                            if (f.length() > 2 * 1024 * 1024) return null
+                            return runCatching { f.readText() }.getOrNull()
+                        }
+                        val files = inj.optJSONArray("files")?.let { a ->
+                            (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+                        }.orEmpty()
+                        val js = when (op) {
+                            "wx.scripting.executeScript" -> {
+                                val parts = ArrayList<String>()
+                                files.mapNotNullTo(parts) { pkgText(it) }
+                                inj.optString("func").takeIf(String::isNotBlank)?.let { fn ->
+                                    val fnArgs = inj.optJSONArray("args")?.toString() ?: "[]"
+                                    parts += "($fn).apply(null, $fnArgs);"
+                                }
+                                parts.joinToString("\n;\n")
+                            }
+                            "wx.scripting.insertCSS" -> {
+                                val css = (files.mapNotNull { pkgText(it) } +
+                                    listOfNotNull(inj.optString("css").takeIf(String::isNotEmpty)))
+                                    .joinToString("\n")
+                                val key = "osiris-wx-css-" + ext.row.id + "-" + css.hashCode()
+                                "(function(){var st=document.createElement('style');" +
+                                    "st.setAttribute('data-osiris-wx-css',${JSONObject.quote(key)});" +
+                                    "st.textContent=${JSONObject.quote(css)};" +
+                                    "(document.head||document.documentElement).appendChild(st);})();"
+                            }
+                            else -> {
+                                val css = (files.mapNotNull { pkgText(it) } +
+                                    listOfNotNull(inj.optString("css").takeIf(String::isNotEmpty)))
+                                    .joinToString("\n")
+                                val key = "osiris-wx-css-" + ext.row.id + "-" + css.hashCode()
+                                "document.querySelectorAll('[data-osiris-wx-css='+" +
+                                    "${JSONObject.quote("\"" + key + "\"")}+']').forEach(function(e){e.remove();});"
+                            }
+                        }
+                        if (js.isNotBlank() && targetTab > 0L) {
+                            main.post { onWxExecuteInTab?.invoke(targetTab, js) }
+                        }
+                        replyOkAny(replyProxy, callId, JSONArray())
+                    }
+                } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.action.getBadgeText" -> if (ext.kind == "webext") {
+                replyOkAny(replyProxy, callId, wxActionBadges[ext.row.id].orEmpty())
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.action.getTitle" -> if (ext.kind == "webext") {
+                replyOkAny(replyProxy, callId, actionTitle(ext.row.id, ext.row.name))
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
             "wx.compat.missing" -> if (ext.kind == "webext") {
@@ -1650,7 +2102,27 @@ object Extensions {
         includeApiShim: Boolean,
     ): String? {
         val m = ext.webExt ?: return null
-        val filtered = m.contentScripts.filter { it.world.equals(worldFilter, ignoreCase = true) }
+        // Manifest content_scripts plus dynamically registered ones (scripting API;
+        // uBO Lite registers all of its cosmetic/scriptlet scripts this way).
+        val registered = registeredScripts(ext).let { arr ->
+            (0 until arr.length()).mapNotNull { i ->
+                val sc = arr.optJSONObject(i) ?: return@mapNotNull null
+                fun sList(k: String) = sc.optJSONArray(k)?.let { a ->
+                    (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+                }.orEmpty()
+                WebExtPkg.ContentScript(
+                    matches = sList("matches"),
+                    excludeMatches = sList("excludeMatches"),
+                    js = sList("js"),
+                    css = sList("css"),
+                    runAt = sc.optString("runAt", "document_idle"),
+                    allFrames = sc.optBoolean("allFrames", false),
+                    world = sc.optString("world", "ISOLATED"),
+                )
+            }
+        }
+        val filtered = (m.contentScripts + registered)
+            .filter { it.world.equals(worldFilter, ignoreCase = true) && it.matches.isNotEmpty() }
         if (filtered.isEmpty()) return null
         val pkgDir = File(File(extRoot, ext.row.id), "pkg")
         val entries = filtered.mapNotNull { cs ->
@@ -1809,7 +2281,12 @@ object Extensions {
             grants = strList("grants"), connects = strList("connects"),
             requires = reqs, resources = ress,
             webAccessible = strList("webAccessible"), warnings = strList("warnings"),
-            originRules = ExtMeta.originRulesFor(matches, includes),
+            // A WebExtension with no manifest content_scripts (uBO Lite registers them
+            // dynamically) still needs bridge origins, from its host permissions.
+            originRules = if (webExt != null && matches.isEmpty()) {
+                if (webExt.hostPermissions.any { it == "<all_urls>" || it == "*://*/*" }) setOf("*")
+                else ExtMeta.originRulesFor(webExt.hostPermissions, emptyList())
+            } else ExtMeta.originRulesFor(matches, includes),
             webExt = webExt,
         )
     }

@@ -13,7 +13,9 @@ import java.util.Locale
  */
 object WebExtDnr {
 
-    private const val MAX_RULES_PER_EXT = 5_000
+    // uBO Lite class extensions ship tens of thousands of static rules; the old 5k cap
+    // silently kept only the first ruleset(s). Indexing below keeps evaluation fast.
+    const val MAX_RULES_PER_EXT = 60_000
     // Aligned with WebExtPkg single-file cap; big rulesets pass 4 MB and were silently skipped.
     private const val MAX_JSON_BYTES = 32 * 1024 * 1024
 
@@ -34,13 +36,56 @@ object WebExtDnr {
         val resourceTypes: Set<String> = emptySet(),
         val excludedResourceTypes: Set<String> = emptySet(),
         val domainType: String? = null, // "firstParty" | "thirdParty"
+        val rulesetId: String = "_dynamic",
+        val requestMethods: Set<String> = emptySet(),
+        val excludedRequestMethods: Set<String> = emptySet(),
+        val tabIds: Set<Int> = emptySet(),
+        val excludedTabIds: Set<Int> = emptySet(),
+        val redirectRegexSubstitution: String? = null,
+        val indexHost: String? = null,
     )
+
+    /** Rules bucketed so a request only regex-checks plausible candidates, not all 30k. */
+    class IndexedRules(val all: List<Rule>) {
+        val always = ArrayList<Rule>()
+        val byRequestHost = HashMap<String, MutableList<Rule>>()
+        val byInitiatorHost = HashMap<String, MutableList<Rule>>()
+        init {
+            for (r in all) {
+                when {
+                    r.requestDomains.isNotEmpty() ->
+                        for (d in r.requestDomains) byRequestHost.getOrPut(d) { ArrayList() } += r
+                    r.indexHost != null ->
+                        byRequestHost.getOrPut(r.indexHost) { ArrayList() } += r
+                    r.initiatorDomains.isNotEmpty() ->
+                        for (d in r.initiatorDomains) byInitiatorHost.getOrPut(d) { ArrayList() } += r
+                    else -> always += r
+                }
+            }
+        }
+        fun candidates(reqHost: String, initHost: String?): List<Rule> {
+            val out = LinkedHashSet<Rule>(always)
+            var h: String? = reqHost
+            while (h != null) {
+                byRequestHost[h]?.let { out.addAll(it) }
+                val dot = h.indexOf('.')
+                h = if (dot < 0) null else h.substring(dot + 1).takeIf { it.contains('.') }
+            }
+            var i: String? = initHost
+            while (i != null) {
+                byInitiatorHost[i]?.let { out.addAll(it) }
+                val dot = i.indexOf('.')
+                i = if (dot < 0) null else i.substring(dot + 1).takeIf { it.contains('.') }
+            }
+            return out.toList()
+        }
+    }
 
     sealed class Decision {
         data object None : Decision()
-        data object Allow : Decision()
-        data class Block(val extId: String, val ruleId: Int) : Decision()
-        data class Redirect(val extId: String, val ruleId: Int, val targetUrl: String) : Decision()
+        data class Allow(val extId: String, val ruleId: Int, val rulesetId: String = "_dynamic") : Decision()
+        data class Block(val extId: String, val ruleId: Int, val rulesetId: String = "_dynamic") : Decision()
+        data class Redirect(val extId: String, val ruleId: Int, val targetUrl: String, val rulesetId: String = "_dynamic") : Decision()
     }
 
     /** Load all enabled static DNR rulesets from an extension's `pkg/` directory. */
@@ -55,14 +100,14 @@ object WebExtDnr {
             if (!canonF.path.startsWith(canonPkg.path + File.separator) || !canonF.isFile) continue
             if (canonF.length() > MAX_JSON_BYTES) continue
             val text = runCatching { canonF.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-            out += parseRulesJson(extId, text, MAX_RULES_PER_EXT - out.size)
+            out += parseRulesJson(extId, text, MAX_RULES_PER_EXT - out.size, rs.id)
             if (out.size >= MAX_RULES_PER_EXT) break
         }
         return out
     }
 
     /** Parse a MV3 DNR rules JSON array string into [Rule]s. Pure Kotlin (JVM-testable). */
-    fun parseRulesJson(extId: String, jsonText: String, maxRules: Int = MAX_RULES_PER_EXT): List<Rule> {
+    fun parseRulesJson(extId: String, jsonText: String, maxRules: Int = MAX_RULES_PER_EXT, rulesetId: String = "_dynamic"): List<Rule> {
         if (maxRules <= 0) return emptyList()
         val raw = runCatching { WebExtPkg.MiniJson.parse(jsonText.trimStart('\uFEFF')) }.getOrNull() as? List<*>
             ?: return emptyList()
@@ -82,6 +127,7 @@ object WebExtDnr {
             }
             val redirMap = actMap["redirect"] as? Map<*, *>
             val redirUrl = redirMap?.get("url") as? String
+            val redirRegexSub = redirMap?.get("regexSubstitution") as? String
             val redirExtPath = (redirMap?.get("extensionPath") as? String)?.trimStart('/')
 
             val cond = o["condition"] as? Map<*, *> ?: emptyMap<String, Any>()
@@ -102,6 +148,14 @@ object WebExtDnr {
             val resTypes = strSet(cond["resourceTypes"])
             val exclResTypes = strSet(cond["excludedResourceTypes"])
             val domType = (cond["domainType"] as? String)?.takeIf { it == "firstParty" || it == "thirdParty" }
+            val reqMethods = strSet(cond["requestMethods"])
+            val exclReqMethods = strSet(cond["excludedRequestMethods"])
+            fun intSet(v: Any?): Set<Int> =
+                (v as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }?.toSet().orEmpty()
+            val indexHost = urlFilter?.takeIf { it.startsWith("||") }?.let { f ->
+                val host = f.substring(2).takeWhile { it !in "^/*:|" }.lowercase(Locale.US)
+                host.takeIf { it.contains('.') && '*' !in it }
+            }
 
             out += Rule(
                 extId = extId,
@@ -118,6 +172,13 @@ object WebExtDnr {
                 resourceTypes = resTypes,
                 excludedResourceTypes = exclResTypes,
                 domainType = domType,
+                rulesetId = rulesetId,
+                requestMethods = reqMethods,
+                excludedRequestMethods = exclReqMethods,
+                tabIds = intSet(cond["tabIds"]),
+                excludedTabIds = intSet(cond["excludedTabIds"]),
+                redirectRegexSubstitution = redirRegexSub,
+                indexHost = indexHost,
             )
         }
         return out
@@ -129,16 +190,27 @@ object WebExtDnr {
         requestUrl: String,
         initiatorUrl: String?,
         resourceType: String,
+        method: String? = null,
+        tabId: Int = -1,
+    ): Decision = evaluate(IndexedRules(rules), requestUrl, initiatorUrl, resourceType, method, tabId)
+
+    fun evaluate(
+        index: IndexedRules,
+        requestUrl: String,
+        initiatorUrl: String?,
+        resourceType: String,
+        method: String? = null,
+        tabId: Int = -1,
     ): Decision {
-        if (rules.isEmpty()) return Decision.None
+        if (index.all.isEmpty()) return Decision.None
         val reqUri = runCatching { URI(requestUrl) }.getOrNull() ?: return Decision.None
         val reqHost = reqUri.host?.lowercase(Locale.US) ?: return Decision.None
         val initHost = initiatorUrl?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
         val isThirdParty = initHost != null && !sameSite(reqHost, initHost)
 
         var best: Rule? = null
-        for (r in rules) {
-            if (!matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty)) continue
+        for (r in index.candidates(reqHost, initHost)) {
+            if (!matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId)) continue
             val prev = best
             if (prev == null ||
                 r.priority > prev.priority ||
@@ -149,22 +221,28 @@ object WebExtDnr {
         }
         val win = best ?: return Decision.None
         return when (win.action) {
-            ActionType.ALLOW -> Decision.Allow
+            ActionType.ALLOW -> Decision.Allow(win.extId, win.id, win.rulesetId)
             ActionType.BLOCK -> Decision.Block(win.extId, win.id)
             ActionType.UPGRADE_SCHEME -> {
                 if (requestUrl.startsWith("http://", ignoreCase = true)) {
-                    Decision.Redirect(win.extId, win.id, "https://" + requestUrl.substring(7))
+                    Decision.Redirect(win.extId, win.id, "https://" + requestUrl.substring(7), win.rulesetId)
                 } else Decision.None
             }
             ActionType.REDIRECT -> {
                 val target = when {
+                    !win.redirectRegexSubstitution.isNullOrBlank() && win.urlRegex != null -> {
+                        val m = win.urlRegex.find(requestUrl)
+                        if (m == null) null else win.redirectRegexSubstitution.replace(Regex("\\\\(\\d)")) { g ->
+                            m.groupValues.getOrNull(g.groupValues[1].toInt()) ?: ""
+                        }
+                    }
                     !win.redirectUrl.isNullOrBlank() -> win.redirectUrl
                     !win.redirectExtensionPath.isNullOrBlank() ->
                         "https://${win.extId}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/${win.redirectExtensionPath}"
                     else -> null
                 }
                 if (target != null && (target.startsWith("https://", true) || target.startsWith("http://", true))) {
-                    Decision.Redirect(win.extId, win.id, target)
+                    Decision.Redirect(win.extId, win.id, target, win.rulesetId)
                 } else Decision.None
             }
         }
@@ -184,7 +262,14 @@ object WebExtDnr {
         initHost: String?,
         resourceType: String,
         isThirdParty: Boolean,
+        method: String? = null,
+        tabId: Int = -1,
     ): Boolean {
+        val m = method?.lowercase(Locale.US)
+        if (r.requestMethods.isNotEmpty() && (m == null || m !in r.requestMethods)) return false
+        if (r.excludedRequestMethods.isNotEmpty() && m != null && m in r.excludedRequestMethods) return false
+        if (r.tabIds.isNotEmpty() && tabId !in r.tabIds) return false
+        if (r.excludedTabIds.isNotEmpty() && tabId in r.excludedTabIds) return false
         if (r.resourceTypes.isNotEmpty() && resourceType !in r.resourceTypes) return false
         if (r.excludedResourceTypes.isNotEmpty() && resourceType in r.excludedResourceTypes) return false
         if (r.domainType == "thirdParty" && !isThirdParty) return false
