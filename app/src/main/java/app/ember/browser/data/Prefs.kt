@@ -76,6 +76,11 @@ object Prefs {
         get() = p.getBoolean("block3pc", true)
         set(v) = p.edit().putBoolean("block3pc", v).apply()
 
+    /** Extensions screen opt-in gate: off by default so shipping builds show the "Not Baked" screen. */
+    var extensionsEnabled: Boolean
+        get() = p.getBoolean("extEnabled", false)
+        set(v) = p.edit().putBoolean("extEnabled", v).apply()
+
     /** Home screen widgets (all off by default: a clean home). They live in one swipeable stack. */
     val WIDGETS = listOf(
         "crushed" to "Ads crushed", "moon" to "Moon tonight", "note" to "Sticky note", "back" to "Jump back in", "later" to "Read later",
@@ -161,9 +166,24 @@ object Prefs {
         get() = p.getBoolean("hideCookies", true)
         set(v) = p.edit().putBoolean("hideCookies", v).apply()
 
-    /** Sites whose CSP refused the scriptlet <script>: the app injects scriptlets there itself. */
-    val cspOrigins: Set<String> get() = p.getStringSet("cspOrigins", emptySet())!!
-    fun addCspOrigin(o: String) { if (o !in cspOrigins) p.edit().putStringSet("cspOrigins", HashSet(cspOrigins) + o).apply() }
+    /** Sites whose CSP refused the scriptlet <script>: the app injects scriptlets there itself (LRU-capped). */
+    private const val MAX_CSP_ORIGINS = 64
+    val cspOrigins: Set<String>
+        @Synchronized get() {
+            val raw = p.getString("cspOriginsLru", null) ?: return p.getStringSet("cspOrigins", emptySet())?.toSet() ?: emptySet()
+            return runCatching {
+                val a = org.json.JSONArray(raw)
+                LinkedHashSet<String>(a.length()).apply { for (i in 0 until a.length()) add(a.getString(i)) }
+            }.getOrDefault(emptySet())
+        }
+
+    @Synchronized fun addCspOrigin(o: String) {
+        val list = ArrayList(cspOrigins)
+        list.remove(o)
+        list.add(o)
+        while (list.size > MAX_CSP_ORIGINS) list.removeAt(0)
+        p.edit().putString("cspOriginsLru", org.json.JSONArray(list).toString()).remove("cspOrigins").apply()
+    }
 
     /** Darken light pages when the phone is in dark mode. */
     var darkPages: Boolean
@@ -243,8 +263,63 @@ object Prefs {
     fun permAllowed(host: String?, kind: String) = host != null && host in hostSet("perm_$kind")
     fun allowPerm(host: String, kind: String) = toggleHost("perm_$kind", host, true)
 
-    fun isDesktopFor(host: String?) = host != null && host in hostSet("desktop")
-    fun setDesktopFor(host: String, on: Boolean) = toggleHost("desktop", host, on)
+    private fun desktopBase(host: String) =
+        host.lowercase().removePrefix("www.").removePrefix("m.").removePrefix("mobile.").replace(".m.", ".")
+
+    fun isDesktopFor(host: String?): Boolean {
+        if (host == null) return false
+        val s = hostSet("desktop")
+        return host in s || desktopBase(host) in s
+    }
+
+    fun setDesktopFor(host: String, on: Boolean) {
+        val base = desktopBase(host)
+        toggleHost("desktop", base, on)
+        if (!on && host != base) toggleHost("desktop", host, false)
+    }
+
+    /** Global User client preset ID (see [app.ember.browser.UserClient.Preset]). */
+    var userClientId: String
+        get() = p.getString("userClient", "default") ?: "default"
+        set(v) = p.edit().putString("userClient", v).apply()
+
+    /** Global custom User-Agent string when [userClientId] == "custom". */
+    var customUserAgent: String
+        get() = p.getString("customUa", "") ?: ""
+        set(v) = p.edit().putString("customUa", v).apply()
+
+    /** Per-site User client override (null = use global [userClientId]). */
+    fun userClientFor(host: String?): String? {
+        if (host == null) return null
+        return p.getString("ua_${desktopBase(host)}", null) ?: p.getString("ua_$host", null)
+    }
+
+    fun setUserClientFor(host: String, id: String?) {
+        val base = desktopBase(host)
+        val e = p.edit()
+        if (id == null) {
+            e.remove("ua_$base").remove("ua_$host")
+        } else {
+            e.putString("ua_$base", id)
+        }
+        e.apply()
+    }
+
+    fun customUserAgentFor(host: String?): String? {
+        if (host == null) return null
+        return p.getString("uac_${desktopBase(host)}", null) ?: p.getString("uac_$host", null)
+    }
+
+    fun setCustomUserAgentFor(host: String, ua: String?) {
+        val base = desktopBase(host)
+        val e = p.edit()
+        if (ua.isNullOrBlank()) {
+            e.remove("uac_$base").remove("uac_$host")
+        } else {
+            e.putString("uac_$base", ua)
+        }
+        e.apply()
+    }
 
     /** Per-site override for making room above the island: true = always, false = never, null = auto. */
     fun liftFor(host: String?): Boolean? = when {
@@ -263,6 +338,26 @@ object Prefs {
     /** Hosts where https:// didn't work, so Orion stays on http:// there. */
     fun isHttpOnly(host: String?) = host != null && host in hostSet("httpOnly")
     fun setHttpOnly(host: String) = toggleHost("httpOnly", host, true)
+
+    /** Per-extension user consent for `@connect`-omitted cross-origin XHR targets (true=allow, false=deny, null=ask). */
+    fun extConnectDecision(extId: String, host: String): Boolean? {
+        if (!::p.isInitialized) return null
+        val key = "ext_conn_${extId}_${host.lowercase(java.util.Locale.US)}"
+        return if (p.contains(key)) p.getBoolean(key, false) else null
+    }
+
+    fun setExtConnectDecision(extId: String, host: String, allow: Boolean) {
+        if (!::p.isInitialized) return
+        p.edit().putBoolean("ext_conn_${extId}_${host.lowercase(java.util.Locale.US)}", allow).apply()
+    }
+
+    fun clearExtConnectDecisions(extId: String) {
+        if (!::p.isInitialized) return
+        val prefix = "ext_conn_${extId}_"
+        val e = p.edit()
+        for (k in p.all.keys) if (k.startsWith(prefix)) e.remove(k)
+        e.apply()
+    }
 
     fun searchUrl(query: String): String {
         val enc = java.net.URLEncoder.encode(query, "UTF-8")

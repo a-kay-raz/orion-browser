@@ -7,8 +7,6 @@ import android.view.View
 
 /** What a screen needs from the browser it lives in. */
 interface ScreenHost {
-    /** Close the screen's tab. */
-    fun screenClose(s: Screen)
     /** Open a page (the screen's tab turns into that page). */
     fun screenOpen(s: Screen, url: String)
     /** startActivityForResult on the screen's behalf; the result comes back to [Screen.onActivityResult]. */
@@ -28,7 +26,6 @@ abstract class Screen(val act: Activity, val host: ScreenHost) : ContextWrapper(
     lateinit var root: View; private set
     protected fun setContentView(v: View) { root = v }
     protected val window get() = act.window
-    protected fun finish() = host.screenClose(this)
     protected fun openUrl(url: String) = host.screenOpen(this, url)
     @Suppress("UNUSED_PARAMETER")
     protected fun startActivityForResult(i: Intent, req: Int) = host.screenForResult(this, i, req)
@@ -40,6 +37,7 @@ abstract class Screen(val act: Activity, val host: ScreenHost) : ContextWrapper(
     /** The screen's tab came to the front / went away. */
     open fun onShow() {}
     open fun onHide() {}
+    open fun onDestroy() {}
     open fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {}
 
     companion object {

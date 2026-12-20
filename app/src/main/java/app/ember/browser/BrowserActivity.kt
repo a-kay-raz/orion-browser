@@ -31,6 +31,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
 import android.view.WindowInsetsController
+import android.view.inputmethod.InputMethodManager
 import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.HttpAuthHandler
@@ -90,7 +91,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     companion object {
         private const val REQ_FILE = 1
-        private const val REQ_LIST = 2
+        private const val REQ_EXT_IMPORT = 3
         private const val PERM_WEB = 10
         private const val PERM_GEO = 11
         private const val PERM_STORAGE = 12
@@ -128,7 +129,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Per-WebView document-start dark-pages script, re-registered when the toggle flips. */
     private val amoledHandles = HashMap<WebView, androidx.webkit.ScriptHandler>()
     private var mobileUA = ""
-    private var desktopUA = ""
+    private var chromeVer = "Chrome/131.0.0.0"
+    private var defaultUaMeta: androidx.webkit.UserAgentMetadata? = null
     private val sessionBlocked = AtomicLong(0)
     /** Tab a pull-to-refresh reload belongs to; the spinner dies with it, never sticks. */
     private var refreshingTab: Tab? = null
@@ -141,8 +143,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingPermission: PermissionRequest? = null
-    private var pendingGeo: Pair<String, GeolocationPermissions.Callback>? = null
+    private var pendingPermission: Triple<PermissionRequest, String, Boolean>? = null
+    private var pendingGeo: PendingGeo? = null
+
+    private data class PendingGeo(val origin: String, val host: String, val incognito: Boolean, val cb: GeolocationPermissions.Callback)
 
     private var insetTop = 0
     private var insetBottom = 0
@@ -215,18 +219,75 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         PageScripts.load(this)
         docStartScripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
         Adblock.onEngineChanged = { refreshScriptlets() }
+        app.ember.browser.ext.Extensions.onDocStartStorageChanged = { extId, incognito ->
+            runOnUiThread { app.ember.browser.ext.Extensions.refreshStorageScripts(extId, incognito, tabs, docStartScripts) }
+        }
+        app.ember.browser.ext.Extensions.onOpenTabRequest = { url, active ->
+            openTab(url, parent = current, incognito = current?.incognito == true, select = active)
+        }
+        app.ember.browser.ext.Extensions.onStylusCompiled = { extId ->
+            runOnUiThread {
+                app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)
+                current?.let { cur ->
+                    if (!cur.isHome && cur.internal == null && app.ember.browser.ext.Extensions.affectsOpenTabs(listOf(cur), extId)) {
+                        cur.webView?.reload()
+                    }
+                }
+            }
+        }
+        app.ember.browser.ext.Extensions.onDownloadRequest = { tabId, dlUrl, dlName ->
+            val tab = tabs.firstOrNull { it.id == tabId } ?: current
+            val w = tab?.webView
+            if (tab != null && w != null) {
+                val cd = dlName?.replace("\"", "")?.let { "attachment; filename=\"$it\"" }
+                downloads.start(w, dlUrl, w.settings.userAgentString, cd, null, tab.incognito) {}
+            }
+        }
+        app.ember.browser.ext.Extensions.onNotificationRequest = { title, text ->
+            island.flash(if (text.isNotBlank()) "$title: $text" else title)
+        }
+        app.ember.browser.ext.Extensions.onConnectConfirmRequest = { extName, targetHost, pageHost, cb ->
+            app.ember.browser.ui.ExtUi.openConnectConfirmSheet(this, extName, targetHost, pageHost, cb)
+        }
+        app.ember.browser.ext.Extensions.onWxTabsQuery = { activeOnly, allowIncognitoTabs ->
+            val arr = org.json.JSONArray()
+            val cur = current
+            val list = if (activeOnly) listOfNotNull(cur) else tabs.toList()
+            for (tab in list) {
+                if (tab.incognito && !allowIncognitoTabs) continue
+                arr.put(
+                    org.json.JSONObject()
+                        .put("id", tab.id)
+                        .put("url", tab.url)
+                        .put("title", tab.title)
+                        .put("active", tab === cur)
+                        .put("incognito", tab.incognito)
+                )
+            }
+            arr
+        }
+        app.ember.browser.ext.Extensions.onWxTabCreate = { url ->
+            var created: org.json.JSONObject? = null
+            runOnUiThread {
+                val nt = openTab(url, parent = current, incognito = current?.incognito == true, select = true)
+                created = org.json.JSONObject().put("id", nt.id).put("url", nt.url).put("active", true)
+            }
+            created ?: org.json.JSONObject().put("url", url)
+        }
         val def = WebSettings.getDefaultUserAgent(this)
         mobileUA = def.replace("; wv)", ")").replace(Regex("Version/\\d+\\.\\d+ "), "")
-        val chrome = Regex("Chrome/[\\d.]+").find(def)?.value ?: "Chrome/130.0.0.0"
-        desktopUA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) $chrome Safari/537.36"
+        chromeVer = UserClient.extractChromeVersion(def)
 
         downloads = Downloads(this, this)
         suggestions = Suggestions(this) { island.setSuggestCount(it.size) }
         suggestions.iconFor = { h ->
             val e = Prefs.searchEngine
             if (Uri.parse(e.search).host?.removePrefix("www.") == h) EngineIcons.get(this, e) {}
-            else tabs.firstOrNull { it.favicon != null && it.host?.removePrefix("www.")?.removePrefix("m.") == h }?.favicon ?: savedIcon(h)
+            else tabs.firstOrNull { it.favicon != null && it.host?.removePrefix("www.")?.removePrefix("m.") == h }?.favicon
+                ?: savedIcon(h) { suggestions.notifyDataSetChanged() }
         }
+        Thumbs.warm(this)
+        Prefs.readLater.forEach { (u, _) -> Uri.parse(u).host?.let { savedIcon(it) } }
         island.suggestList.adapter = suggestions
         island.suggestList.setOnItemClickListener { _, v, pos, _ ->
             Haptics.tap(v)
@@ -324,13 +385,28 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onDestroy() {
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
+        app.ember.browser.ext.Extensions.onDocStartStorageChanged = null
+        app.ember.browser.ext.Extensions.onOpenTabRequest = null
+        app.ember.browser.ext.Extensions.onConnectConfirmRequest = null
+        app.ember.browser.ext.Extensions.onStylusCompiled = null
+        app.ember.browser.ext.Extensions.onDownloadRequest = null
+        app.ember.browser.ext.Extensions.onNotificationRequest = null
+        app.ember.browser.ext.Extensions.onWxTabsQuery = null
+        app.ember.browser.ext.Extensions.onWxTabCreate = null
+        app.ember.browser.ext.WebExtBgHost.destroyAll()
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         // answer every callback the page is still waiting on, or its renderer hangs on
         fileCallback?.onReceiveValue(null); fileCallback = null
-        pendingPermission?.deny(); pendingPermission = null
-        pendingGeo?.let { (origin, cb) -> cb.invoke(origin, false, false) }; pendingGeo = null
+        pendingPermission?.first?.deny(); pendingPermission = null
+        pendingGeo?.let { it.cb.invoke(it.origin, false, false) }; pendingGeo = null
         peekTab?.webView?.let { destroyWebView(it) }; peekTab = null; peek = null
-        tabs.forEach { it.webView?.destroy() }
+        main.removeCallbacksAndMessages(null)
+        suggestions.destroy()
+        downloads.destroy()
+        tabs.forEach {
+            it.screen?.let { sc -> sc.onHide(); sc.onDestroy() }
+            it.webView?.let { w -> app.ember.browser.ext.Extensions.detach(w); w.destroy() }
+        }
         io.shutdown()  // queued writes finish; no new work after this
         scriptletHandles.clear()
         amoledHandles.clear()
@@ -384,7 +460,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun applyInsets(top: Int, bottom: Int, nav: Int) {
         insetTop = top; insetBottom = bottom; insetNav = nav
-        swipe.setPadding(0, top, 0, bottom)
+        // + barInsetPx: settle mode (see updateLift) reserves the site bar's height below the
+        // web content, so the page itself sits above the pill instead of the pill jumping over it.
+        swipe.setPadding(0, top, 0, bottom + barInsetPx)
         swipe.setProgressViewOffset(false, dp(8), dp(64))
         val lp = island.layoutParams as FrameLayout.LayoutParams
         val m = bottom + dp(12)
@@ -448,7 +526,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (refreshingTab != null && refreshingTab !== t) stopRefreshing()
         if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
-        else island.setSite(t.color, t.letter, t.favicon, line, t.incognito)
+        else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
         suggestions.ink = island.ink; suggestions.soft = island.soft; suggestions.raised = island.raised
         suggestions.accent = island.accent; suggestions.onAccent = island.onAccent
         if (tabs.size > 1) {
@@ -464,10 +542,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun updateMediaIsland() {
         val m = mediaTab
-        if (m == null || tabs.indexOf(m) < 0) { mediaTab = null; island.setMedia(null, "", false, 0, "", null); MediaService.stop(this); return }
-        val sub = (m.host?.removePrefix("www.") ?: "") + if (m !== current) " · another tab" else ""
+        if (m == null || tabs.indexOf(m) < 0) { mediaTab = null; island.setMedia(null, false, 0, "", null); MediaService.stop(this); return }
         val title = (Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }
-        island.setMedia(title, sub, mediaPlaying, m.color, m.letter, m.favicon)
+        island.setMedia(title, mediaPlaying, m.color, m.letter, m.favicon, m.art)
         // a not-visible WebView's renderer is normally waived (frozen/throttled in the
         // background, which starves YouTube's segment fetches): keep the playing tab's
         // renderer important even while hidden, hand it back when playback stops
@@ -492,22 +569,49 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // ---- site logos kept after a visit, so suggestions and history show them later
     private val iconDir by lazy { java.io.File(filesDir, "icons").apply { mkdirs() } }
     private val iconCache = HashMap<String, Bitmap?>()
-    private fun iconFile(host: String) = java.io.File(iconDir, host.removePrefix("www.").removePrefix("m.").replace('/', '_') + ".png")
+    private val iconLoading = HashSet<String>()
+    private val iconWaiters = HashMap<String, MutableList<() -> Unit>>()
+    private fun iconKey(host: String) = host.removePrefix("www.").removePrefix("m.")
+    private fun iconFile(host: String) = java.io.File(iconDir, iconKey(host).replace('/', '_') + ".png")
     private fun saveIcon(host: String, icon: Bitmap) {
-        val key = host.removePrefix("www.").removePrefix("m.")
-        val have = iconCache[key]
-        if (have != null && have.width >= icon.width) return
-        iconCache[key] = icon
-        io.execute { runCatching { iconFile(host).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+        val key = iconKey(host)
+        synchronized(iconCache) {
+            val have = iconCache[key]
+            if (have != null && have.width >= icon.width) return
+            iconCache[key] = icon
+        }
+        io.execute { runCatching { iconFile(key).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
     }
-    private fun savedIcon(host: String): Bitmap? = iconCache.getOrPut(host) {
-        iconFile(host).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) }
+    private fun savedIcon(host: String, onReady: (() -> Unit)? = null): Bitmap? {
+        val key = iconKey(host)
+        if (key.isBlank()) return null
+        val startLoad: Boolean
+        synchronized(iconCache) {
+            if (iconCache.containsKey(key)) return iconCache[key]
+            if (onReady != null) iconWaiters.getOrPut(key) { ArrayList() }.add(onReady)
+            startLoad = iconLoading.add(key)
+        }
+        if (startLoad) io.execute {
+            val bmp = runCatching { iconFile(key).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) } }.getOrNull()
+            val cbs = synchronized(iconCache) {
+                iconCache.putIfAbsent(key, bmp)
+                iconLoading.remove(key)
+                iconWaiters.remove(key)
+            }
+            if (bmp != null && !cbs.isNullOrEmpty()) main.post { cbs.forEach { it() } }
+        }
+        return null
     }
 
     private fun navigate(input: String) {
-        val t = current ?: openTab(HOME_URL)
+        val url = UrlUtil.fromInput(input)
         island.rest()
-        load(t, UrlUtil.fromInput(input))
+        if (app.ember.browser.ext.ExtMeta.isUserScriptUrl(url)) {
+            installExtensionUrl(url)
+            return
+        }
+        val t = current ?: openTab(HOME_URL)
+        load(t, url)
     }
 
     /** Quick actions for the current page, always in the same fixed order. */
@@ -540,6 +644,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 add(Action("reload", "Reload", R.drawable.ic_reload))
             }
             if (t?.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
+            if (onPage) add(Action("client", clientActionLabel(t), R.drawable.ic_phone))
+            add(Action("extensions", extActionLabel(t), R.drawable.ic_extensions))
             add(Action("newtab", "New tab", R.drawable.ic_plus))
             add(Action("incognito", "Incognito", R.drawable.ic_incognito))
             add(Action("bookmarks", "Bookmarks", R.drawable.ic_bookmark))
@@ -566,7 +672,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val s = Sheet(this, "Your menu", "Hold the pill to open it")
         val names = linkedMapOf("bookmark" to "Bookmark", "pin" to "Pin tab", "desktop" to "Desktop site", "reader" to "Reader",
             "share" to "Share", "copy" to "Copy link", "find" to "Find on page", "translate" to "Translate", "pdf" to "Save as PDF",
-            "shield" to "Shield", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
+            "shield" to "Shield", "client" to "User client", "extensions" to "Extensions", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
             "incognito" to "Incognito tab", "bookmarks" to "Bookmarks", "history" to "History", "downloads" to "Downloads",
             "passwords" to "Passwords", "settings" to "Settings")
         names.forEach { (id, label) -> s.check(label, id !in hidden) { on -> if (on) hidden -= id else hidden += id; Prefs.hiddenActions = hidden.toSet() } }
@@ -828,8 +934,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 "bookmark" -> t?.let { if (Db.isBookmarked(it.url)) Db.removeBookmark(it.url) else Db.addBookmark(it.url, it.displayTitle) }
                 "pin" -> t?.let { togglePin(it) }
                 "desktop" -> t?.let {
-                    it.host?.let { h -> Prefs.setDesktopFor(h, !it.desktop) }
-                    applyDesktop(it, !it.desktop); it.webView?.reload()
+                    val next = !it.desktop
+                    it.host?.let { h ->
+                        Prefs.setDesktopFor(h, next)
+                        if (!next) {
+                            val siteClient = UserClient.Preset.fromId(Prefs.userClientFor(h))
+                            if (siteClient.isDesktop) Prefs.setUserClientFor(h, null)
+                        }
+                    }
+                    applyDesktop(it, next)
+                    val curUrl = it.webView?.url ?: it.url
+                    val desktopUrl = if (next) desktopUrlFor(curUrl) else curUrl
+                    if (desktopUrl != curUrl) it.webView?.loadUrl(desktopUrl) else it.webView?.reload()
                 }
                 "reader" -> t?.let { toggleReader(it) }
             }
@@ -844,7 +960,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val on = liftPx == 0
                 it.host?.let { h -> Prefs.setLiftFor(h, on) }
                 updateLift()
-                island.flash(if (on) "⤒ Island sits above this site's buttons" else "⤓ Island stays down on this site")
+                island.flash(if (on) "⤒ Page sits above the pill on this site" else "⤓ Pill stays over the page on this site")
             }
             "reload" -> t?.webView?.reload()
             "translate" -> t?.let { translate(it) }
@@ -864,8 +980,105 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
                 .show()
             "bookmarks", "history", "downloads", "settings" -> openInternal(id)
+            "client" -> t?.let { tab ->
+                val curUrl = tab.webView?.url ?: tab.url
+                UserClient.openPickerSheet(this, tab.host) { _, chosen ->
+                    val wantDesktop = Prefs.isDesktopFor(tab.host) || chosen.isDesktop
+                    applyDesktop(tab, wantDesktop, tab.host)
+                    val targetUrl = if (wantDesktop) desktopUrlFor(curUrl) else curUrl
+                    if (targetUrl != curUrl) tab.webView?.loadUrl(targetUrl) else tab.webView?.reload()
+                    updateIsland()
+                }
+            }
+            "extensions" -> app.ember.browser.ui.ExtUi.openTabSheet(
+                act = this,
+                tab = t,
+                tabs = tabs,
+                onImportClick = { runCatching { @Suppress("DEPRECATION") startActivityForResult(app.ember.browser.ui.ExtUi.buildImportIntent(), REQ_EXT_IMPORT) } },
+                onOpenStore = { site -> openExtStore(siteHost = site) },
+                onChanged = { extId -> onExtensionsChanged(extId, fromSettings = false) },
+                onOpenPopup = { ext -> openExtPopup(ext) },
+            )
 
         }
+    }
+
+    private fun extActionLabel(t: Tab?): String {
+        val n = if (t != null) app.ember.browser.ext.Extensions.menuCommands(t.id).size else 0
+        return if (n > 0) "Extensions ($n)" else "Extensions"
+    }
+
+    private fun clientActionLabel(t: Tab?): String {
+        val id = t?.host?.let { Prefs.userClientFor(it) } ?: Prefs.userClientId
+        val p = UserClient.Preset.fromId(id)
+        return if (p == UserClient.Preset.DEFAULT) "User client" else p.shortLabel
+    }
+
+    fun openTabsSnapshot(): List<Tab> = tabs.toList()
+
+    private var pendingStoreQuery: String? = null
+    private var pendingStoreSite: String? = null
+
+    fun openExtStore(siteHost: String? = null, query: String? = null) {
+        val existing = tabs.firstOrNull { it.internal == "extensions" }
+        if (existing != null) {
+            (existing.screen as? app.ember.browser.ui.ExtStoreScreen)?.applyQuery(query, siteHost)
+            if (wallet.showing) wallet.dismiss { select(existing) } else select(existing)
+            return
+        }
+        pendingStoreQuery = query
+        pendingStoreSite = siteHost
+        openInternal("extensions")
+    }
+
+    fun installExtensionFromStore(
+        url: String,
+        isPackage: Boolean = app.ember.browser.ext.WebExtPkg.isPackageName(url),
+        storeId: String? = null,
+    ) {
+        if (isPackage) {
+            installExtensionPackageUrl(url, storeId = storeId)
+        } else {
+            installExtensionUrl(url)
+        }
+    }
+
+    fun onExtensionsChanged(reloadExtId: String?, fromSettings: Boolean) {
+        app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)
+        tabs.forEach { (it.screen as? app.ember.browser.ui.ExtStoreScreen)?.refreshUi() }
+        if (reloadExtId == null || !app.ember.browser.ext.Extensions.affectsOpenTabs(tabs, reloadExtId)) return
+        val cur = current
+        if (!fromSettings && cur != null && app.ember.browser.ext.Extensions.affectsOpenTabs(listOf(cur), reloadExtId)) {
+            island.ask("↻", "Reload this page?", "To apply your extension change", "Later", "Reload", timeoutMs = 5000) {
+                if (it) cur.webView?.reload()
+            }
+        } else {
+            island.flash("↻ Reload affected tab(s) to apply")
+        }
+    }
+
+    private fun installExtensionUrl(url: String) {
+        island.flash("🧩 Checking script…")
+        app.ember.browser.ui.ExtUi.installFromUrl(
+            act = this, io = io, main = main, url = url,
+            onError = { app.ember.browser.ui.ExtUi.showErrorSheet(this, "Couldn't install extension", it) },
+            onInstalled = { ext ->
+                island.flash("Installed ${ext.row.name}")
+                onExtensionsChanged(ext.row.id, fromSettings = false)
+            },
+        )
+    }
+
+    private fun installExtensionPackageUrl(url: String, storeId: String? = null) {
+        island.flash("🧩 Checking extension…")
+        app.ember.browser.ui.ExtUi.installPackageFromUrl(
+            act = this, io = io, main = main, url = url, storeId = storeId,
+            onError = { app.ember.browser.ui.ExtUi.showErrorSheet(this, "Couldn't install extension", it) },
+            onInstalled = { ext ->
+                island.flash("Installed ${ext.row.name}")
+                onExtensionsChanged(ext.row.id, fromSettings = false)
+            },
+        )
     }
 
     private fun openShield() {
@@ -939,6 +1152,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun cardInfo(t: Tab) = if (t.internal != null) CardInfo(
         t.id, INTERNAL_PAGES[t.internal] ?: "OSIRIS", "OSIRIS", Kit.sky()[1], "O", internalIcon(t.internal!!), t.thumb, false,
+        pinned = t.pinned,
     ) else CardInfo(
         t.id, if (t.isHome) "New tab" else pillTitle(t.title) ?: (t.host?.removePrefix("www.") ?: t.displayTitle), if (t.isHome) (if (t.incognito) "Nothing is saved" else "Home") else (t.host?.removePrefix("www.") ?: t.url),
         if (t.isHome) Palette.ACCENT else (if (t.color != 0) t.color else Palette.forHost(t.host)),
@@ -950,13 +1164,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun walletPick(id: Long) { tabs.firstOrNull { it.id == id }?.let { select(it) } }
     override fun walletClose(id: Long) { tabs.firstOrNull { it.id == id }?.let { closeTab(it) } }
+    override fun walletPin(id: Long) { tabs.firstOrNull { it.id == id }?.let { togglePin(it) } }
     override fun walletCloseAll() {
         val gone = tabs.filter { !it.pinned }   // pinned tabs stay
         if (gone.isEmpty()) { wallet.dismiss(); return }
         val was = current
         val kept = tabs.size - gone.size
         wallet.dismiss {
-            gone.forEach { closeTab(it, keepThumb = true) } // with nothing pinned, the last one leaves a fresh new tab
+            gone.forEach { closeTab(it, keepThumb = true, selectNext = false) } // with nothing pinned, the last one leaves a fresh new tab
+            if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null) }
+            else if (current !in tabs) { current = null; select(tabs.last()) }
+            else updateIsland()
             val fresh = current
             island.ask("🗑", "Closed ${gone.size} tabs", if (kept > 0) "Pinned tabs stay" else "Every tab is gone", "OK", "Undo", timeoutMs = 7000) { undo ->
                 if (!undo) { gone.forEach { Thumbs.delete(this, it.key) }; return@ask }
@@ -1113,6 +1331,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun destroyWebView(w: WebView) {
         scriptletHandles.remove(w)
         amoledHandles.remove(w)
+        app.ember.browser.ext.Extensions.detach(w)
         (w.parent as? ViewGroup)?.removeView(w)
         w.stopLoading()
         w.destroy()
@@ -1125,17 +1344,22 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         deleteIncognitoProfile(force = tabs.none { it.incognito && it.webView != null })
     }
 
-    private fun closeTab(t: Tab, keepThumb: Boolean = false) {
+    private fun closeTab(t: Tab, keepThumb: Boolean = false, selectNext: Boolean = true) {
         val idx = tabs.indexOf(t)
         if (idx < 0) return
         tabs.removeAt(idx)
+        app.ember.browser.ext.Extensions.onTabClosed(t.id)
         if (t === mediaTab) { mediaTab = null; mediaPlaying = false; updateMediaIsland() }
         if (t.internal == "settings" && t === current) main.post { refreshFromSettings() }
         t.webView?.let { destroyWebView(it) }
         t.webView = null; t.saved = null
         if (!keepThumb) Thumbs.delete(this, t.key)
-        t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root) }; t.screen = null
-        if (t.incognito && tabs.none { it.incognito }) { incognitoWipePending = true; main.postDelayed(incognitoWipe, 500) }
+        t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); sc.onDestroy() }; t.screen = null
+        if (t.incognito && tabs.none { it.incognito }) {
+            app.ember.browser.ext.Extensions.clearIncognitoStorage()
+            incognitoWipePending = true; main.postDelayed(incognitoWipe, 500)
+        }
+        if (!selectNext) return
         if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null); return }
         if (current === t) {
             current = null
@@ -1197,7 +1421,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     }
                 }, 1200)
             }
-            if (select) cur?.let { select(it) }
+            if (select) (cur?.takeIf { it in tabs } ?: tabs.lastOrNull())?.let { select(it) }
         }
     }
 
@@ -1234,10 +1458,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             javaScriptCanOpenWindowsAutomatically = false
             mixedContentMode = WebSettings.MIXED_CONTENT_COMPATIBILITY_MODE
             allowFileAccess = false
-            allowContentAccess = true
-            userAgentString = mobileUA
+            allowContentAccess = false
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA) && defaultUaMeta == null) {
+                defaultUaMeta = runCatching { WebSettingsCompat.getUserAgentMetadata(this) }.getOrNull()
+            }
             if (t.incognito && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) cacheMode = WebSettings.LOAD_NO_CACHE
         }
+        applyDesktop(t, t.desktop)
         // Passkeys / security keys (WebAuthn) through Android's Credential Manager, as a browser.
         // Only when Android granted us the origin permission: without it WebView crashes the app
         // (SecurityException from Credential Manager) the moment a site asks for a passkey.
@@ -1249,26 +1476,45 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.addJavascriptInterface(downloads.Bridge(), PageScripts.DL)
         w.addJavascriptInterface(MediaBridge(t), PageScripts.MEDIA)
         w.addJavascriptInterface(ScrollBridge(t), PageScripts.SCROLL)
+        w.addJavascriptInterface(FocusBridge(t), PageScripts.FOCUS)
         w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         if (docStartScripts) {
             WebViewCompat.addDocumentStartJavaScript(w, PageScripts.main, setOf("*"))
             if (Palette.theme == app.ember.browser.ui.Theme.PAPER) WebViewCompat.addDocumentStartJavaScript(w, PageScripts.paper, setOf("*"))
             attachScriptlets(w)
         }
+        app.ember.browser.ext.Extensions.attach(w, t, docStartScripts)
         applyDarkPages(w)
         w.settings.textZoom = Prefs.textZoomFor(t.host)
         w.webViewClient = Client(t)
         w.webChromeClient = Chrome(t)
         w.setDownloadListener { url, ua, cd, mime, _ ->
             val blankPopup = t.parentId != null && t.isHome && w.copyBackForwardList().size == 0
+            val guessed = FileNames.guess(url, cd, mime)
+            if (url.startsWith("https://", ignoreCase = true) &&
+                (app.ember.browser.ext.ExtMeta.isUserScriptUrl(url) || guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
+            ) {
+                installExtensionUrl(url)
+                if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+                return@setDownloadListener
+            }
+            if (url.startsWith("https://", ignoreCase = true) &&
+                (guessed.endsWith(".crx", true) || guessed.endsWith(".xpi", true) ||
+                    mime.equals("application/x-chrome-extension", true) || mime.equals("application/x-xpinstall", true))
+            ) {
+                installExtensionPackageUrl(url)
+                if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+                return@setDownloadListener
+            }
             // a download doesn't replace the page: the tab keeps the page's address, or it would
             // download the file again every time the tab is restored
             // (the link may have redirected, so compare with the page on screen, not the file's address)
             w.url?.takeIf { it != t.url && !it.startsWith("about:") }?.let { t.url = it; t.pageUrl = it }
-            downloads.start(w, url, ua, cd, mime, t.incognito)
-            if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+            downloads.start(w, url, ua, cd, mime, t.incognito) {
+                if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+            }
             // target=_blank that only downloads: don't leave its blank tab behind
-            else if (blankPopup)
+            if (blankPopup && t !== peekTab)
                 main.post { if (t in tabs && t !== peekTab) closeTab(t) }
         }
         w.setOnLongClickListener { onLongPress(t, w) }
@@ -1457,7 +1703,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Pinned tabs stay at the front of the deck and "close all" leaves them. */
     private fun togglePin(t: Tab) {
         t.pinned = !t.pinned
-        if (t.pinned) { tabs.remove(t); tabs.add(tabs.count { it.pinned }, t) }
+        tabs.remove(t); tabs.add(tabs.count { it.pinned }, t)
         saveTabs(); updateIsland()
     }
 
@@ -1468,6 +1714,27 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Hosts whose https timed out this session (not saved: could have been a slow network). */
     private val sessionHttp = HashSet<String>()
+
+    /** Hosts the user chose "Proceed anyway" for after a certificate error (this session only). */
+    private val sslBypassHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Same document? Compares scheme/host/path (query and fragment can differ across redirects). */
+    private fun sslSameUrl(a: String?, b: String?): Boolean {
+        if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
+        val ua = runCatching { Uri.parse(a) }.getOrNull() ?: return a == b
+        val ub = runCatching { Uri.parse(b) }.getOrNull() ?: return a == b
+        return ua.scheme == ub.scheme && ua.host != null && ua.host == ub.host &&
+            (ua.path ?: "") == (ub.path ?: "")
+    }
+
+    private fun sslProblemLine(error: SslError): String = when (error.primaryError) {
+        SslError.SSL_EXPIRED -> "This site's security certificate has expired."
+        SslError.SSL_NOTYETVALID -> "This site's security certificate is not valid yet."
+        SslError.SSL_UNTRUSTED -> "This site's security certificate is not trusted."
+        SslError.SSL_IDMISMATCH -> "This site's certificate is for a different site."
+        SslError.SSL_INVALID -> "This site's security certificate is invalid."
+        else -> "This site's security certificate isn't valid."
+    }
 
     /** http:// → https:// unless the site is known not to work over https. */
     private fun upgrade(t: Tab, url: String): String {
@@ -1504,7 +1771,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val contentH = w.contentHeight * resources.displayMetrics.density
         val max = (contentH - w.height).coerceAtLeast(1f)
         val p = (y / max).coerceIn(0f, 1f)
-        island.setReadProgress(p, if (t.readMinutes > 0) kotlin.math.ceil(t.readMinutes * (1 - p)).toInt() else 0)
+        island.setReadProgress(p)
         val dy = y - oldY
         if (island.face.big || !Prefs.shrinkWhileReading) return
         if (dy > dp(6) && y > dp(120) && !island.isReading) island.setReading(true)
@@ -1515,12 +1782,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (url.startsWith(ORION_SCHEME)) { t.url = url; t.title = INTERNAL_PAGES[t.internal] ?: ""; if (t === current) showScreen(t); return }
         if (t.internal == "settings") main.post { refreshFromSettings() }
         // an Orion page turning into a website: its screen makes way for a WebView
-        t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); t.screen = null }
+        t.screen?.let { sc -> sc.onHide(); sc.onDestroy(); webContainer.removeView(sc.root); t.screen = null }
         val w = ensureWebView(t, loadUrl = false)
         if (t === current && w.parent == null) { webContainer.addView(w, FrameLayout.LayoutParams(-1, -1)); w.onResume() }
         val u = upgrade(t, url)
-        applyDesktop(t, Prefs.isDesktopFor(Uri.parse(u).host))
-        w.settings.textZoom = Prefs.textZoomFor(Uri.parse(u).host)
+        val h = Uri.parse(u).host
+        applyDesktop(t, Prefs.isDesktopFor(h), h)
+        w.settings.textZoom = Prefs.textZoomFor(h)
         t.url = u; t.pageUrl = u
         t.fresh = true; t.backedHome = false
         t.popupFrom = null; t.popupFirstHost = null // app/user-chosen address: an ordinary tab now
@@ -1528,14 +1796,56 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (t === current) updateIsland()
     }
 
-    private fun applyDesktop(t: Tab, on: Boolean) {
-        t.desktop = on
-        t.webView?.settings?.userAgentString = if (on) desktopUA else mobileUA
+    private fun desktopUrlFor(url: String): String {
+        val u = runCatching { Uri.parse(url) }.getOrNull() ?: return url
+        val h = u.host ?: return url
+        val nh = when {
+            h.startsWith("m.", ignoreCase = true) -> "www." + h.substring(2)
+            h.startsWith("mobile.", ignoreCase = true) -> "www." + h.substring(7)
+            ".m." in h.lowercase() -> h.replace(Regex("\\.m\\.", RegexOption.IGNORE_CASE), ".")
+            else -> h
+        }
+        val stripMobilePath = h.equals("web.whatsapp.com", ignoreCase = true) && (u.path == "/mobile" || u.path == "/mobile/")
+        if (nh == h && !stripMobilePath) return url
+        return u.buildUpon()
+            .encodedAuthority(nh + if (u.port > 0) ":${u.port}" else "")
+            .apply { if (stripMobilePath) path("/") }
+            .build()
+            .toString()
+    }
+
+    private fun resolveClient(host: String?, wantDesktop: Boolean): UserClient.Resolved {
+        val siteId = Prefs.userClientFor(host)
+        val id = siteId ?: Prefs.userClientId
+        val custom = if (siteId == UserClient.Preset.CUSTOM.id) Prefs.customUserAgentFor(host) else Prefs.customUserAgent
+        return UserClient.resolve(id, wantDesktop, custom, mobileUA, chromeVer)
+    }
+
+    private fun applyDesktop(t: Tab, on: Boolean, hostOverride: String? = t.host) {
+        val r = resolveClient(hostOverride, on)
+        t.desktop = r.desktopViewport
+        t.webView?.let { UserClient.applyToWebView(it, r, defaultUaMeta) }
+    }
+
+    fun applyGlobalUserClient() {
+        val cur = current
+        tabs.forEach { tab ->
+            if (tab.host == null || Prefs.userClientFor(tab.host) == null) {
+                val wantDesktop = Prefs.isDesktopFor(tab.host)
+                val r = resolveClient(tab.host, wantDesktop)
+                val changed = tab.webView?.settings?.userAgentString != r.userAgent
+                applyDesktop(tab, wantDesktop)
+                if (tab === cur && changed && !tab.isHome && tab.internal == null) {
+                    tab.webView?.reload()
+                }
+            }
+        }
     }
 
     private fun deleteIncognitoProfile(force: Boolean = false) {
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
         if (!force && tabs.any { it.incognito }) return
+        app.ember.browser.ext.Extensions.clearIncognitoStorage()
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
         runCatching {
             val store = ProfileStore.getInstance()
             if (store.getProfile(INCOGNITO_PROFILE) != null) store.deleteProfile(INCOGNITO_PROFILE)
@@ -1618,8 +1928,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val h = Uri.parse(u).host?.removePrefix("www.") ?: u
         return h.split('.').let { p -> if (p.size > 2 && (p[0].length <= 2 || p[0] == "mobile")) p[1] else p[0] }.replaceFirstChar { it.uppercase() }
     }
-    /** The site's front page (favourites open the site, not the article you happened to be on). */
-    private fun siteRoot(u: String) = Uri.parse(u).let { "${it.scheme}://${it.host}/" }
 
     private fun favJson(u: String, title: String): JSONObject {
         val h = Uri.parse(u).host?.removePrefix("www.") ?: u
@@ -1739,16 +2047,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             o.put("favs", favs)
             // other open tabs, newest first (collected on the main thread)
             val latch = java.util.concurrent.CountDownLatch(1)
-            val arr = JSONArray()
+            val tabsRef = java.util.concurrent.atomic.AtomicReference(JSONArray())
             runOnUiThread {
+                val arr = JSONArray()
                 tabs.filter { it !== t && !it.isHome && it.incognito == t.incognito }.reversed().take(8).forEach {
                     arr.put(JSONObject().put("id", it.id).put("t", it.displayTitle).put("l", it.letter)
                         .put("c", hex(if (it.color != 0) it.color else Palette.forHost(it.host))))
                 }
+                tabsRef.set(arr)
                 latch.countDown()
             }
             latch.await(800, java.util.concurrent.TimeUnit.MILLISECONDS)
-            o.put("tabs", arr)
+            o.put("tabs", tabsRef.get())
             return o.toString()
         }
 
@@ -1807,24 +2117,59 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
+    /**
+     * Called from focus.js when a genuine tap puts focus in an editable. Some sites focus
+     * their editor from a click handler (programmatic focus), which WebView does not reward
+     * with a keyboard, unlike a direct tap-focus in a plain <input>. Explicitly showing the
+     * IME for this WebView makes those editors behave like plain inputs, on every site.
+     */
+    private inner class FocusBridge(val t: Tab) {
+        @JavascriptInterface fun tapEdit() {
+            main.post {
+                val w = t.webView ?: return@post
+                w.requestFocus()
+                getSystemService(InputMethodManager::class.java)
+                    ?.showSoftInput(w, InputMethodManager.SHOW_IMPLICIT)
+            }
+        }
+    }
+
     private var barOffTab: Tab? = null
     private val barOff = Runnable { barOffTab?.let { it.bottomBar = 0; if (it === current) updateLift() } }
 
     /**
-     * When a page has its own buttons along the bottom (YouTube's tabs, "Add to cart", cookie
-     * banners), the island springs up to sit just above them, and drops back when they go.
+     * Settle mode: when a page has its own bar along the bottom (YouTube's tabs, a flush chat
+     * input, cookie banners — detected by scroll.js), the web content is inset by that bar's
+     * height so the page sits above the pill and the pill settles into the reserved strip,
+     * instead of the pill jumping up over the page. No bar -> no inset, pill floats as usual.
+     * The inset stays while the keyboard is open (pill strip then sits between page and IME).
      */
     private var liftPx = 0
+    private var barInsetPx = 0
+    private var barInsetAnim: android.animation.ValueAnimator? = null
     private var imeOpen = false
     private fun updateLift() {
+        // While the keyboard is open the viewport is shrunk by the IME, so bar readings are
+        // measured against the wrong height — and animating the inset now would resize the
+        // WebView under the IME (sites blur their editor on every such resize). Freeze the
+        // inset as-is until the keyboard goes away; scroll.js re-reports on the resize back.
+        if (imeOpen) return
         val t = current
-        val on = t != null && !t.isHome && customView == null && !imeOpen && (Prefs.liftFor(t.host) ?: true) && t.bottomBar > 0
-        // page px -> screen px; the gap under the pill (12dp) is already in its margin
+        val on = t != null && !t.isHome && t.internal == null && customView == null && (Prefs.liftFor(t.host) ?: true) && t.bottomBar > 0
+        // page px -> screen px
         val scale = t?.webView?.scale ?: resources.displayMetrics.density
-        val want = if (on) (t!!.bottomBar * scale).toInt() - dp(4) else 0
+        val want = if (on) (t!!.bottomBar * scale).toInt() else 0
         if (want == liftPx) return
         liftPx = want
-        island.spring(Spring.TY, -want.toFloat(), Spring.SOFT, 0.8f)
+        barInsetAnim?.cancel()
+        barInsetAnim = android.animation.ValueAnimator.ofInt(barInsetPx, want).apply {
+            duration = if (want == 0) 180 else 240
+            addUpdateListener {
+                barInsetPx = it.animatedValue as Int
+                applyInsets(insetTop, insetBottom, insetNav)
+            }
+            start()
+        }
     }
 
 
@@ -1857,6 +2202,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
             val uri = req.url
+            if (req.isForMainFrame) t.mainNavUrl = uri.toString()
+            // A genuine tap/link navigation cancels the back-bounce window below: result
+            // links often arrive via a redirect (google.com/goto?...), whose second request
+            // has no gesture flag — without this, tapping a result within 2.5s of Back was
+            // mistaken for a back-landing bounce and sent the tab straight back to Home.
+            if (req.isForMainFrame && req.hasGesture()) t.backAt = 0
             // Back landed on a redirect page that sends us straight on again (or to an app):
             // skip past it instead of looping or asking to open the app.
             if (req.isForMainFrame && !req.hasGesture() && SystemClock.uptimeMillis() - t.backAt < 2500) {
@@ -1886,16 +2237,42 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 // A site that redirects https back to http doesn't have a working secure version.
                 if (req.isRedirect && t.upgradedHost == uri.host) { uri.host?.let { Prefs.setHttpOnly(it) }; t.upgradedHost = null; return false }
                 val up = upgrade(t, uri.toString())
-                if (up != uri.toString()) { view.loadUrl(up); return true }
+                if (up != uri.toString()) { main.post { if (t.webView === view) view.loadUrl(up) }; return true }
             }
-            if (isWebScheme(uri.scheme)) return false
+            if (req.isForMainFrame && app.ember.browser.ext.ExtMeta.isUserScriptUrl(uri.toString())) {
+                installExtensionUrl(uri.toString())
+                return true
+            }
+            if (isWebScheme(uri.scheme)) {
+                if (req.isForMainFrame && req.method == "GET" && !req.isRedirect) {
+                    app.ember.browser.ext.Extensions.dnrMainFrameRedirect(uri.toString(), t.pageUrl, t.incognito)?.let { nextUrl ->
+                        main.post { if (t.webView === view) view.loadUrl(nextUrl) }
+                        return true
+                    }
+                    val dstHost = uri.host
+                    val wantDesktop = Prefs.isDesktopFor(dstHost)
+                    val resolved = resolveClient(dstHost, wantDesktop)
+                    if (resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) {
+                        val nextUrl = uri.toString()
+                        main.post {
+                            if (t.webView === view) {
+                                applyDesktop(t, wantDesktop, dstHost)
+                                view.loadUrl(nextUrl)
+                            }
+                        }
+                        return true
+                    }
+                }
+                return false
+            }
             leaveForApp(t, view, uri.toString())
             return true
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            app.ember.browser.ext.Extensions.onPageStarted(t)
             val sameHost = Uri.parse(url).host == t.host
-            t.url = url; t.pageUrl = url
+            t.url = url; t.pageUrl = url; t.mainNavUrl = url
             t.blocked.set(0)
             t.atTop = view.scrollY <= 0
             t.art = null; t.artUrl = null
@@ -1906,12 +2283,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t.bottomBar > 0) { t.bottomBar = 0; if (barOffTab === t) main.removeCallbacks(barOff); if (t === current) updateLift() }
             if (t === mediaTab) { mediaTab = null; mediaPlaying = false; updateMediaIsland() }
             val wantDesktop = Prefs.isDesktopFor(t.host)
-            if (wantDesktop != t.desktop && url.startsWith("http")) {
-                applyDesktop(t, wantDesktop); view.stopLoading(); view.loadUrl(url); return
+            val resolved = resolveClient(t.host, wantDesktop)
+            if ((resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) && url.startsWith("http")) {
+                view.stopLoading()
+                main.post {
+                    if (t.webView === view) {
+                        applyDesktop(t, wantDesktop)
+                        view.loadUrl(url)
+                    }
+                }
+                return
             }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
                 if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
-                if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null) }
+                if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null)
+                app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
             if (t === current) { island.setReading(false); updateIsland() }
             if (t === peekTab) updatePeek()
         }
@@ -1928,7 +2314,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
                 if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
-                if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null) }
+                if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null)
+                app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
         }
 
         override fun onPageFinished(view: WebView, url: String) {
@@ -1937,6 +2324,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (url == HOME_URL && t.incognito) view.evaluateJavascript("document.documentElement.classList.add('incog')", null)
             if (refreshingTab === t) stopRefreshing()
             if (t === current) updateIsland()
+            if (t.desktop && url.startsWith("http")) {
+                // Force desktop viewport width on responsive sites whose viewport meta locks initial-scale=1.
+                view.evaluateJavascript(
+                    "(function(){var m=document.querySelector('meta[name=viewport]');if(!m){m=document.createElement('meta');m.name='viewport';document.head&&document.head.appendChild(m)}m.content='width=1024';})();",
+                    null,
+                )
+            }
             if (url.startsWith("http")) readPageInfo(t, view)
             if (!t.incognito && url.startsWith("http")) {
                 val title = t.title
@@ -1969,6 +2363,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
+            if (req.isForMainFrame) req.url?.toString()?.let { t.mainNavUrl = it }
+            app.ember.browser.ext.Extensions.intercept(req, t.incognito)?.let { return it }
+            app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito)?.let { return it }
             val r = Adblock.intercept(req, t.pageUrl) ?: return null
             t.blocked.incrementAndGet()
             sessionBlocked.incrementAndGet()
@@ -1998,6 +2395,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             scriptletHandles.remove(view)
             amoledHandles.remove(view)
+            app.ember.browser.ext.Extensions.detach(view)
             (view.parent as? ViewGroup)?.removeView(view)
             view.destroy()
             if (t.webView === view) t.webView = null
@@ -2008,9 +2406,29 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
+            val errUrl = error.url ?: ""
+            val host = runCatching { Uri.parse(errUrl).host }.getOrNull()
+            // The user already chose "Proceed anyway" for this host: accept and load.
+            if (!host.isNullOrEmpty() && host in sslBypassHosts) { handler.proceed(); return }
             handler.cancel()
-            if (error.url == t.pageUrl && httpsFailed(t, view, error.url)) return
-            if (t === current) errorPage(view, error.url, "Not safe", "This site's security certificate isn't valid, so OSIRIS didn't open it.", "Go back")
+            // SSL errors also fire for subresources (images/scripts/iframes on other hosts with
+            // bad certificates). Those must only block that resource — never replace the page.
+            // (This was the "first open says Not safe, go back and reopen works" bug: the retry
+            // usually hit a cached/blocked subresource. Main-frame-ness is judged against the
+            // latest main-frame request, recorded in shouldInterceptRequest/shouldOverride.)
+            val isMain = sslSameUrl(errUrl, t.mainNavUrl) || sslSameUrl(errUrl, view.url)
+            if (!isMain) return
+            // We upgraded this host http->https ourselves and https is broken: fall back to http.
+            if (httpsFailed(t, view, errUrl)) return
+            if (t !== current) return
+            val what = sslProblemLine(error)
+            errorPage(view, errUrl, "Not safe", "OSIRIS didn't open it. $what", "Go back")
+            island.ask("⚠", "Not secure", "${host ?: errUrl}\n$what\n\nProceed anyway? Your connection won't be private or authenticated.", "Back", "Proceed anyway") { yes ->
+                if (yes) {
+                    host?.let { sslBypassHosts += it }
+                    view.loadUrl(errUrl)
+                }
+            }
         }
 
         override fun onReceivedHttpAuthRequest(view: WebView, handler: HttpAuthHandler, host: String, realm: String) {
@@ -2111,12 +2529,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val decide = { ok: Boolean ->
                 if (!ok) { blockedPerms += "geo:$host"; callback.invoke(origin, false, false) }
                 else {
-                    if (!t.incognito) Prefs.allowPerm(host, "geo")
                     val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
-                    if (perms.any { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) callback.invoke(origin, true, false)
-                    else {
-                        pendingGeo?.let { (o, cb) -> cb.invoke(o, false, false) }  // never orphan the previous ask
-                        pendingGeo = origin to callback; requestPermissions(perms, PERM_GEO)
+                    if (perms.any { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
+                        if (!t.incognito) Prefs.allowPerm(host, "geo")
+                        callback.invoke(origin, true, false)
+                    } else {
+                        pendingGeo?.let { it.cb.invoke(it.origin, false, false) }  // never orphan the previous ask
+                        pendingGeo = PendingGeo(origin, host, t.incognito, callback)
+                        requestPermissions(perms, PERM_GEO)
                     }
                 }
             }
@@ -2181,29 +2601,34 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      */
     private fun leaveForApp(t: Tab, view: WebView, uri: String) {
         val emptyTab = view.copyBackForwardList().size == 0 && t.parentId != null
-        if (uri.startsWith("intent:", ignoreCase = true)) openIntentUri(view, uri) else openExternal(Uri.parse(uri), null)
-        if (emptyTab) main.post { if (t === peekTab) peek?.leave(0) else if (t in tabs) closeTab(t) }
+        fun finishEmpty() { if (emptyTab) main.post { if (t === peekTab) peek?.leave(0) else if (t in tabs) closeTab(t) } }
+        if (uri.startsWith("intent:", ignoreCase = true)) openIntentUri(t, view, uri, ::finishEmpty)
+        else openExternal(Uri.parse(uri), null) { finishEmpty() }
     }
 
-    private fun openIntentUri(view: WebView, uri: String) {
-        val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: return
+    private fun openIntentUri(t: Tab, view: WebView, uri: String, onDone: () -> Unit) {
+        val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: run { onDone(); return }
         intent.addCategory(Intent.CATEGORY_BROWSABLE)
+        intent.removeFlags(
+            Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
+        )
         intent.component = null; intent.selector = null
         val fallback = intent.getStringExtra("browser_fallback_url")?.let { Uri.parse(it) }
         val pkg = intent.`package`
-        openExternal(null, intent) {
+        openExternal(null, intent, onFail = {
             when {
                 // as Chrome: a web fallback opens here, anything else (market://, another app) outside
-                fallback?.scheme == "http" || fallback?.scheme == "https" -> view.loadUrl(fallback.toString())
-                fallback != null -> openExternal(fallback, null)
+                fallback?.scheme == "http" || fallback?.scheme == "https" -> if (t.webView === view) view.loadUrl(fallback.toString())
+                fallback != null -> openExternal(fallback, null) { onDone() }
                 // no fallback: the app's store page
-                pkg != null -> openExternal(Uri.parse("market://details?id=$pkg"), null)
-                else -> island.flash("No app can open this link")
+                pkg != null -> openExternal(Uri.parse("market://details?id=$pkg"), null) { onDone() }
+                else -> { island.flash("No app can open this link"); onDone() }
             }
-        }
+        }, onDone = onDone)
     }
 
-    private fun openExternal(uri: Uri?, intent: Intent?, onFail: (() -> Unit)? = null) {
+    private fun openExternal(uri: Uri?, intent: Intent?, onFail: (() -> Unit)? = null, onDone: (() -> Unit)? = null) {
         val i = intent ?: Intent(Intent.ACTION_VIEW, uri).addCategory(Intent.CATEGORY_BROWSABLE)
         // the app's name, not the screen's (Play Store's link screen is called "Open"); several apps: Android asks which
         val apps = runCatching { packageManager.queryIntentActivities(i, 0) }.getOrDefault(emptyList())
@@ -2213,11 +2638,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             else -> "app"
         }
         if (app == null) {
-            if (onFail != null) onFail() else island.flash("No app can open this link")
+            if (onFail != null) onFail() else { island.flash("No app can open this link"); onDone?.invoke() }
             return
         }
         island.ask("↗", if (app == "app") "Open in an app?" else "Open in $app?", "This link wants to leave OSIRIS", "Stay", "Open") { ok ->
-            if (ok) { try { startActivity(i) } catch (e: Exception) { onFail?.invoke() } } else onFail?.invoke()
+            if (ok) {
+                try { startActivity(i); onDone?.invoke() } catch (e: Exception) { if (onFail != null) onFail() else onDone?.invoke() }
+            } else {
+                onDone?.invoke()
+            }
         }
     }
 
@@ -2240,10 +2669,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return true
         }
         val target: String = when (intent.action) {
-            Intent.ACTION_VIEW -> intent.dataString
-            Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { UrlUtil.fromInput(it) }
+            Intent.ACTION_VIEW -> intent.dataString?.takeIf { runCatching { Uri.parse(it).scheme?.lowercase() in setOf("http", "https") }.getOrDefault(false) }
+            Intent.ACTION_WEB_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.let { UrlUtil.fromInput(it, allowLocalSchemes = false) }
             Intent.ACTION_SEND -> intent.getStringExtra(Intent.EXTRA_TEXT)?.let { UrlUtil.firstUrl(it) ?: Prefs.searchUrl(it) }
-            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.let { UrlUtil.fromInput(it) }
+            Intent.ACTION_PROCESS_TEXT -> intent.getCharSequenceExtra(Intent.EXTRA_PROCESS_TEXT)?.toString()?.let { UrlUtil.fromInput(it, allowLocalSchemes = false) }
             else -> null
         } ?: return false
         // Only web links open as a tab; an exported VIEW must not smuggle file:/content:/
@@ -2259,6 +2688,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             System.currentTimeMillis() - stamp < 5 * 60_000L) return false
         Prefs.lastLink = target + "\n" + System.currentTimeMillis()
         if (wallet.showing) wallet.dismiss()
+        if (app.ember.browser.ext.ExtMeta.isUserScriptUrl(target)) {
+            installExtensionUrl(target)
+            return true
+        }
         val cur = current
         openTab(target, parent = null).fromApp = true
         // an empty home tab would only be in the way
@@ -2272,6 +2705,72 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var peekTab: Tab? = null
 
     /** Hold a link: it opens as a live card over the page (see [Peek]); the page stays as it was. */
+    @SuppressLint("SetJavaScriptEnabled")
+    private fun openExtPopup(ext: app.ember.browser.ext.Extensions.LoadedExt) {
+        if (peek != null || !ext.row.enabled) return
+        val incog = current?.incognito == true
+        if (incog && !ext.row.incognito) {
+            island.flash("Enable ${ext.row.name} in Incognito first")
+            return
+        }
+        val pagePath = ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+            ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
+            ?: return
+        app.ember.browser.ext.WebExtBgHost.ensureStarted(ext)
+        island.rest()
+
+        val popupTabId = app.ember.browser.ext.ExtMeta.nextPopupTabId()
+        val origin = "https://${ext.row.id}${app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
+        val shimJs = app.ember.browser.ext.Extensions.buildExtensionPageShim(ext, contextKind = "popup")
+        val w = WebView(this).apply {
+            settings.javaScriptEnabled = true
+            settings.domStorageEnabled = true
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            settings.setSupportMultipleWindows(false)
+        }
+        if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
+            val listener = app.ember.browser.ext.Extensions.makeExtensionPageListener(ext, incog, popupTabId)
+            runCatching {
+                WebViewCompat.addWebMessageListener(w, app.ember.browser.ext.Extensions.WX_PAGE_BRIDGE, setOf(origin), listener)
+                if (shimJs != null && WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) {
+                    WebViewCompat.addDocumentStartJavaScript(w, shimJs, setOf(origin))
+                }
+            }
+        }
+        w.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
+                app.ember.browser.ext.Extensions.intercept(req, incog, ownerExtId = ext.row.id)
+
+            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
+                val u = req.url?.toString() ?: return false
+                if (u.startsWith("$origin/")) return false
+                if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
+                    peek?.leave(0)
+                    openTab(u, parent = current, incognito = incog, select = true)
+                    return true
+                }
+                return true
+            }
+        }
+        val p = Peek(this, swipe, w, insetTop, insetBottom, chips = emptyList(), popupMode = true)
+        p.setSite(null, app.ember.browser.ext.Extensions.actionTitle(ext.row.id, ext.row.name))
+        p.onDone = {
+            app.ember.browser.ext.Extensions.onTabClosed(popupTabId)
+            island.takeover = null
+            peek = null
+            (w.parent as? ViewGroup)?.removeView(w)
+            root.removeView(p)
+            runCatching { w.stopLoading(); w.loadUrl("about:blank"); w.destroy() }
+            updateIsland()
+        }
+        peek = p
+        root.addView(p, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))
+        island.takeover = { p.leave(0); true }
+        w.loadUrl("$origin/$pagePath")
+        p.show()
+    }
+
     private fun openPeek(parent: Tab, url: String) {
         if (peek != null) return
         island.rest()
@@ -2491,15 +2990,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val decide = { ok: Boolean ->
             if (!ok) { kinds.forEach { blockedPerms += "$it:$host" }; req.deny() }
             else {
-                if (!incognito) kinds.forEach { Prefs.allowPerm(host, it) }
-            val need = ArrayList<String>()
-            if (cam) need += Manifest.permission.CAMERA
-            if (mic) need += Manifest.permission.RECORD_AUDIO
-            val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
-                if (missing.isEmpty()) req.grant(wanted.toTypedArray())
-                else {
-                    if (pendingPermission !== req) pendingPermission?.deny()
-                    pendingPermission = req; requestPermissions(missing.toTypedArray(), PERM_WEB)
+                val need = ArrayList<String>()
+                if (cam) need += Manifest.permission.CAMERA
+                if (mic) need += Manifest.permission.RECORD_AUDIO
+                val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                if (missing.isEmpty()) {
+                    if (!incognito) kinds.forEach { Prefs.allowPerm(host, it) }
+                    req.grant(wanted.toTypedArray())
+                } else {
+                    if (pendingPermission?.first !== req) pendingPermission?.first?.deny()
+                    pendingPermission = Triple(req, host, incognito)
+                    requestPermissions(missing.toTypedArray(), PERM_WEB)
                 }
             }
         }
@@ -2513,17 +3014,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
         when (code) {
-            PERM_WEB -> pendingPermission?.let { req ->
+            PERM_WEB -> pendingPermission?.let { (req, host, incognito) ->
                 val ok = HashSet<String>()
                 if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ok += PermissionRequest.RESOURCE_VIDEO_CAPTURE
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ok += PermissionRequest.RESOURCE_AUDIO_CAPTURE
                 ok += PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
                 val grant = req.resources.filter { it in ok }
-                if (grant.isEmpty()) req.deny() else req.grant(grant.toTypedArray())
+                if (grant.isEmpty()) req.deny()
+                else {
+                    if (!incognito) grant.forEach {
+                        val k = when (it) { PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "cam"; PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "mic"; else -> "drm" }
+                        Prefs.allowPerm(host, k)
+                    }
+                    req.grant(grant.toTypedArray())
+                }
                 pendingPermission = null
             }
-            PERM_GEO -> pendingGeo?.let { (origin, cb) ->
-                cb.invoke(origin, results.any { it == PackageManager.PERMISSION_GRANTED }, false)
+            PERM_GEO -> pendingGeo?.let { g ->
+                val granted = results.any { it == PackageManager.PERMISSION_GRANTED }
+                if (granted && !g.incognito) Prefs.allowPerm(g.host, "geo")
+                g.cb.invoke(g.origin, granted, false)
                 pendingGeo = null
             }
             // just granted: repost the media notification that couldn't show before
@@ -2536,8 +3046,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Settings / History / Bookmarks / Downloads: the tab that already shows it, or a new one next to this. */
     fun openInternal(name: String) {
         tabs.firstOrNull { it.internal == name }?.let { if (wallet.showing) wallet.dismiss { select(it) } else select(it); return }
-        val t = openTab(ORION_SCHEME + name, parent = current, incognito = false, select = false, load = false)
-        t.title = INTERNAL_PAGES[name] ?: name
+        val t = Tab(nextId++, ORION_SCHEME + name, INTERNAL_PAGES[name] ?: name, parentId = current?.id)
+        val idx = current?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
+        if (idx != null) tabs.add(idx + 1, t) else tabs.add(t)
         select(t)
     }
 
@@ -2545,6 +3056,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         "settings" -> app.ember.browser.ui.SettingsScreen(this, this)
         "downloads" -> app.ember.browser.ui.DownloadsScreen(this, this)
         "bookmarks" -> app.ember.browser.ui.ListScreen(this, this, "bookmarks")
+        "extensions" -> app.ember.browser.ui.ExtStoreScreen(this, this, pendingStoreQuery, pendingStoreSite).also {
+            pendingStoreQuery = null; pendingStoreSite = null
+        }
         else -> app.ember.browser.ui.ListScreen(this, this, "history")
     }.also { it.create() }
 
@@ -2562,7 +3076,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun tabOf(s: app.ember.browser.ui.Screen) = tabs.firstOrNull { it.screen === s }
 
-    override fun screenClose(s: app.ember.browser.ui.Screen) { tabOf(s)?.let { closeTab(it) } }
     override fun screenOpen(s: app.ember.browser.ui.Screen, url: String) {
         val t = tabOf(s) ?: return
         // the page you picked opens right here, in the Orion page's tab (back closes it)
@@ -2600,7 +3113,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private val internalIcons = HashMap<String, Bitmap>()
     private fun internalIcon(name: String): Bitmap = internalIcons.getOrPut(name) {
         val res = when (name) { "settings" -> R.drawable.ic_settings; "downloads" -> R.drawable.ic_download
-            "bookmarks" -> R.drawable.ic_bookmark; else -> R.drawable.ic_history }
+            "bookmarks" -> R.drawable.ic_bookmark; "extensions" -> R.drawable.ic_extensions; else -> R.drawable.ic_history }
         val d = getDrawable(res)!!.mutate().apply { setTint(Color.WHITE) }
         val px = dp(40); val pad = dp(9)
         Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888).also { b ->
@@ -2619,22 +3132,28 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (cur != null && cur.isHome) load(cur, url) else openTab(url, parent = null)
             return
         }
-        when (requestCode) {
-            REQ_FILE -> {
-                val cb = fileCallback ?: return
-                fileCallback = null
-                val clip = data?.clipData
-                val uris: Array<Uri>? = when {
-                    resultCode != RESULT_OK -> null
-                    clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
-                    else -> WebChromeClient.FileChooserParams.parseResult(resultCode, data)
-                }
-                cb.onReceiveValue(uris)
+        if (requestCode == REQ_EXT_IMPORT && resultCode == RESULT_OK) {
+            val uri = data?.data ?: return
+            app.ember.browser.ui.ExtUi.importFromUri(
+                act = this, io = io, main = main, uri = uri,
+                onError = { app.ember.browser.ui.ExtUi.showErrorSheet(this, "Couldn't install extension", it) },
+                onInstalled = { ext ->
+                    island.flash("Installed ${ext.row.name}")
+                    onExtensionsChanged(ext.row.id, fromSettings = false)
+                },
+            )
+            return
+        }
+        if (requestCode == REQ_FILE) {
+            val cb = fileCallback ?: return
+            fileCallback = null
+            val clip = data?.clipData
+            val uris: Array<Uri>? = when {
+                resultCode != RESULT_OK -> null
+                clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
+                else -> WebChromeClient.FileChooserParams.parseResult(resultCode, data)
             }
-            REQ_LIST -> if (resultCode == RESULT_OK) data?.getStringExtra("url")?.let { url ->
-                val t = current
-                if (t != null) load(t, url) else openTab(url)
-            }
+            cb.onReceiveValue(uris)
         }
     }
 
@@ -2649,6 +3168,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             peek != null -> peek?.leave(0)
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()
+            (t?.screen as? app.ember.browser.ui.ExtStoreScreen)?.goBackIfPossible() == true -> Unit
             t == null || !back(t) -> moveTaskToBack(true)
         }
     }

@@ -89,7 +89,11 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
         List(arr.length()) { arr.getString(it) }
     }.getOrDefault(emptyList())
 
-    fun cancel() { generation++; items.clear(); notifyDataSetChanged() }
+    fun destroy() {
+        generation++
+        main.removeCallbacksAndMessages(null)
+        io.shutdownNow()
+    }
 
     override fun getCount() = items.size
     override fun getItem(p: Int) = items[p]

@@ -30,7 +30,7 @@ import java.util.concurrent.Executors
 class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private data class Item(
         val id: Long, val name: String, val size: Long, val done: Long, val status: Int,
-        val time: Long, val mime: String, val uri: Uri?, val fast: Boolean = false,
+        val time: Long, val mime: String, val uri: Uri?, val url: String? = null, val fast: Boolean = false,
     ) {
         val running get() = status == DownloadManager.STATUS_RUNNING || status == DownloadManager.STATUS_PENDING
         val paused get() = status == DownloadManager.STATUS_PAUSED
@@ -47,6 +47,7 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private var io = Executors.newSingleThreadExecutor()
     /** Decoded picture thumbs (null = decoding or failed), least-recently-used first, capped. */
     private val thumbs = LinkedHashMap<Long, Bitmap?>(16, 0.75f, true)
+    private var loadGen = 0
 
     private fun putThumb(id: Long, bmp: Bitmap?) {
         thumbs[id] = bmp
@@ -92,48 +93,58 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     override fun onShow() { reload() }
     override fun onHide() {
-        main.removeCallbacks(tick)
-        io.shutdownNow() // recreated on the next decode; unfinished entries retry then
+        loadGen++; main.removeCallbacks(tick)
+        io.shutdownNow() // recreated on the next reload/decode; unfinished entries retry then
         thumbs.entries.removeAll { it.value == null }
     }
+    override fun onDestroy() { loadGen++; main.removeCallbacksAndMessages(null); io.shutdownNow() }
 
     private val tick = Runnable { reload() }
 
     private fun reload() {
-        val list = ArrayList<Item>()
-        runCatching {
-            dm.query(DownloadManager.Query()).use { q ->
-                fun col(n: String) = q.getColumnIndex(n)
-                while (q.moveToNext()) {
-                    val id = q.getLong(col(DownloadManager.COLUMN_ID))
-                    val status = q.getInt(col(DownloadManager.COLUMN_STATUS))
-                    list += Item(
-                        id, q.getString(col(DownloadManager.COLUMN_TITLE)) ?: "Download",
-                        q.getLong(col(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)), q.getLong(col(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
-                        status, q.getLong(col(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)),
-                        q.getString(col(DownloadManager.COLUMN_MEDIA_TYPE)) ?: "*/*",
-                        if (status == DownloadManager.STATUS_SUCCESSFUL) dm.getUriForDownloadedFile(id) else null,
-                    )
+        val g = ++loadGen
+        if (io.isShutdown) io = Executors.newSingleThreadExecutor()
+        io.execute {
+            val list = ArrayList<Item>()
+            runCatching {
+                dm.query(DownloadManager.Query()).use { q ->
+                    fun col(n: String) = q.getColumnIndex(n)
+                    val uriCol = col(DownloadManager.COLUMN_URI)
+                    while (q.moveToNext()) {
+                        val id = q.getLong(col(DownloadManager.COLUMN_ID))
+                        val status = q.getInt(col(DownloadManager.COLUMN_STATUS))
+                        list += Item(
+                            id, q.getString(col(DownloadManager.COLUMN_TITLE)) ?: "Download",
+                            q.getLong(col(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)), q.getLong(col(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
+                            status, q.getLong(col(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)),
+                            q.getString(col(DownloadManager.COLUMN_MEDIA_TYPE)) ?: "*/*",
+                            if (status == DownloadManager.STATUS_SUCCESSFUL) dm.getUriForDownloadedFile(id) else null,
+                            if (uriCol >= 0) q.getString(uriCol) else null,
+                        )
+                    }
                 }
             }
-        }
-        // fast-engine downloads (running, paused, failed, just finished) sit with the rest
-        app.ember.browser.FastDownloads.init(this)
-        for (j in synchronized(app.ember.browser.FastDownloads.jobs) { app.ember.browser.FastDownloads.jobs.toList() }) {
-            val st = when (j.state) {
-                app.ember.browser.FastDownloads.State.RUNNING, app.ember.browser.FastDownloads.State.QUEUED -> DownloadManager.STATUS_RUNNING
-                app.ember.browser.FastDownloads.State.PAUSED -> DownloadManager.STATUS_PAUSED
-                app.ember.browser.FastDownloads.State.FAILED -> DownloadManager.STATUS_FAILED
-                app.ember.browser.FastDownloads.State.DONE -> DownloadManager.STATUS_SUCCESSFUL
+            // fast-engine downloads (running, paused, failed, just finished) sit with the rest
+            app.ember.browser.FastDownloads.init(this)
+            for (j in synchronized(app.ember.browser.FastDownloads.jobs) { app.ember.browser.FastDownloads.jobs.toList() }) {
+                val st = when (j.state) {
+                    app.ember.browser.FastDownloads.State.RUNNING, app.ember.browser.FastDownloads.State.QUEUED -> DownloadManager.STATUS_RUNNING
+                    app.ember.browser.FastDownloads.State.PAUSED -> DownloadManager.STATUS_PAUSED
+                    app.ember.browser.FastDownloads.State.FAILED -> DownloadManager.STATUS_FAILED
+                    app.ember.browser.FastDownloads.State.DONE -> DownloadManager.STATUS_SUCCESSFUL
+                }
+                list += Item(j.id, j.name, j.total, j.done.get(), st, j.created, j.mime, j.uri, fast = true)
             }
-            list += Item(j.id, j.name, j.total, j.done.get(), st, j.created, j.mime, j.uri, fast = true)
+            list.sortByDescending { it.time }
+            main.post {
+                if (g != loadGen || act.isFinishing || act.isDestroyed) return@post
+                items.clear(); items.addAll(list)
+                adapter.notifyDataSetChanged()
+                empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                main.removeCallbacks(tick)
+                if (items.any { it.running }) main.postDelayed(tick, 500)
+            }
         }
-        list.sortByDescending { it.time }
-        items.clear(); items.addAll(list)
-        adapter.notifyDataSetChanged()
-        empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-        main.removeCallbacks(tick)
-        if (items.any { it.running }) main.postDelayed(tick, 500)
     }
 
     // ------------------------------------------------------------------ the card
@@ -186,7 +197,7 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         }
         v.name.text = i.name
         v.meta.text = when {
-            i.failed -> "Didn't finish · hold to retry"
+            i.failed -> if (i.fast) "Didn't finish · hold to retry" else "Didn't finish · tap to retry"
             i.paused -> "Paused · ${Formatter.formatShortFileSize(this, i.done)} saved"
             i.running -> "${if (i.size > 0) (100 * i.done / i.size) else 0}% · ${Formatter.formatShortFileSize(this, i.done)}"
             else -> "${Formatter.formatShortFileSize(this, i.size)} · ${DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
@@ -226,6 +237,7 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     // ------------------------------------------------------------------ actions
 
     private fun open(i: Item) {
+        if (i.failed && !i.fast) { retry(i); return } // system downloads retry on tap; fast ones resume from the hold menu
         if (i.uri == null) {
             toast(when {
                 i.running -> "Still downloading…"
@@ -236,6 +248,27 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         }
         // APK install permission, chooser, grant flags and failure reasons live in one place
         app.ember.browser.Downloads.openFile(act, i.uri, i.name, i.mime) { toast(it) }
+    }
+
+    private fun retry(i: Item) {
+        val url = i.url?.takeIf { it.startsWith("http://") || it.startsWith("https://") }
+        if (url == null) { toast("Can't retry this download"); return }
+        if (android.os.Build.VERSION.SDK_INT < 29 && !app.ember.browser.BrowserActivity.ensureStoragePermission(act)) {
+            toast("Allow storage access, then try again"); return
+        }
+        val clean = app.ember.browser.FileNames.clean(i.name) ?: "download"
+        runCatching {
+            val r = DownloadManager.Request(Uri.parse(url))
+                .setTitle(clean)
+                .setMimeType(i.mime.takeIf { it.isNotBlank() && it != "*/*" })
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, clean)
+            dm.enqueue(r)
+            dm.remove(i.id)
+            thumbs.remove(i.id)
+            reload()
+            toast("Retrying download…")
+        }.onFailure { toast("Couldn't retry download") }
     }
 
     private fun menu(i: Item) {

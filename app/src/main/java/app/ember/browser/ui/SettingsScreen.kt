@@ -20,6 +20,7 @@ import android.widget.TextView
 import app.ember.browser.BrowserActivity
 import app.ember.browser.EmberApp
 import app.ember.browser.R
+import app.ember.browser.UserClient
 import app.ember.browser.adblock.Adblock
 import app.ember.browser.data.Db
 import app.ember.browser.data.DownloadMethod
@@ -39,22 +40,11 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private lateinit var smallTitle: TextView
     private var group: LinearLayout? = null
     private var insetTop = 0
-    private var statusListener: (() -> Unit)? = null
-
-    /** Values may have changed while another tab was in front: rebuild from Prefs. */
-    override fun onShow() {
-        if (::col.isInitialized) { c = Kit.Colors(this); build() }
-        if (statusListener == null) {
-            val l = { if (::col.isInitialized) build() }
-            statusListener = l
-            Adblock.onStatusChange(l)
-        }
-    }
-
-    override fun onHide() {
-        statusListener?.let { Adblock.removeStatusListener(it) }
-        statusListener = null
-    }
+    private var visible = false
+    private var shownOnce = false
+    private val extIo = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val extMain = android.os.Handler(android.os.Looper.getMainLooper())
+    private val onStatus: () -> Unit = { if (visible && !act.isFinishing && !act.isDestroyed) build() }
 
     override fun create() {
         c = Kit.Colors(this)  // Settings page: official look
@@ -81,6 +71,17 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         }
     }
 
+    /** Values may have changed while another tab was in front: rebuild from Prefs. */
+    override fun onShow() {
+        visible = true
+        Adblock.onStatusChange(onStatus)
+        if (shownOnce) { if (::col.isInitialized) { c = Kit.Colors(this); build() } }
+        else shownOnce = true
+    }
+
+    override fun onHide() { visible = false; Adblock.offStatusChange(onStatus) }
+    override fun onDestroy() { visible = false; Adblock.offStatusChange(onStatus); extIo.shutdownNow(); extMain.removeCallbacksAndMessages(null) }
+
     private fun build() {
         val y = scroll.scrollY
         col.removeAllViews()
@@ -102,6 +103,12 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         section()
         row(R.drawable.ic_search, "Search engine", Prefs.searchEngine.label) { pickEngine() }
         toggle(R.drawable.ic_sparkles, "Search suggestions", Prefs.searchSuggestions) { Prefs.searchSuggestions = it }
+        row(R.drawable.ic_phone, "User client", UserClient.Preset.fromId(Prefs.userClientId).label) {
+            UserClient.openPickerSheet(act, null) { _, _ ->
+                build()
+                (act as? BrowserActivity)?.applyGlobalUserClient()
+            }
+        }
 
         section()
         toggle(R.drawable.ic_shield, "Block ads & trackers", Prefs.adblockEnabled) { Prefs.adblockEnabled = it }
@@ -109,7 +116,8 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_lock, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
         toggle(R.drawable.ic_eye_off, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
         row(R.drawable.ic_key, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
-        row(R.drawable.ic_refresh, "Filter lists", listsStatus()) { Adblock.update(); toast("Updating filter lists…") }
+        row(R.drawable.ic_extensions, "Extensions", extSummary()) { (act as? BrowserActivity)?.openExtStore() ?: openExtensions() }
+        row(R.drawable.ic_refresh, "Filter lists", listsStatus()) { Adblock.update(); build(); toast("Updating filter lists…") }
         row(R.drawable.ic_trash, "Clear browsing data", null) { clearData() }
 
         section()
@@ -134,6 +142,37 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun appVersion(): String =
         runCatching { act.packageManager.getPackageInfo(act.packageName, 0).versionName }.getOrNull() ?: "?"
+
+    private fun extSummary(): String {
+        val list = app.ember.browser.ext.Extensions.list()
+        if (list.isEmpty()) return "None"
+        return "${list.count { it.row.enabled }} active"
+    }
+
+    private fun openExtensions() {
+        val ba = act as? BrowserActivity
+        ExtUi.openManagerSheet(
+            act = act,
+            tabs = ba?.openTabsSnapshot().orEmpty(),
+            onImportClick = { startActivityForResult(ExtUi.buildImportIntent(), 2) },
+            onOpenStore = { site -> ba?.openExtStore(siteHost = site) },
+            onChanged = { extId ->
+                build()
+                ba?.onExtensionsChanged(extId, fromSettings = true)
+            },
+        )
+    }
+
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        if (requestCode == 2 && resultCode == Activity.RESULT_OK) {
+            val uri = data?.data ?: return
+            ExtUi.importFromUri(act, extIo, extMain, uri, onError = { toast(it) }) { ext ->
+                build()
+                toast("${ext.row.name} installed")
+                (act as? BrowserActivity)?.onExtensionsChanged(ext.row.id, fromSettings = true)
+            }
+        }
+    }
 
     private fun listsStatus() = Adblock.status.let {
         when {
@@ -342,7 +381,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             .check("Cache", checked[2]) { checked[2] = it }
             .buttons("Cancel", "Clear") {
                 if (checked[0]) Db.clearHistory()
-                if (checked[1]) { CookieManager.getInstance().removeAllCookies(null); WebStorage.getInstance().deleteAllData() }
+                if (checked[1]) { CookieManager.getInstance().apply { removeAllCookies(null); flush() }; WebStorage.getInstance().deleteAllData() }
                 if (checked[2]) WebView(this).apply { clearCache(true); destroy() }
                 toast("Cleared")
             }.show()

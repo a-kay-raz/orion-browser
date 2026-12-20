@@ -5,7 +5,6 @@ import android.content.Intent
 import android.net.Uri
 import android.text.Editable
 import android.text.TextWatcher
-import android.text.format.DateUtils
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
@@ -41,6 +40,11 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     private lateinit var c: Kit.Colors
     private val fieldWrap = FrameLayout(act)
     private val moreWrap = FrameLayout(act)
+    private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    @Volatile private var loadGen = 0
+
+    override fun onDestroy() { loadGen++; main.removeCallbacksAndMessages(null); io.shutdownNow() }
 
     override fun create() {
         c = Kit.Colors(this)
@@ -134,10 +138,6 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             setStroke(dp(1f).toInt().coerceAtLeast(1), if (c.dark) 0x1FFFFFFF else 0x14000000)
         }
 
-    private fun whenText(t: Long): CharSequence =
-        if (System.currentTimeMillis() - t < 60_000) "Just now"
-        else DateUtils.getRelativeTimeSpanString(t, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
-
     private sealed class Row {
         class Day(val label: String, val count: Int) : Row()
         /**
@@ -149,18 +149,17 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     }
     private val rows = ArrayList<Row>()
 
-    private fun dayLabel(t: Long): String {
-        val now = java.util.Calendar.getInstance(); val d = java.util.Calendar.getInstance().apply { timeInMillis = t }
-        val days = (startOfDay(now) - startOfDay(d)) / 86_400_000L
-        return when (days) {
-            0L -> "Today"; 1L -> "Yesterday"
-            in 2..6 -> java.text.SimpleDateFormat("EEEE", java.util.Locale.getDefault()).format(java.util.Date(t))
-            else -> java.text.SimpleDateFormat("EEE d MMM", java.util.Locale.getDefault()).format(java.util.Date(t))
+    private fun dayLabel(d: java.time.LocalDate, today: java.time.LocalDate): String {
+        val days = java.time.temporal.ChronoUnit.DAYS.between(d, today)
+        val loc = java.util.Locale.getDefault()
+        return when {
+            days == 0L -> "Today"
+            days == 1L -> "Yesterday"
+            days in 2L..6L -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEEE", loc))
+            d.year == today.year -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM", loc))
+            else -> d.format(java.time.format.DateTimeFormatter.ofPattern("EEE d MMM yyyy", loc))
         }
     }
-    private fun startOfDay(c: java.util.Calendar) = (c.clone() as java.util.Calendar).apply {
-        set(java.util.Calendar.HOUR_OF_DAY, 0); set(java.util.Calendar.MINUTE, 0); set(java.util.Calendar.SECOND, 0); set(java.util.Calendar.MILLISECOND, 0)
-    }.timeInMillis
 
     /** A day: its name big in Unbounded, how many pages on the right. */
     private fun dayView(cv: View?, r: Row.Day): View {
@@ -229,6 +228,8 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         private val dotP = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG)
         private val path = android.graphics.Path()
         private var sky = intArrayOf(0, 0); private var r: Row.Visit? = null; private var bg = 0
+        private var gradH = 0f; private var gradC0 = 0; private var gradC1 = 0
+        private var grad: android.graphics.LinearGradient? = null
         fun set(sky: IntArray, r: Row.Visit, bg: Int) { this.sky = sky; this.r = r; this.bg = bg; invalidate() }
 
         override fun onDraw(cv: android.graphics.Canvas) {
@@ -238,7 +239,11 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             val d = r.depth.coerceAtMost(MAX_DEPTH)
             fun col(k: Int) = (13f + k * COL) * dn
             p.strokeWidth = 2.5f * dn
-            p.shader = android.graphics.LinearGradient(0f, 0f, 0f, h, sky[0], sky[1], android.graphics.Shader.TileMode.CLAMP)
+            if (grad == null || gradH != h || gradC0 != sky[0] || gradC1 != sky[1]) {
+                gradH = h; gradC0 = sky[0]; gradC1 = sky[1]
+                grad = android.graphics.LinearGradient(0f, 0f, 0f, h, sky[0], sky[1], android.graphics.Shader.TileMode.CLAMP)
+            }
+            p.shader = grad
             // ancestors' lines passing through
             for (k in 0 until minOf(d, r.rails.size)) if (r.rails[k] && k < d - 1) cv.drawLine(col(k), 0f, col(k), h, p)
             if (d == 0) {
@@ -264,7 +269,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     }
 
     /** One day's visits as a tree: roots newest first, each page's branches in the order you took them. */
-    private fun buildTree(list: List<Entry>) {
+    private fun buildTree(list: List<Entry>, out: MutableList<Row>) {
         val byUrl = list.associateBy { it.url }
         val kids = list.filter { it.parent != null && it.parent != it.url && byUrl.containsKey(it.parent) }
             .groupBy { it.parent!! }.mapValues { (_, v) -> v.sortedBy { it.time } }
@@ -273,7 +278,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         fun walk(e: Entry, depth: Int, rails: BooleanArray, next: Boolean, first: Boolean) {
             if (!seen.add(e.url)) return
             val ch = kids[e.url].orEmpty().filter { it.url !in seen }
-            rows += Row.Visit(e, depth, rails, next, ch.isNotEmpty(), first)
+            out += Row.Visit(e, depth, rails, next, ch.isNotEmpty(), first)
             val inner = rails + next
             ch.forEachIndexed { i, c -> walk(c, depth + 1, inner, i < ch.size - 1, false) }
         }
@@ -284,20 +289,32 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
 
     private fun reload() {
         val q = search.text.toString()
-        items.clear()
-        items.addAll(if (mode == "bookmarks") Db.bookmarks(q) else Db.history(q))
-        rows.clear()
-        if (mode == "bookmarks") items.forEach { rows += Row.Visit(it) }
-        else items.groupBy { startOfDay(java.util.Calendar.getInstance().apply { timeInMillis = it.time }) }
-            .forEach { (_, list) -> // grouped by the actual date, not the label (weekday names repeat)
-                rows += Row.Day(dayLabel(list[0].time), list.size)
-                buildTree(list)
+        val m = mode
+        val g = ++loadGen
+        io.execute {
+            val loaded = if (m == "bookmarks") Db.bookmarks(q) else Db.history(q)
+            val built = ArrayList<Row>()
+            if (m == "bookmarks") loaded.forEach { built += Row.Visit(it) }
+            else {
+                val zone = java.time.ZoneId.systemDefault()
+                val today = java.time.LocalDate.now(zone)
+                loaded.groupBy { java.time.Instant.ofEpochMilli(it.time).atZone(zone).toLocalDate() }
+                    .forEach { (date, list) -> // grouped by the actual date, not the label (weekday names repeat)
+                        built += Row.Day(dayLabel(date, today), list.size)
+                        buildTree(list, built)
+                    }
             }
-        adapter.notifyDataSetChanged()
-        empty.text = if (q.isNotBlank()) "No results for \"$q\""
-            else if (mode == "bookmarks") "No bookmarks yet.\nHold the pill and tap Bookmark to save a page."
-            else "Nothing here yet."
-        empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            main.post {
+                if (g != loadGen || act.isFinishing || act.isDestroyed) return@post
+                items.clear(); items.addAll(loaded)
+                rows.clear(); rows.addAll(built)
+                adapter.notifyDataSetChanged()
+                empty.text = if (q.isNotBlank()) "No results for \"$q\""
+                    else if (m == "bookmarks") "No bookmarks yet.\nHold the pill and tap Bookmark to save a page."
+                    else "Nothing here yet."
+                empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            }
+        }
     }
 
     private fun itemMenu(e: Entry) {
@@ -358,21 +375,27 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         val uri = data?.data ?: return
         if (resultCode != Activity.RESULT_OK) return
         // file + database work off the UI thread; only the toast/reload come back to it
-        Thread {
-            runCatching {
-                when (requestCode) {
-                    REQ_EXPORT -> {
-                        contentResolver.openOutputStream(uri)!!.use { it.write(Db.exportBookmarksHtml().toByteArray()) }
-                        runOnUiThread { toast("Bookmarks exported") }
-                    }
-                    REQ_IMPORT -> {
-                        val html = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
-                        val n = Db.importBookmarksHtml(html)
-                        runOnUiThread { toast("Imported $n bookmarks"); reload() }
-                    }
+        when (requestCode) {
+            REQ_EXPORT -> io.execute {
+                val res = runCatching { contentResolver.openOutputStream(uri)!!.use { it.write(Db.exportBookmarksHtml().toByteArray()) } }
+                main.post {
+                    if (act.isFinishing || act.isDestroyed) return@post
+                    res.onSuccess { toast("Bookmarks exported") }
+                        .onFailure { Toast.makeText(this, "Failed: ${it.message}", Toast.LENGTH_LONG).show() }
                 }
-            }.onFailure { e -> runOnUiThread { Toast.makeText(this, "Failed: ${e.message}", Toast.LENGTH_LONG).show() } }
-        }.start()
+            }
+            REQ_IMPORT -> io.execute {
+                val res = runCatching {
+                    val html = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
+                    Db.importBookmarksHtml(html)
+                }
+                main.post {
+                    if (act.isFinishing || act.isDestroyed) return@post
+                    res.onSuccess { n -> toast("Imported $n bookmarks"); reload() }
+                        .onFailure { Toast.makeText(this, "Failed: ${it.message}", Toast.LENGTH_LONG).show() }
+                }
+            }
+        }
     }
 
     private fun dpi(v: Float) = dp(v).toInt()

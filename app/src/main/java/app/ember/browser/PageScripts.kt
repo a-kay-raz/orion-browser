@@ -14,7 +14,8 @@ import java.security.SecureRandom
  *    closure and deletes them from `window`. The page never sees them.
  * The home bridge keeps its fixed name on Orion's own home page (it only answers there).
  * Only the download bridge stays on `window` (under its random name), because the blob download
- * script is injected later with evaluateJavascript; it can only ask the user to save a file.
+ * script is injected later with evaluateJavascript; `Bridge.begin` requires a one-time token
+ * minted per user-approved download.
  */
 object PageScripts {
     private val rnd = SecureRandom()
@@ -26,6 +27,7 @@ object PageScripts {
     val AB = name()
     val MEDIA = name()
     val SCROLL = name()
+    val FOCUS = name()
     /** Fixed name: home.html is ours and reads it directly; removed from every other page. */
     const val HOME = "__emberHome"
     val DL = name()
@@ -45,8 +47,8 @@ object PageScripts {
         paper = asset("paper.js")
         amoledTemplate = asset("amoled.js")
         main = """(function(){var w=window;if(w['$RAN'])return;try{Object.defineProperty(w,'$RAN',{value:1})}catch(e){}
-var __emberAb=w['$AB'],__emberMedia=w['$MEDIA'],__emberScroll=w['$SCROLL'],__emberToggleKey='$TOGGLE';
-try{delete w['$AB'];delete w['$MEDIA'];delete w['$SCROLL'];
+var __emberAb=w['$AB'],__emberMedia=w['$MEDIA'],__emberScroll=w['$SCROLL'],__emberFocus=w['$FOCUS'],__emberToggleKey='$TOGGLE';
+try{delete w['$AB'];delete w['$MEDIA'];delete w['$SCROLL'];delete w['$FOCUS'];
 if(location.href.indexOf('file:///android_asset/')!==0)delete w['$HOME']}catch(e){}
 // Names pages give downloads (<a download="…">), also for links that are never in the page (FileSaver.js).
 try{var dn=Object.create(null);Object.defineProperty(w,'${DL}n',{value:function(u){return dn[u]||''}});

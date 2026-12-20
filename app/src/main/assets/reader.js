@@ -74,7 +74,7 @@
     var hint = ((typeof e.className === 'string' ? e.className : '') + ' ' + e.id).toLowerCase();
     if (/share|social|related|promo|newsletter|subscribe|comment|advert|sponsor|recommend|byline|author-bio|toolbar/.test(hint)) e.remove();
   });
-  var KEEP = /^(href|src|srcset|alt|title|colspan|rowspan|start|type)$/;
+  var KEEP = /^(href|src|srcset|alt|title|colspan|rowspan|start|type|open)$/;
   [art].concat(Array.prototype.slice.call(art.querySelectorAll('*'))).forEach(function (e) {
     for (var i = e.attributes.length - 1; i >= 0; i--) if (!KEEP.test(e.attributes[i].name)) e.removeAttribute(e.attributes[i].name);
   });
@@ -133,8 +133,7 @@
 
   var css = ':root{color-scheme:light dark;--bg:#F3EBD7;--ink:#1F1A12;--soft:#6B5F4B;--line:#E0D3B6;--link:#8A4B16}' +
     '@media (prefers-color-scheme:dark){:root{--bg:#1B1813;--ink:#E9DFC8;--soft:#A59A85;--line:#2E2920;--link:#E0A46A}}' +
-    'html{background-image:radial-gradient(ellipse at center,transparent 60%,rgba(90,65,32,.10))}' +
-    'html{background:var(--bg)}body{margin:0;background:var(--bg);color:var(--ink);font:19px/1.65 Georgia,"Noto Serif",serif;-webkit-text-size-adjust:100%}' +
+    'html{background:var(--bg);background-image:radial-gradient(ellipse at center,transparent 60%,rgba(90,65,32,.10))}body{margin:0;background:transparent;color:var(--ink);font:19px/1.65 Georgia,"Noto Serif",serif;-webkit-text-size-adjust:100%}' +
     'main{max-width:680px;margin:0 auto;padding:40px 22px 140px}' +
     '.site{font:600 13px/1.4 system-ui,sans-serif;letter-spacing:.06em;text-transform:uppercase;color:var(--soft);margin:0 0 14px}' +
     'h1{font:700 30px/1.2 system-ui,sans-serif;letter-spacing:-.01em;margin:0 0 12px}' +
@@ -151,7 +150,11 @@
     var sheet = new CSSStyleSheet();
     sheet.replaceSync(css);
     document.adoptedStyleSheets = [sheet];
-  } catch (e) {}
+  } catch (e) {
+    var st = document.createElement('style');
+    st.textContent = css;
+    head.appendChild(st);
+  }
   scrollTo(0, 0);
   return true;
 })();

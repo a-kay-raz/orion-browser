@@ -23,6 +23,7 @@ html[data-theme=paper] body{background:
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:500 14px I,system-ui,-apple-system,Roboto,sans-serif;overscroll-behavior:none}
 body{min-height:100vh}
+
 /* pull to search */
 #pull{position:fixed;left:50%;top:10px;transform:translate(-50%,-70px);background:var(--card);color:var(--ink);border:1px solid var(--line);
   border-radius:22px;padding:10px 16px;font-weight:700;font-size:13px;box-shadow:0 8px 24px #0002;z-index:9;display:flex;gap:8px;align-items:center;transition:transform .2s}
@@ -89,8 +90,8 @@ body:not(.fonts) #pclock,body:not(.fonts) #pdate{opacity:0}
 #slides::-webkit-scrollbar{display:none}
 .slide{flex:0 0 100%;scroll-snap-align:start;scroll-snap-stop:always;contain:layout paint;height:128px;box-sizing:border-box;padding:18px 22px;background:var(--card);
   border:1px solid var(--line);border-radius:28px;display:flex;align-items:center;gap:18px;color:var(--ink);position:relative;overflow:hidden;
-  animation:pop .55s cubic-bezier(.2,1.4,.4,1) both}
-@keyframes pop{from{opacity:0;transform:translateY(16px) scale(.94)}}
+  animation:slidein .55s cubic-bezier(.2,1.4,.4,1) both}
+@keyframes slidein{from{opacity:0;transform:translateY(16px) scale(.94)}}
 .slide .k{font:600 10.5px Unb;letter-spacing:.16em;text-transform:uppercase;color:var(--soft)}
 .slide .v{font:700 15px I,system-ui;margin-top:5px;line-height:1.3}
 .slide .n{font:800 40px/1 Unb;letter-spacing:-.03em;background:var(--grad);-webkit-background-clip:text;color:transparent;flex:none;max-width:55%}
@@ -146,14 +147,6 @@ function load(){ try{ D = JSON.parse(B ? B.data() : '{}') }catch(e){ D = {} }
  }
 function isDark(){ return D.incognito || (D.theme ? (D.theme==='black'||D.theme==='glass') : matchMedia('(prefers-color-scheme: dark)').matches) }
 
-function phaseOfDay(h){ // [top, bottom, starAlpha]
-  if(h<5||h>=20.5) return ['#0B0A1C','#2B2370',1];
-  if(h<7) return ['#2B2370','#FF9E7A',.5];
-  if(h<9) return ['#6FA8F0','#FFD3A8',0];
-  if(h<17) return ['#3D84E6','#9CCBFF',0];
-  if(h<19) return ['#5B4BB0','#FF9466',.2];
-  return ['#1E1850','#B05A7A',.7];
-}
 /* ---------- clock / greeting / day ---------- */
 function tick(){
   const d=new Date(), h=d.getHours(), m=d.getMinutes();
@@ -249,7 +242,8 @@ function render(){
   load();
   document.documentElement.classList.toggle('incog',!!D.incognito);
   const W=(D.widgets||[]), F=D.incognito?[]:(D.favs||[]);
-  const key=JSON.stringify([W,F,(D.tabs||[])[0]&&D.tabs[0].id,D.theme,D.later,D.laterN,D.blocked,D.incognito]);
+  const t0=(D.tabs||[])[0];
+  const key=JSON.stringify([W,F,t0&&t0.id,t0&&t0.t,D.theme,D.later,D.laterN,D.blocked,D.incognito]);
   // never rebuild under the note while it is being written: that would steal focus and the caret.
   // lastKey stays stale, so the first render after blur (setupNote calls render) rebuilds.
   const typing=document.activeElement&&document.activeElement.id==='ta';
