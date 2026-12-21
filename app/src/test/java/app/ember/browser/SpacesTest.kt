@@ -94,4 +94,55 @@ class SpacesTest {
         assertEquals(listOf(1L, 6L, 3L, 2L, 5L, 4L), reordered.map { it.id })
         assertEquals(listOf(1L, 3L), Spaces.filterTabsForSpace(reordered, "default") { it.sp }.map { it.id })
     }
+
+    @Test fun spaceFanModeAndReleaseOutcomes() {
+        assertEquals(SpaceFanMath.FanMode.MOVE, SpaceFanMath.fanModeFor(isHome = false, isInternal = false, incognito = false))
+        assertEquals(SpaceFanMath.FanMode.SWITCH, SpaceFanMath.fanModeFor(isHome = true, isInternal = false, incognito = false))
+        assertEquals(SpaceFanMath.FanMode.SWITCH, SpaceFanMath.fanModeFor(isHome = false, isInternal = true, incognito = false))
+        assertEquals(SpaceFanMath.FanMode.SWITCH, SpaceFanMath.fanModeFor(isHome = false, isInternal = false, incognito = true))
+
+        assertEquals(
+            SpaceFanMath.FanAction.MOVE,
+            SpaceFanMath.resolveFanRelease(work.id, Spaces.DEFAULT_ID, pulledUp = true, SpaceFanMath.FanMode.MOVE),
+        )
+        assertEquals(
+            SpaceFanMath.FanAction.SWITCH,
+            SpaceFanMath.resolveFanRelease(work.id, Spaces.DEFAULT_ID, pulledUp = true, SpaceFanMath.FanMode.SWITCH),
+        )
+        assertEquals(
+            SpaceFanMath.FanAction.CANCEL,
+            SpaceFanMath.resolveFanRelease(Spaces.DEFAULT_ID, Spaces.DEFAULT_ID, pulledUp = true, SpaceFanMath.FanMode.MOVE),
+        )
+        assertEquals(
+            SpaceFanMath.FanAction.CANCEL,
+            SpaceFanMath.resolveFanRelease(null, Spaces.DEFAULT_ID, pulledUp = false, SpaceFanMath.FanMode.MOVE),
+        )
+        assertEquals(
+            SpaceFanMath.FanAction.OPEN_WALLET,
+            SpaceFanMath.resolveFanRelease(null, Spaces.DEFAULT_ID, pulledUp = true, SpaceFanMath.FanMode.MOVE),
+        )
+    }
+
+    @Test fun spaceFanLayoutArcWrapsAndHitTests() {
+        // 4 orbs form a single symmetric arc where middle orbs lift higher than outer orbs.
+        val arc = SpaceFanMath.computeOrbCenters(
+            count = 4, centerX = 180f, anchorBottomY = 600f, maxWidth = 332f, orbSize = 46f, gap = 14f,
+        )
+        assertEquals(4, arc.size)
+        assertTrue(arc[1].y < arc[0].y)
+        assertEquals(arc[0].y, arc[3].y, 0.01f)
+        assertTrue(arc.all { it.x in 37f..323f })
+
+        // 10 orbs split into two non-overlapping rows within screen bounds.
+        val twoRows = SpaceFanMath.computeOrbCenters(
+            count = 10, centerX = 180f, anchorBottomY = 600f, maxWidth = 332f, orbSize = 46f, gap = 14f,
+        )
+        assertEquals(10, twoRows.size)
+        assertTrue(twoRows.take(5).all { it.y < twoRows.drop(5).minOf { b -> b.y } })
+        assertTrue(twoRows.all { it.x in 37f..323f })
+
+        assertEquals(1, SpaceFanMath.hitTestOrb(arc[1].x + 5f, arc[1].y - 4f, arc, hitRadius = 36f))
+        assertEquals(-1, SpaceFanMath.hitTestOrb(arc[1].x, arc[1].y - 80f, arc, hitRadius = 36f))
+        assertEquals(-1, SpaceFanMath.hitTestOrb(0f, 0f, emptyList(), hitRadius = 36f))
+    }
 }

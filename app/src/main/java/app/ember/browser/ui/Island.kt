@@ -77,6 +77,11 @@ interface IslandHost {
     fun islandNav(dir: Int)
     /** Quick actions' text size stepper: -1 smaller, +1 bigger, 0 back to 100%. Returns the new size. */
     fun islandTextSize(step: Int): Int
+    /** Optional swipe-up-and-hold Space fan hooks (default no-ops). */
+    fun islandCanSpaceFan(): Boolean = false
+    fun islandSpaceFanStart(): Boolean = false
+    fun islandSpaceFanMove(rawX: Float, rawY: Float) {}
+    fun islandSpaceFanEnd(rawX: Float, rawY: Float, cancelled: Boolean) {}
 }
 
 /**
@@ -879,10 +884,25 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // ------------------------------------------------------------------ gestures (small faces)
 
     private var sx = 0f; private var sy = 0f; private var moved = false; private var crossed = false
+    private var fanArmed = false; private var fanActive = false
+    private var fanAnchorX = 0f; private var fanAnchorY = 0f
+    private var fanLastX = 0f; private var fanLastY = 0f
     private var vt: VelocityTracker? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
     private val longPress = Runnable {
         if (!moved) { Haptics.long(card); host.islandOpenActions() }
+    }
+    private val fanDwell = Runnable {
+        if (fanArmed && !fanActive && takeover == null && (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA)) {
+            fanArmed = false
+            main.removeCallbacks(longPress)
+            card.spring(Spring.TY, 0f, Spring.STIFF, Spring.SMOOTH)
+            if (host.islandSpaceFanStart()) {
+                fanActive = true
+                brL.hot = false; brR.hot = false
+                host.islandSpaceFanMove(fanLastX, fanLastY)
+            }
+        }
     }
 
     /** Something over the page (a peek) answers the pill's tap (0), swipe up (1), down (2) or sideways (3) first. */
@@ -892,28 +912,66 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 sx = e.rawX; sy = e.rawY; moved = false; crossed = false
+                fanArmed = false; fanActive = false
+                fanAnchorX = e.rawX; fanAnchorY = e.rawY
+                fanLastX = e.rawX; fanLastY = e.rawY
+                main.removeCallbacks(fanDwell)
                 vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
                 main.postDelayed(longPress, 430)
                 card.spring(Spring.SCALE_X, 0.97f); card.spring(Spring.SCALE_Y, 0.97f)
             }
             MotionEvent.ACTION_MOVE -> {
                 vt?.addMovement(e)
+                fanLastX = e.rawX; fanLastY = e.rawY
+                if (fanActive) {
+                    host.islandSpaceFanMove(e.rawX, e.rawY)
+                    return
+                }
                 val dx = e.rawX - sx; val dy = e.rawY - sy
                 if (!moved && hypot(dx, dy) > slop) { moved = true; main.removeCallbacks(longPress) }
                 if (moved && abs(dx) > abs(dy)) {
+                    fanArmed = false; main.removeCallbacks(fanDwell)
+                    card.spring(Spring.TY, 0f, Spring.STIFF, Spring.SMOOTH)
                     translationX = dx * 0.28f
                     brL.hot = dx > dp(30f); brR.hot = dx < -dp(30f)
                     val over = abs(dx) > dp(56f)
                     if (over && !crossed) { crossed = true; Haptics.threshold(card) } else if (!over) crossed = false
+                } else if (moved && takeover == null && (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA)) {
+                    val verticalUp = dy < -dp(12f) && abs(dy) > abs(dx)
+                    if (verticalUp && host.islandCanSpaceFan()) {
+                        card.translationY = (dy * 0.14f).coerceAtLeast(-dp(10f))
+                        if (dy < -dp(36f) && abs(dy) > abs(dx) * 1.2f) {
+                            if (!fanArmed || hypot(e.rawX - fanAnchorX, e.rawY - fanAnchorY) > dp(10f)) {
+                                fanArmed = true
+                                fanAnchorX = e.rawX; fanAnchorY = e.rawY
+                                main.removeCallbacks(fanDwell)
+                                main.postDelayed(fanDwell, 180)
+                            }
+                        } else if (fanArmed) {
+                            fanArmed = false; main.removeCallbacks(fanDwell)
+                        }
+                    } else if (fanArmed) {
+                        fanArmed = false; main.removeCallbacks(fanDwell)
+                        card.spring(Spring.TY, 0f, Spring.STIFF, Spring.SMOOTH)
+                    }
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
                 main.removeCallbacks(longPress)
+                main.removeCallbacks(fanDwell)
+                fanArmed = false
                 card.spring(Spring.SCALE_X, 1f); card.spring(Spring.SCALE_Y, 1f)
+                card.spring(Spring.TY, 0f, Spring.STIFF, Spring.SMOOTH)
                 vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
                 val vx = vt?.xVelocity ?: 0f; val vy = vt?.yVelocity ?: 0f
                 vt?.recycle(); vt = null
                 spring(Spring.TX, 0f, Spring.SOFT, 0.55f, velocity = vx * 0.28f)
+                if (fanActive) {
+                    fanActive = false
+                    brL.hot = false; brR.hot = false
+                    host.islandSpaceFanEnd(e.rawX, e.rawY, e.actionMasked == MotionEvent.ACTION_CANCEL)
+                    return
+                }
                 val dx = e.rawX - sx; val dy = e.rawY - sy
                 if (e.actionMasked == MotionEvent.ACTION_CANCEL) { brL.hot = false; brR.hot = false; return }
                 val fling = dp(900f)
@@ -1403,6 +1461,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
         pendingCmd = null
+        main.removeCallbacks(fanDwell)
         main.removeCallbacksAndMessages(null)
         removeCallbacks(dripWhenPill)
         vt?.recycle(); vt = null

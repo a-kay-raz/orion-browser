@@ -121,6 +121,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private lateinit var bottomStrip: FrameLayout
     private lateinit var bottomStripLine: View
     private lateinit var island: Island
+    private lateinit var spaceFan: app.ember.browser.ui.SpaceFanOverlay
     private lateinit var wallet: Wallet
 
     // ---- state ----
@@ -218,6 +219,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         root.addView(bottomStrip, FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM))
         island = Island(this, this)
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
+        spaceFan = app.ember.browser.ui.SpaceFanOverlay(this)
+        root.addView(spaceFan, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))
         wallet = Wallet(this, this)
         wallet.elevation = resources.displayMetrics.density * 14
         root.addView(wallet, FrameLayout.LayoutParams(-1, -1))
@@ -412,6 +415,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onPause() {
         super.onPause()
+        spaceFan.dismiss()
         current?.let { captureThumb(it) }
         saveTabs()
         val n = sessionBlocked.getAndSet(0)
@@ -868,6 +872,52 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             })
             start()
         }
+    }
+
+    override fun islandCanSpaceFan(): Boolean = spaces.size >= 2 && peek == null && !wallet.showing
+
+    override fun islandSpaceFanStart(): Boolean {
+        if (spaces.size < 2 || peek != null || wallet.showing) return false
+        val t = current
+        val mode = SpaceFanMath.fanModeFor(
+            isHome = t?.isHome == true,
+            isInternal = t?.internal != null,
+            incognito = t?.incognito == true,
+        )
+        val anchorLoc = IntArray(2); island.card.getLocationOnScreen(anchorLoc)
+        spaceFan.show(spaces, activeSpaceId, mode, island.card, anchorLoc[1].toFloat())
+        return true
+    }
+
+    override fun islandSpaceFanMove(rawX: Float, rawY: Float) {
+        spaceFan.updateTouch(rawX, rawY)
+    }
+
+    override fun islandSpaceFanEnd(rawX: Float, rawY: Float, cancelled: Boolean) {
+        val (action, target) = spaceFan.finish(rawX, rawY, cancelled)
+        when (action) {
+            SpaceFanMath.FanAction.MOVE -> {
+                val t = current
+                if (target != null && t != null && !t.incognito && !t.isHome && t.internal == null) {
+                    moveTabToSpace(t, target)
+                }
+            }
+            SpaceFanMath.FanAction.SWITCH -> {
+                if (target != null) switchToSpace(target)
+            }
+            SpaceFanMath.FanAction.OPEN_WALLET -> islandOpenTabs()
+            SpaceFanMath.FanAction.CANCEL -> {}
+        }
+    }
+
+    private fun switchToSpace(target: Space) {
+        if (activeSpaceId == target.id) return
+        activeSpaceId = target.id
+        Prefs.activeSpaceId = activeSpaceId
+        val dest = spaceTabs(activeSpaceId).maxByOrNull { it.lastUsed }
+            ?: openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false)
+        select(dest)
+        island.flash("Switched to ${target.name}")
     }
 
     override fun islandOpenTabs() {

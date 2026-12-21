@@ -269,3 +269,82 @@ object Spaces {
         }
     }
 }
+
+/** Pure geometry, hit-testing, and release rules for the swipe-up-and-hold Space fan. */
+object SpaceFanMath {
+    enum class FanMode { MOVE, SWITCH }
+    enum class FanAction { MOVE, SWITCH, CANCEL, OPEN_WALLET }
+    data class OrbCenter(val x: Float, val y: Float)
+
+    fun fanModeFor(isHome: Boolean, isInternal: Boolean, incognito: Boolean): FanMode =
+        if (isHome || isInternal || incognito) FanMode.SWITCH else FanMode.MOVE
+
+    /**
+     * Lay out [count] orbs above [anchorBottomY]. Uses a gentle single arc for <= 6 orbs,
+     * and two compact staggered rows for 7..12 orbs so nothing clips off narrow screens.
+     */
+    fun computeOrbCenters(
+        count: Int,
+        centerX: Float,
+        anchorBottomY: Float,
+        maxWidth: Float,
+        orbSize: Float,
+        gap: Float,
+    ): List<OrbCenter> {
+        if (count <= 0) return emptyList()
+        val half = orbSize / 2f
+        val safeW = (maxWidth - orbSize).coerceAtLeast(0f)
+        fun row(n: Int, baseY: Float, arcLift: Float): List<OrbCenter> {
+            if (n == 1) return listOf(OrbCenter(centerX, baseY - arcLift))
+            val idealSpan = (n - 1) * (orbSize + gap)
+            val span = idealSpan.coerceAtMost(safeW)
+            val step = span / (n - 1)
+            val startX = centerX - span / 2f
+            val mid = (n - 1) / 2f
+            return List(n) { i ->
+                val norm = if (mid == 0f) 0f else (i - mid) / mid // -1..1
+                val lift = (1f - norm * norm) * arcLift
+                OrbCenter(startX + i * step, baseY - lift)
+            }
+        }
+        if (count <= 6) {
+            return row(count, anchorBottomY - half, arcLift = if (count >= 3) orbSize * 0.32f else 0f)
+        }
+        val topCount = count / 2
+        val botCount = count - topCount
+        val rowPitch = orbSize + gap * 1.1f
+        val bot = row(botCount, anchorBottomY - half, arcLift = orbSize * 0.14f)
+        val top = row(topCount, anchorBottomY - half - rowPitch, arcLift = orbSize * 0.18f)
+        return top + bot
+    }
+
+    /** Nearest orb center within [hitRadius], or `-1` if outside every orb's magnetic zone. */
+    fun hitTestOrb(touchX: Float, touchY: Float, centers: List<OrbCenter>, hitRadius: Float): Int {
+        if (centers.isEmpty() || hitRadius <= 0f) return -1
+        val maxD2 = hitRadius * hitRadius
+        var bestIdx = -1
+        var bestD2 = maxD2
+        for (i in centers.indices) {
+            val dx = touchX - centers[i].x
+            val dy = touchY - centers[i].y
+            val d2 = dx * dx + dy * dy
+            if (d2 <= bestD2) {
+                bestD2 = d2
+                bestIdx = i
+            }
+        }
+        return bestIdx
+    }
+
+    fun resolveFanRelease(
+        hoveredSpaceId: String?,
+        currentSpaceId: String,
+        pulledUp: Boolean,
+        mode: FanMode,
+    ): FanAction = when {
+        hoveredSpaceId != null && hoveredSpaceId == currentSpaceId -> FanAction.CANCEL
+        hoveredSpaceId != null -> if (mode == FanMode.MOVE) FanAction.MOVE else FanAction.SWITCH
+        !pulledUp -> FanAction.CANCEL
+        else -> FanAction.OPEN_WALLET
+    }
+}
