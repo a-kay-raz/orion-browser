@@ -155,6 +155,15 @@ object Prefs {
         get() = p.getString("tabs", "") ?: ""
         set(v) = p.edit().putString("tabs", v).apply()
 
+    // ---- spaces (workspaces) ----
+    var spacesJson: String
+        get() = p.getString("spacesJson", "") ?: ""
+        set(v) = p.edit().putString("spacesJson", v).apply()
+
+    var activeSpaceId: String
+        get() = p.getString("activeSpaceId", app.ember.browser.Spaces.DEFAULT_ID) ?: app.ember.browser.Spaces.DEFAULT_ID
+        set(v) = p.edit().putString("activeSpaceId", v).apply()
+
     var listsUpdatedAt: Long
         get() = p.getLong("listsUpdatedAt", 0)
         set(v) = p.edit().putLong("listsUpdatedAt", v).apply()

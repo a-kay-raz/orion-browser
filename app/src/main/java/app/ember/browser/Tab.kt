@@ -22,6 +22,8 @@ class Tab(
     val incognito: Boolean = false,
     /** Tab that opened this one (back from the first page closes this tab and returns there). */
     val parentId: Long? = null,
+    /** Workspace ID this tab belongs to (always defaults to [Spaces.DEFAULT_ID]). */
+    var spaceId: String = Spaces.DEFAULT_ID,
 ) {
     var webView: WebView? = null
     /** Kept at the front of the deck; "close all" leaves it. */

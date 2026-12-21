@@ -205,6 +205,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // idle
     // One UI 9.5: a wide rounded tile that almost fills the pill's height
     private val idleFav = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W)
+    /** Subtle Space accent dot tucked on the tile's bottom-end corner when in a non-default Space. */
+    private val spaceDot = View(ctx).apply {
+        visibility = GONE
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
+    }
+    private var activeSpaceColor: Int? = null
     // the Now Bar's title runs off the end and fades instead of "…"
     // funky title: Unbounded (the clock's font), centred on the whole pill; the logo stays left
     private val idleText = FunkyText(ctx).apply {
@@ -404,6 +410,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             addView(idleFill, FrameLayout.LayoutParams(-1, -1))
             addView(idleText, FrameLayout.LayoutParams(-1, -1).apply { leftMargin = dpi(TEXT_L); rightMargin = dpi(textR()) })
             addView(idleFav, FrameLayout.LayoutParams(dpi(TILE_W), dpi(TILE_H), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = dpi(5f) })
+            addView(spaceDot, FrameLayout.LayoutParams(dpi(9f), dpi(9f), Gravity.START or Gravity.BOTTOM).apply {
+                leftMargin = dpi(5f + TILE_W - 6f); bottomMargin = dpi(4f)
+            })
             addView(navTile, FrameLayout.LayoutParams(dpi(TILE_W), dpi(TILE_H), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dpi(5f) })
         })
 
@@ -1017,6 +1026,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         (bubble.background as GradientDrawable).setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
         (plus.background as GradientDrawable).setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
+        refreshSpaceDot()
         neckPaint.color = if (incog) Palette.SOLID_INCOG else Palette.SOLID
         addrBg.setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
@@ -1042,6 +1052,26 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (idleFill.p == 0f) { idleFill.animate().cancel(); idleFill.alpha = 0.45f }
             idleFill.animateTo(p / 100f)
         } else if (idleFill.p > 0f) { idleFill.animateTo(1f); main.removeCallbacks(idleFillOut); main.postDelayed(idleFillOut, 280) }
+    }
+
+    /** Show a subtle colored dot when browsing in a non-default Space (null hides it). */
+    fun setSpaceColor(color: Int?) {
+        activeSpaceColor = color
+        refreshSpaceDot()
+    }
+
+    private fun refreshSpaceDot() {
+        val c = activeSpaceColor
+        if (c == null) {
+            spaceDot.visibility = GONE
+            return
+        }
+        val ring = if (incognito) Palette.SOLID_INCOG else Palette.SOLID
+        (spaceDot.background as? GradientDrawable)?.apply {
+            setColor(c)
+            setStroke(dpi(1.6f), ring)
+        }
+        spaceDot.visibility = VISIBLE
     }
 
     fun setTabCount(n: Int) {

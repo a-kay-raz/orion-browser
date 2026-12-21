@@ -72,7 +72,16 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     private fun newToken(): String = ByteArray(16).also { rnd.nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
-    fun start(web: WebView, url: String, userAgent: String?, contentDisposition: String?, mime: String?, incognito: Boolean, onWebDone: (() -> Unit)? = null) {
+    fun start(
+        web: WebView,
+        url: String,
+        userAgent: String?,
+        contentDisposition: String?,
+        mime: String?,
+        incognito: Boolean,
+        profileName: String? = null,
+        onWebDone: (() -> Unit)? = null,
+    ) {
         val referer = web.url?.takeIf { it.startsWith("http") }
         // The name the page gave the link (<a download="…">), recorded by the page script.
         web.evaluateJavascript("(function(){try{return window['${PageScripts.DL}n'](" + q(url) + ")}catch(e){return ''}})()") { r ->
@@ -81,12 +90,20 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             when {
                 url.startsWith("blob:") -> ui.askDownload(name) { fetchBlob(web, url, name, mime, onWebDone) }
                 url.startsWith("data:") -> { onWebDone?.invoke(); ui.askDownload(name) { saveDataUrl(url, name) } }
-                else -> { onWebDone?.invoke(); ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) } }
+                else -> { onWebDone?.invoke(); ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, profileName, referer) } }
             }
         }
     }
 
-    private fun enqueue(url: String, name: String, ua: String?, mime: String?, incognito: Boolean, referer: String?) {
+    private fun enqueue(
+        url: String,
+        name: String,
+        ua: String?,
+        mime: String?,
+        incognito: Boolean,
+        profileName: String?,
+        referer: String?,
+    ) {
         if (Build.VERSION.SDK_INT < 29 && !BrowserActivity.ensureStoragePermission(activity)) {
             ui.say("Allow storage access, then try again"); return
         }
@@ -98,7 +115,14 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() })
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, name)
-            if (!incognito) CookieManager.getInstance().getCookie(url)?.let { r.addRequestHeader("Cookie", it) }
+            if (!incognito) {
+                val cm = if (profileName != null && androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+                    runCatching { androidx.webkit.ProfileStore.getInstance().getProfile(profileName)?.cookieManager }.getOrNull()
+                } else {
+                    CookieManager.getInstance()
+                }
+                cm?.getCookie(url)?.let { r.addRequestHeader("Cookie", it) }
+            }
             ua?.let { r.addRequestHeader("User-Agent", it) }
             // file hosts often refuse a download that doesn't say which page it came from
             referer?.let { r.addRequestHeader("Referer", it) }

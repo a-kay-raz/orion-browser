@@ -125,7 +125,42 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     // ---- state ----
     private val tabs = ArrayList<Tab>()
+    private var spaces: List<Space> = listOf(Spaces.defaultSpace())
+    private var activeSpaceId: String = Spaces.DEFAULT_ID
     private var current: Tab? = null
+    private val multiProfileOk by lazy { WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE) }
+    private val spaceIdRng = java.security.SecureRandom()
+
+    private fun spaceById(id: String?): Space = Spaces.findSpace(id, spaces)
+    private fun spaceTabs(id: String = activeSpaceId): List<Tab> =
+        Spaces.filterTabsForSpace(tabs, id) { it.spaceId }
+    private fun profileNameFor(spaceId: String, incognito: Boolean): String? =
+        Spaces.profileNameFor(if (incognito) null else spaceById(spaceId), incognito, multiProfileOk)
+    private fun profileNameFor(t: Tab): String? = profileNameFor(t.spaceId, t.incognito)
+    private fun saveSpaces() {
+        spaces = Spaces.sanitizeSpaces(spaces)
+        activeSpaceId = Spaces.resolveSpaceId(activeSpaceId, spaces)
+        Prefs.spacesJson = Spaces.encodeJson(spaces)
+        Prefs.activeSpaceId = activeSpaceId
+    }
+    private fun spaceChipInfos(): List<app.ember.browser.ui.SpaceChipInfo> = spaces.map { sp ->
+        app.ember.browser.ui.SpaceChipInfo(
+            id = sp.id,
+            name = sp.name,
+            color = sp.color,
+            count = tabs.count { it.spaceId == sp.id },
+            isolated = sp.isolated,
+        )
+    }
+    private fun generateSpaceId(): String {
+        val bytes = ByteArray(5)
+        var id: String
+        do {
+            spaceIdRng.nextBytes(bytes)
+            id = bytes.joinToString("") { "%02x".format(it) }
+        } while (!Spaces.isSafeCustomId(id) || spaces.any { it.id == id })
+        return id
+    }
     private var nextId = 1L
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
@@ -222,7 +257,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val w = tab?.webView
             if (tab != null && w != null) {
                 val cd = dlName?.replace("\"", "")?.let { "attachment; filename=\"$it\"" }
-                downloads.start(w, dlUrl, w.settings.userAgentString, cd, null, tab.incognito) {}
+                downloads.start(w, dlUrl, w.settings.userAgentString, cd, null, tab.incognito, profileName = profileNameFor(tab)) {}
             }
         }
         app.ember.browser.ext.Extensions.onNotificationRequest = { title, text ->
@@ -254,7 +289,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 else -> navigate(s.url ?: s.text)
             }
         }
+        app.ember.browser.ext.Extensions.profileNameResolver = { tab -> profileNameFor(tab) }
+        spaces = Spaces.decodeJson(Prefs.spacesJson)
+        activeSpaceId = Spaces.resolveSpaceId(Prefs.activeSpaceId, spaces)
         deleteIncognitoProfile()
+        sweepOrphanSpaceProfiles()
 
         // Opened fresh: start on the home screen, keeping the tabs. "Fresh" also covers Android
         // bringing back a closed Orion (after an update, or when it was cleared from memory),
@@ -270,10 +309,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // old link back every time.
         val handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent, coldStart = true) else false
         if (!handled) {
-            if (fresh) tabs.lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
-            else if (tabs.isEmpty()) openTab(HOME_URL)
+            if (fresh) spaceTabs().lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
+            else if (spaceTabs().isEmpty()) openTab(HOME_URL, parent = null)
         }
-        if (current == null) select(tabs.last())
+        if (current == null) select(spaceTabs().lastOrNull() ?: tabs.last())
         Updater.schedule(this)
         introOpen = Prefs.seenVersion.isEmpty() // maybe a fresh install: hold the notification ask for the intro
         main.postDelayed({ whatsNew() }, 900)
@@ -378,8 +417,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val n = sessionBlocked.getAndSet(0)
         if (n > 0) Prefs.totalBlocked += n
         CookieManager.getInstance().flush()
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager.flush() }
+        if (multiProfileOk) {
+            runCatching {
+                val store = ProfileStore.getInstance()
+                store.getProfile(INCOGNITO_PROFILE)?.cookieManager?.flush()
+                spaces.filter { it.isolated }.forEach { sp ->
+                    profileNameFor(sp.id, false)?.let { name -> store.getProfile(name)?.cookieManager?.flush() }
+                }
+            }
         }
     }
 
@@ -398,6 +443,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onDocStartStorageChanged = null
         app.ember.browser.ext.Extensions.onOpenTabRequest = null
         app.ember.browser.ext.Extensions.onConnectConfirmRequest = null
+        app.ember.browser.ext.Extensions.profileNameResolver = null
         app.ember.browser.ext.Extensions.onStylusCompiled = null
         app.ember.browser.ext.Extensions.onDownloadRequest = null
         app.ember.browser.ext.Extensions.onNotificationRequest = null
@@ -507,16 +553,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.engineOnIdle = t.isHome
         island.setHomeKey(if (t.isHome) t.id else -1L)
         updateNav()
-        island.setTabCount(tabs.size)
+        val curSpaceTabs = spaceTabs(t.spaceId)
+        island.setTabCount(curSpaceTabs.size)
+        val activeSp = spaceById(t.spaceId)
+        island.setSpaceColor(if (activeSp.id != Spaces.DEFAULT_ID) activeSp.color else null)
         swipe.isEnabled = !t.isHome && t.internal == null
         if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
         else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
         suggestions.ink = island.ink; suggestions.soft = island.soft
-        if (tabs.size > 1) {
-            val i = tabs.indexOf(t)
+        if (curSpaceTabs.size > 1) {
+            val i = curSpaceTabs.indexOf(t).coerceAtLeast(0)
             fun col(x: Tab) = if (x.isHome) Prefs.searchEngine.color else if (x.color != 0) x.color else Palette.forHost(x.host)
-            island.setNeighbours(col(tabs[(i - 1 + tabs.size) % tabs.size]), col(tabs[(i + 1) % tabs.size]))
+            island.setNeighbours(col(curSpaceTabs[(i - 1 + curSpaceTabs.size) % curSpaceTabs.size]), col(curSpaceTabs[(i + 1) % curSpaceTabs.size]))
         } else island.setNeighbours(null, null)
         island.currentUrl = UrlUtil.display(t.url)
         island.setProgress(t.progress)
@@ -613,6 +662,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             if (t?.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
             if (onPage) add(Action("client", clientActionLabel(t), R.drawable.ic_phone))
+            if (t != null && !t.incognito && spaces.size >= 2) add(Action("space", "Move space", R.drawable.ic_tabs))
             add(Action("extensions", extActionLabel(t), R.drawable.ic_extensions))
             add(Action("newtab", "New tab", R.drawable.ic_plus))
             add(Action("incognito", "Incognito", R.drawable.ic_incognito))
@@ -736,10 +786,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     override fun islandSwipeTab(dir: Int) {
-        if (tabs.size < 2) { island.flash(if (dir > 0) "No more tabs →" else "← No more tabs"); return }
-        val i = tabs.indexOf(current)
-        val n = (i + dir + tabs.size) % tabs.size
-        val target = tabs[n]
+        val list = spaceTabs(activeSpaceId)
+        if (list.size < 2) { island.flash(if (dir > 0) "No more tabs →" else "← No more tabs"); return }
+        val i = list.indexOf(current).coerceAtLeast(0)
+        val n = (i + dir + list.size) % list.size
+        val target = list[n]
         // the page slides with the gesture
         val w = webContainer.width.toFloat()
         webContainer.animate().translationX(-dir * w * 0.12f).alpha(0f).setDuration(120).withEndAction {
@@ -823,10 +874,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         current?.let { captureThumb(it) }
         island.rest()
         Kit.lightBars(this, Palette.walletLight)
-        wallet.show(tabs.map { cardInfo(it) }, current?.id ?: -1, Prefs.readLater.map { (u, title) ->
-            val h = Uri.parse(u).host?.removePrefix("www.") ?: u
-            app.ember.browser.ui.SavedInfo(u, title, h, savedIcon(h), Palette.forHost(h))
-        })
+        val spTabs = spaceTabs(activeSpaceId)
+        val selId = current?.takeIf { it.spaceId == activeSpaceId }?.id ?: spTabs.lastOrNull()?.id ?: -1L
+        wallet.show(
+            list = spTabs.map { cardInfo(it) },
+            current = selId,
+            savedPages = Prefs.readLater.map { (u, title) ->
+                val h = Uri.parse(u).host?.removePrefix("www.") ?: u
+                app.ember.browser.ui.SavedInfo(u, title, h, savedIcon(h), Palette.forHost(h))
+            },
+            spaceChips = spaceChipInfos(),
+            activeSpace = activeSpaceId,
+        )
     }
 
     override fun islandMediaToggle() {
@@ -836,7 +895,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandMediaTap() {
         val m = mediaTab
-        if (m != null && m !== current) select(m) else island.openAddress(null)
+        if (m != null && m !== current) {
+            if (activeSpaceId != m.spaceId) {
+                activeSpaceId = m.spaceId
+                Prefs.activeSpaceId = activeSpaceId
+            }
+            select(m)
+        } else island.openAddress(null)
     }
 
     override fun islandDownloadTap() {
@@ -911,6 +976,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
                 .show()
             "bookmarks", "history", "downloads", "settings" -> openInternal(id)
+            "space" -> t?.takeIf { !it.incognito && spaces.size >= 2 }?.let { openMoveTabToSpaceSheet(it) }
             "client" -> t?.let { tab ->
                 val curUrl = tab.webView?.url ?: tab.url
                 UserClient.openPickerSheet(this, tab.host) { _, chosen ->
@@ -1061,32 +1127,68 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         pinned = t.pinned,
     )
 
-    override fun walletPick(id: Long) { tabs.firstOrNull { it.id == id }?.let { select(it) } }
+    override fun walletPick(id: Long) {
+        tabs.firstOrNull { it.id == id }?.let { t ->
+            if (activeSpaceId != t.spaceId) {
+                activeSpaceId = t.spaceId
+                Prefs.activeSpaceId = activeSpaceId
+            }
+            select(t)
+        }
+    }
     override fun walletClose(id: Long) { tabs.firstOrNull { it.id == id }?.let { closeTab(it) } }
     override fun walletPin(id: Long) { tabs.firstOrNull { it.id == id }?.let { togglePin(it) } }
+    override fun walletSelectSpace(id: String) {
+        val nextId = Spaces.resolveSpaceId(id, spaces)
+        if (activeSpaceId == nextId) return
+        activeSpaceId = nextId
+        Prefs.activeSpaceId = activeSpaceId
+        val spTabs = spaceTabs(activeSpaceId)
+        val sel = spTabs.maxByOrNull { it.lastUsed }
+        if (sel != null) {
+            current = sel
+        } else {
+            val t = openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false, load = false)
+            current = t
+        }
+        refreshWalletSpaceDeck()
+    }
+    override fun walletAddSpace() { openCreateSpaceSheet() }
+    override fun walletEditSpace(id: String) { openEditSpaceSheet(spaceById(id)) }
+    private fun refreshWalletSpaceDeck() {
+        if (!wallet.showing) return
+        val spTabs = spaceTabs(activeSpaceId)
+        val selId = current?.takeIf { it.spaceId == activeSpaceId }?.id ?: spTabs.lastOrNull()?.id ?: -1L
+        wallet.setTabs(spTabs.map { cardInfo(it) }, selId, spaceChipInfos(), activeSpaceId)
+    }
     override fun walletCloseAll() {
-        val gone = tabs.filter { !it.pinned }   // pinned tabs stay
+        val targetSpace = activeSpaceId
+        val gone = tabs.filter { it.spaceId == targetSpace && !it.pinned }   // pinned tabs in this Space stay
         if (gone.isEmpty()) { wallet.dismiss(); return }
         val was = current
-        val kept = tabs.size - gone.size
+        val kept = tabs.count { it.spaceId == targetSpace } - gone.size
         wallet.dismiss {
-            gone.forEach { closeTab(it, keepThumb = true, selectNext = false) } // with nothing pinned, the last one leaves a fresh new tab
-            if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null) }
-            else if (current !in tabs) { current = null; select(tabs.last()) }
+            gone.forEach { closeTab(it, keepThumb = true, selectNext = false) } // keeps other Spaces untouched
+            val remainingInSpace = spaceTabs(targetSpace)
+            if (remainingInSpace.isEmpty()) { current = null; openTab(HOME_URL, parent = null, spaceId = targetSpace) }
+            else if (current !in tabs) { current = null; select(remainingInSpace.last()) }
             else updateIsland()
             val fresh = current
-            island.ask("🗑", "Closed ${gone.size} tabs", if (kept > 0) "Pinned tabs stay" else "Every tab is gone", "OK", "Undo", timeoutMs = 7000) { undo ->
+            island.ask("🗑", "Closed ${gone.size} tabs", if (kept > 0) "Pinned tabs stay" else "Every tab in this space is gone", "OK", "Undo", timeoutMs = 7000) { undo ->
                 if (!undo) { gone.forEach { Thumbs.delete(this, it.key) }; return@ask }
                 // incognito tabs stay closed: their data is already wiped
                 val back = gone.filter { !it.incognito }.map { o ->
-                    Tab(nextId++, o.url, o.title).apply { color = o.color; key = o.key; lastUsed = o.lastUsed; favicon = o.favicon }
+                    Tab(nextId++, o.url, o.title, spaceId = Spaces.resolveSpaceId(o.spaceId, spaces)).apply {
+                        color = o.color; key = o.key; lastUsed = o.lastUsed; favicon = o.favicon
+                    }
                 }
                 if (back.isEmpty()) return@ask
-                tabs.addAll(tabs.count { it.pinned }, back)
+                val insertAt = tabs.indexOfLast { it.spaceId == targetSpace && it.pinned }.let { if (it >= 0) it + 1 else tabs.size }
+                tabs.addAll(insertAt, back)
                 island.rest()
                 // you were on a pinned tab (it never closed): stay there
                 select(was?.takeIf { it in tabs } ?: back.firstOrNull { it.key == was?.key } ?: back.last())
-                fresh?.takeIf { it.isHome && it in tabs }?.let { closeTab(it) }
+                fresh?.takeIf { it.isHome && it in tabs && it.spaceId == targetSpace }?.let { closeTab(it) }
                 saveTabs()
                 island.flash("✓ Tabs are back")
             }
@@ -1123,12 +1225,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // The page under the deck is hidden, not drawn behind it on every frame. Alpha, not visibility:
     // a WebView made invisible tells the page it is hidden, and some pause their video.
     override fun walletCovers(on: Boolean) { webContainer.alpha = if (on) 0f else 1f }
-    override fun walletDismissed() { Kit.lightBars(this, !Kit.night(this)); updateIsland() }
+    override fun walletDismissed() {
+        Kit.lightBars(this, !Kit.night(this))
+        // If user switched Space inside Wallet without tapping a card, open that Space's active tab.
+        val cur = current
+        if (cur == null || cur.spaceId != activeSpaceId || cur.webView?.parent == null && cur.screen?.root?.parent == null) {
+            val target = cur?.takeIf { it.spaceId == activeSpaceId && it in tabs }
+                ?: spaceTabs(activeSpaceId).maxByOrNull { it.lastUsed }
+                ?: openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false)
+            select(target)
+        } else {
+            updateIsland()
+        }
+    }
 
-    /** Cards were rearranged: tabs (and island swipe order) follow. */
+    /** Cards were rearranged inside the active Space: only that Space's tabs move. */
     override fun walletReorder(ids: List<Long>) {
-        val pos = ids.withIndex().associate { it.value to it.index }
-        tabs.sortBy { pos[it.id] ?: Int.MAX_VALUE }
+        val updated = Spaces.reorderWithinSpace(tabs, ids, activeSpaceId, { it.id }, { it.spaceId })
+        tabs.clear(); tabs.addAll(updated)
         saveTabs()
     }
 
@@ -1151,15 +1265,28 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     // =================================================================== tabs
 
-    private fun openTab(url: String, parent: Tab? = current, incognito: Boolean = parent?.incognito == true,
-                        select: Boolean = true, load: Boolean = true): Tab {
-        val t = Tab(nextId++, url, incognito = incognito, parentId = parent?.id)
+    private fun openTab(
+        url: String,
+        parent: Tab? = current,
+        incognito: Boolean = parent?.incognito == true,
+        select: Boolean = true,
+        load: Boolean = true,
+        spaceId: String = parent?.spaceId ?: activeSpaceId,
+    ): Tab {
+        val resolvedSpace = Spaces.resolveSpaceId(spaceId, spaces)
+        val t = Tab(nextId++, url, incognito = incognito, parentId = parent?.id, spaceId = resolvedSpace)
         // a link opened in a new tab still grows from the page it was on
         t.trail = parent?.webView?.url?.takeIf { it.startsWith("http") && url.startsWith("http") }
         val idx = parent?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
         if (idx != null) tabs.add(idx + 1, t) else tabs.add(t)
         if (!load) ensureWebView(t, loadUrl = false)
-        if (select) select(t) else island.flash("Opened in background")
+        if (select) {
+            if (activeSpaceId != resolvedSpace) {
+                activeSpaceId = resolvedSpace
+                Prefs.activeSpaceId = activeSpaceId
+            }
+            select(t)
+        } else island.flash("Opened in background")
         return t
     }
 
@@ -1246,10 +1373,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             main.postDelayed({ deleteIncognitoProfile() }, 500)
         }
         if (!selectNext) return
-        if (tabs.isEmpty()) { current = null; openTab(HOME_URL, parent = null); return }
+        val remaining = spaceTabs(t.spaceId)
+        if (remaining.isEmpty()) {
+            if (t.spaceId == activeSpaceId) { current = null; openTab(HOME_URL, parent = null, spaceId = t.spaceId) }
+            return
+        }
         if (current === t) {
             current = null
-            select(tabs.firstOrNull { it.id == t.parentId } ?: tabs[min(idx, tabs.size - 1)])
+            val nextTab = remaining.firstOrNull { it.id == t.parentId } ?: remaining.last()
+            select(nextTab)
         } else updateIsland()
     }
 
@@ -1257,7 +1389,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!Prefs.restoreTabs) { Prefs.savedTabs = ""; return }
         val arr = JSONArray()
         val keep = tabs.filter { !it.incognito }
-        keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed).put("key", it.key).put("pinned", it.pinned)) }
+        keep.forEach {
+            arr.put(
+                JSONObject()
+                    .put("url", it.url)
+                    .put("title", it.title)
+                    .put("color", it.color)
+                    .put("used", it.lastUsed)
+                    .put("key", it.key)
+                    .put("pinned", it.pinned)
+                    .put("space", it.spaceId),
+            )
+        }
         Prefs.savedTabs = JSONObject().put("tabs", arr).put("current", keep.indexOf(current)).toString()
     }
 
@@ -1268,11 +1411,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val arr = o.getJSONArray("tabs")
             for (i in 0 until arr.length()) {
                 val j = arr.getJSONObject(i)
-                tabs += Tab(nextId++, j.getString("url"), j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0); j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k }; pinned = j.optBoolean("pinned") }
+                val spId = Spaces.resolveSpaceId(j.optString("space").takeIf { it.isNotEmpty() }, spaces)
+                tabs += Tab(nextId++, j.getString("url"), j.optString("title"), spaceId = spId).apply {
+                    color = j.optInt("color", 0); lastUsed = j.optLong("used", 0)
+                    j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k }
+                    pinned = j.optBoolean("pinned")
+                }
             }
             Thumbs.keepOnly(this, tabs.map { it.key }.toSet())
             // a week untouched: tidy it away (the one you were on stays)
-            val cur = tabs.getOrNull(o.optInt("current", tabs.size - 1))
+            val cur = tabs.getOrNull(o.optInt("current", tabs.size - 1))?.takeIf { it.spaceId == activeSpaceId }
+                ?: spaceTabs(activeSpaceId).lastOrNull()
             val old = tabs.filter { it !== cur && !it.pinned && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > 7 * 86_400_000L }
             if (old.isNotEmpty() && old.size < tabs.size) {
                 tabs.removeAll(old)
@@ -1282,7 +1431,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     }
                 }, 1200)
             }
-            if (select) (cur?.takeIf { it in tabs } ?: tabs.lastOrNull())?.let { select(it) }
+            if (select) (cur?.takeIf { it in tabs } ?: spaceTabs(activeSpaceId).lastOrNull() ?: tabs.lastOrNull())?.let { select(it) }
         }
     }
 
@@ -1296,9 +1445,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun ensureWebView(t: Tab, loadUrl: Boolean): WebView {
         t.webView?.let { return it }
         val w = WebView(this)
-        if (t.incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE)
-            WebViewCompat.setProfile(w, INCOGNITO_PROFILE)
+        val profileName = profileNameFor(t)
+        if (profileName != null) {
+            ProfileStore.getInstance().getOrCreateProfile(profileName)
+            WebViewCompat.setProfile(w, profileName)
         }
         w.settings.apply {
             javaScriptEnabled = true
@@ -1357,15 +1507,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             // download the file again every time the tab is restored
             // (the link may have redirected, so compare with the page on screen, not the file's address)
             w.url?.takeIf { it != t.url && !it.startsWith("about:") }?.let { t.url = it; t.pageUrl = it }
-            downloads.start(w, url, ua, cd, mime, t.incognito) {
+            downloads.start(w, url, ua, cd, mime, t.incognito, profileName = profileName) {
                 if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
             }
         }
         w.setOnLongClickListener { onLongPress(t, w) }
         w.setFindListener { active, count, done -> if (done) island.setFindCount(if (count == 0) "0/0" else "${active + 1}/$count") }
         w.setOnScrollChangeListener { _, _, y, _, oldY -> onPageScroll(t, w, y, oldY) }
-        val cm = if (t.incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+        val cm = if (profileName != null) {
+            runCatching { ProfileStore.getInstance().getOrCreateProfile(profileName).cookieManager }.getOrNull()
                 ?: CookieManager.getInstance()
         } else {
             CookieManager.getInstance()
@@ -1534,10 +1684,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }.onFailure { island.flash("Can't save this page") }
     }
 
-    /** Pinned tabs stay at the front of the deck and "close all" leaves them. */
+    /** Pinned tabs stay at the front of their Space and "close all" leaves them. */
     private fun togglePin(t: Tab) {
         t.pinned = !t.pinned
-        tabs.remove(t); tabs.add(tabs.count { it.pinned }, t)
+        val spPinnedCount = tabs.count { it.spaceId == t.spaceId && it.pinned && it !== t }
+        tabs.remove(t)
+        val firstInSpace = tabs.indexOfFirst { it.spaceId == t.spaceId }
+        val insertAt = if (firstInSpace >= 0) firstInSpace + spPinnedCount else tabs.size
+        tabs.add(insertAt, t)
         saveTabs(); updateIsland()
     }
 
@@ -1546,12 +1700,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun isIpOrLocal(host: String) = host == "localhost" || host.endsWith(".local") ||
         android.util.Patterns.IP_ADDRESS.matcher(host).matches()
 
-    /** Hosts whose https timed out this session (not saved; thread-safe and mode-scoped). */
+    /** Hosts whose https timed out this session (thread-safe, scoped by Space/Incognito). */
     private val sessionHttp = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
     private val incogSessionHttp = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private fun sessionHttpEntry(host: String, t: Tab) =
+        "${Spaces.scopeKeyFor(t.spaceId, t.incognito)}|${host.lowercase(java.util.Locale.US)}"
     private fun httpFallbackSet(incognito: Boolean) = if (incognito) incogSessionHttp else sessionHttp
 
-    /** SSL error exceptions chosen via "Proceed anyway" (session only, scoped by origin+port, mode, error, cert SHA-256). */
+    /** SSL error exceptions chosen via "Proceed anyway" (session only, scoped by origin+port, Space/mode, error, cert SHA-256). */
     private val sslBypassHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     private fun sslCertSha256(error: SslError): String = runCatching {
@@ -1559,12 +1715,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
     }.getOrDefault("no-cert")
 
-    private fun sslBypassKey(errUrl: String, incognito: Boolean, error: SslError): String? {
+    private fun sslBypassKey(errUrl: String, spaceId: String, incognito: Boolean, error: SslError): String? {
         val u = runCatching { Uri.parse(errUrl) }.getOrNull() ?: return null
         val host = u.host?.lowercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
         val scheme = u.scheme?.lowercase(java.util.Locale.US) ?: "https"
         val port = if (u.port > 0) u.port else if (scheme == "http") 80 else 443
-        return "${if (incognito) "i" else "n"}|$scheme|$host|$port|${error.primaryError}|${sslCertSha256(error)}"
+        return "${Spaces.scopeKeyFor(spaceId, incognito)}|$scheme|$host|$port|${error.primaryError}|${sslCertSha256(error)}"
     }
 
     /** Same document? Compares scheme/host/path (query and fragment can differ across redirects). */
@@ -1589,7 +1745,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun upgrade(t: Tab, url: String): String {
         if (!Prefs.httpsFirst || !url.startsWith("http://", ignoreCase = true)) return url
         val host = Uri.parse(url).host ?: return url
-        if (isIpOrLocal(host) || Prefs.isHttpOnly(host) || host.lowercase(java.util.Locale.US) in httpFallbackSet(t.incognito)) return url
+        if (isIpOrLocal(host) || Prefs.isHttpOnly(host) || sessionHttpEntry(host, t) in httpFallbackSet(t.incognito)) return url
         t.upgradedHost = host
         val https = "https://" + url.substring(7)
         // Like Chrome: a secure version that hasn't shown anything after 5 s probably doesn't exist
@@ -1607,7 +1763,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val host = u.host ?: return false
         if (u.scheme != "https" || t.upgradedHost != host) return false
         t.upgradedHost = null
-        if (remember && !t.incognito) Prefs.setHttpOnly(host) else httpFallbackSet(t.incognito) += host.lowercase(java.util.Locale.US)
+        if (remember && !t.incognito) Prefs.setHttpOnly(host) else httpFallbackSet(t.incognito) += sessionHttpEntry(host, t)
         view.stopLoading()
         view.loadUrl("http://" + url.substring(8))
         if (t === current) island.flash("⚠ ${host.removePrefix("www.")} has no secure version")
@@ -1699,12 +1855,279 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun deleteIncognitoProfile() {
         app.ember.browser.ext.Extensions.clearIncognitoStorage()
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return
+        if (!multiProfileOk) return
         if (tabs.any { it.incognito }) return
         runCatching {
             val store = ProfileStore.getInstance()
             if (store.getProfile(INCOGNITO_PROFILE) != null) store.deleteProfile(INCOGNITO_PROFILE)
         }
+    }
+
+    private fun sweepOrphanSpaceProfiles() {
+        if (!multiProfileOk) return
+        runCatching {
+            val store = ProfileStore.getInstance()
+            for (name in store.allProfileNames) {
+                if (Spaces.isOrphanProfile(name, spaces)) {
+                    runCatching { store.deleteProfile(name) }
+                }
+            }
+        }
+    }
+
+    private fun openCreateSpaceSheet(onCreated: ((Space) -> Unit)? = null) {
+        val s = Sheet(this, "New space", "Organize tabs with optional cookie isolation")
+        val nameInput = Kit.editText(this, "Space name (e.g. Work)", sp = 15.5f, color = Kit.Colors(this).ink, hintColor = Kit.Colors(this).soft).apply {
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Kit.Colors(this@BrowserActivity).raised); cornerRadius = dp(14).toFloat()
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            filters = arrayOf(android.text.InputFilter.LengthFilter(Spaces.MAX_NAME_LEN))
+        }
+        s.add(nameInput, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(14), dp(6), dp(14), dp(10)) })
+
+        var chosenColor = Spaces.COLORS[(spaces.size) % Spaces.COLORS.size]
+        val swatchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(4), dp(14), dp(10))
+        }
+        val swatchViews = ArrayList<View>()
+        Spaces.COLORS.forEach { col ->
+            val v = View(this).apply {
+                fun paint(sel: Boolean) {
+                    background = android.graphics.drawable.GradientDrawable().apply {
+                        shape = android.graphics.drawable.GradientDrawable.OVAL
+                        setColor(col)
+                        if (sel) setStroke(dp(3), Kit.Colors(this@BrowserActivity).ink)
+                    }
+                }
+                paint(col == chosenColor)
+                setOnClickListener {
+                    Haptics.tap(it)
+                    chosenColor = col
+                    swatchViews.forEachIndexed { i, sv ->
+                        (sv.background as? android.graphics.drawable.GradientDrawable)?.setStroke(
+                            if (Spaces.COLORS[i] == chosenColor) dp(3) else 0,
+                            Kit.Colors(this@BrowserActivity).ink,
+                        )
+                    }
+                }
+            }
+            swatchViews += v
+            swatchRow.addView(v, LinearLayout.LayoutParams(dp(28), dp(28)).apply { if (swatchRow.childCount > 0) marginStart = dp(10) })
+        }
+        s.add(swatchRow)
+
+        var isolated = false
+        if (multiProfileOk) {
+            s.check("Separate cookies & site storage", false) { isolated = it }
+            s.add(Kit.text(this, "Does not isolate History, Bookmarks, or Extensions. Cannot be changed after creation.", 12f, Kit.Colors(this).soft, lines = 2).apply {
+                setPadding(dp(16), dp(0), dp(16), dp(8))
+            })
+        } else {
+            s.add(Kit.text(this, "Cookie isolation isn't supported by this device's WebView — tabs will still be grouped.", 12.5f, Kit.Colors(this).soft, lines = 2).apply {
+                setPadding(dp(16), dp(2), dp(16), dp(8))
+            })
+        }
+
+        s.option("Create space", null, R.drawable.ic_plus) {
+            if (spaces.size >= Spaces.MAX_SPACES) {
+                island.flash("Limit of ${Spaces.MAX_SPACES} spaces reached")
+                return@option
+            }
+            val sp = Space(
+                id = generateSpaceId(),
+                name = Spaces.sanitizeName(nameInput.text.toString()),
+                color = chosenColor,
+                isolated = isolated && multiProfileOk,
+                created = System.currentTimeMillis(),
+            )
+            spaces = Spaces.sanitizeSpaces(spaces + sp)
+            activeSpaceId = sp.id
+            saveSpaces()
+            if (onCreated != null) {
+                onCreated.invoke(sp)
+            } else {
+                val cur = current
+                if (cur != null && cur.spaceId != sp.id) {
+                    openTab(HOME_URL, parent = null, spaceId = sp.id, select = !wallet.showing, load = !wallet.showing)
+                }
+                saveTabs()
+                if (wallet.showing) refreshWalletSpaceDeck() else updateIsland()
+                island.flash("Created ${sp.name}")
+            }
+        }
+        s.show()
+    }
+
+    private fun openEditSpaceSheet(sp: Space) {
+        val s = Sheet(this, sp.name, if (sp.id == Spaces.DEFAULT_ID) "Default space" else "Workspace settings")
+        val nameInput = Kit.editText(this, "Space name", sp = 15.5f, color = Kit.Colors(this).ink, hintColor = Kit.Colors(this).soft).apply {
+            setText(sp.name)
+            setSelection(text.length)
+            background = android.graphics.drawable.GradientDrawable().apply {
+                setColor(Kit.Colors(this@BrowserActivity).raised); cornerRadius = dp(14).toFloat()
+            }
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            filters = arrayOf(android.text.InputFilter.LengthFilter(Spaces.MAX_NAME_LEN))
+        }
+        s.add(nameInput, LinearLayout.LayoutParams(-1, -2).apply { setMargins(dp(14), dp(6), dp(14), dp(10)) })
+
+        var chosenColor = sp.color
+        val swatchRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(14), dp(4), dp(14), dp(10))
+        }
+        val swatchViews = ArrayList<View>()
+        Spaces.COLORS.forEach { col ->
+            val v = View(this).apply {
+                background = android.graphics.drawable.GradientDrawable().apply {
+                    shape = android.graphics.drawable.GradientDrawable.OVAL
+                    setColor(col)
+                    if (col == chosenColor) setStroke(dp(3), Kit.Colors(this@BrowserActivity).ink)
+                }
+                setOnClickListener {
+                    Haptics.tap(it)
+                    chosenColor = col
+                    swatchViews.forEachIndexed { i, sv ->
+                        (sv.background as? android.graphics.drawable.GradientDrawable)?.setStroke(
+                            if (Spaces.COLORS[i] == chosenColor) dp(3) else 0,
+                            Kit.Colors(this@BrowserActivity).ink,
+                        )
+                    }
+                }
+            }
+            swatchViews += v
+            swatchRow.addView(v, LinearLayout.LayoutParams(dp(28), dp(28)).apply { if (swatchRow.childCount > 0) marginStart = dp(10) })
+        }
+        s.add(swatchRow)
+
+        val isoText = when {
+            sp.isolated -> "Cookie isolation: On (set at creation; read-only)"
+            else -> "Cookie isolation: Off (tab group only; read-only)"
+        }
+        s.add(Kit.text(this, isoText, 12.5f, Kit.Colors(this).soft, lines = 2).apply {
+            setPadding(dp(16), dp(2), dp(16), dp(8))
+        })
+
+        s.option("Save changes", null, R.drawable.ic_check) {
+            val updated = sp.copy(name = Spaces.sanitizeName(nameInput.text.toString()), color = chosenColor)
+            spaces = Spaces.sanitizeSpaces(spaces.map { if (it.id == sp.id) updated else it })
+            saveSpaces()
+            if (wallet.showing) refreshWalletSpaceDeck() else updateIsland()
+            island.flash("Updated ${updated.name}")
+        }
+        if (Spaces.canDelete(sp.id)) {
+            s.option("Delete space", if (sp.isolated) "Closes its tabs & wipes its cookies" else "Closes its tabs", R.drawable.ic_trash) {
+                val sub = if (sp.isolated) "Its tabs close and its isolated cookies/storage are deleted." else "Tabs in ${sp.name} will close. History moves to ${spaceById(Spaces.DEFAULT_ID).name}."
+                island.ask("🗑", "Delete ${sp.name}?", sub, "Cancel", "Delete") { ok ->
+                    if (ok) deleteSpace(sp)
+                }
+            }
+        }
+        s.show()
+    }
+
+    private fun deleteSpace(sp: Space) {
+        if (!Spaces.canDelete(sp.id)) return
+        val profileToDelete = profileNameFor(sp.id, incognito = false)
+        // 1. Destroy peek WebView if it belongs to this Space (deleteProfile throws if any WebView is live).
+        peekTab?.takeIf { it.spaceId == sp.id }?.let { pt ->
+            val p = peek
+            island.takeover = null
+            peek = null; peekTab = null
+            pt.webView?.let { w -> (w.parent as? ViewGroup)?.removeView(w); destroyWebView(w) }
+            pt.webView = null
+            p?.let { root.removeView(it) }
+        }
+        // 2. Remove tabs and destroy their WebViews synchronously on the UI thread.
+        val doomed = tabs.filter { it.spaceId == sp.id }
+        doomed.forEach { t ->
+            tabs.remove(t)
+            app.ember.browser.ext.Extensions.onTabClosed(t.id)
+            if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
+            t.webView?.let { destroyWebView(it) }
+            t.webView = null; t.saved = null
+            Thumbs.delete(this, t.key)
+            t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); sc.onDestroy() }
+            t.screen = null
+        }
+        // 3. Delete the isolated profile ONLY after every WebView on it has been destroyed.
+        if (profileToDelete != null && multiProfileOk) {
+            runCatching {
+                val store = ProfileStore.getInstance()
+                if (store.getProfile(profileToDelete) != null) store.deleteProfile(profileToDelete)
+            }
+        }
+        // 4. Remap history rows back to "default" so no orphaned space_id remains.
+        runIo { Db.remapHistorySpace(sp.id, Spaces.DEFAULT_ID) }
+        // 5. Remove Space and pick a valid active Space + current tab.
+        val remaining = spaces.filter { it.id != sp.id }
+        spaces = Spaces.sanitizeSpaces(remaining)
+        activeSpaceId = Spaces.nextActiveAfterDelete(activeSpaceId, sp.id, spaces)
+        saveSpaces()
+        if (current == null || current !in tabs) {
+            val target = spaceTabs(activeSpaceId).maxByOrNull { it.lastUsed }
+                ?: openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false)
+            current = target
+            if (!wallet.showing) select(target)
+        }
+        saveTabs()
+        if (wallet.showing) refreshWalletSpaceDeck() else updateIsland()
+        island.flash("Deleted ${sp.name}")
+    }
+
+    private fun moveTabToSpace(t: Tab, targetSpace: Space) {
+        if (t.incognito || t.spaceId == targetSpace.id) return
+        val fromSpace = spaceById(t.spaceId)
+        val rebuild = Spaces.needsWebViewRebuild(fromSpace, targetSpace, t.incognito, multiProfileOk)
+        t.spaceId = targetSpace.id
+        if (rebuild) {
+            t.webView?.let { destroyWebView(it) }
+            t.webView = null
+            t.saved = null
+            t.trail = null
+            t.upgradedHost = null
+        }
+        activeSpaceId = targetSpace.id
+        saveSpaces()
+        saveTabs()
+        if (rebuild && t === current && t.internal == null) {
+            val w = ensureWebView(t, loadUrl = true)
+            webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+            w.onResume()
+        }
+        updateIsland()
+        island.flash("Moved to ${targetSpace.name}")
+    }
+
+    private fun openMoveTabToSpaceSheet(t: Tab) {
+        val s = Sheet(this, "Move to Space", t.displayTitle)
+        spaces.forEach { sp ->
+            val sub = when {
+                sp.id == t.spaceId -> "Current space"
+                sp.isolated -> "Isolated cookies (reloads tab)"
+                else -> "Grouped tabs"
+            }
+            s.option(sp.name, sub, if (sp.isolated) R.drawable.ic_shield else R.drawable.ic_tabs) {
+                moveTabToSpace(t, sp)
+            }
+        }
+        s.option("New space", "Create and move here", R.drawable.ic_plus) {
+            openCreateSpaceSheet { created -> moveTabToSpace(t, created) }
+        }
+        s.show()
+    }
+
+    private fun openLinkInSpaceSheet(url: String, parent: Tab) {
+        val s = Sheet(this, "Open in Space", Uri.parse(url).host?.removePrefix("www.") ?: url)
+        spaces.forEach { sp ->
+            val sub = if (sp.isolated) "Isolated cookies & storage" else "Grouped tabs"
+            s.option(sp.name, sub, if (sp.isolated) R.drawable.ic_shield else R.drawable.ic_tabs) {
+                openTab(url, parent = parent, incognito = false, select = true, spaceId = sp.id)
+            }
+        }
+        s.show()
     }
 
     /** Reads theme-color and word count once a page has loaded. */
@@ -1921,7 +2344,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val tabsRef = java.util.concurrent.atomic.AtomicReference(JSONArray())
             runOnUiThread {
                 val arr = JSONArray()
-                tabs.filter { it !== t && !it.isHome && it.incognito == t.incognito }.reversed().take(8).forEach {
+                tabs.filter { it !== t && !it.isHome && it.incognito == t.incognito && it.spaceId == t.spaceId }.reversed().take(8).forEach {
                     arr.put(JSONObject().put("id", it.id).put("t", it.displayTitle).put("l", it.letter)
                         .put("c", hex(if (it.color != 0) it.color else Palette.forHost(it.host))))
                 }
@@ -2112,7 +2535,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (req.isForMainFrame && uri.scheme == "http" && req.method == "GET") {
                 // A site that redirects https back to http doesn't have a working secure version.
                 if (req.isRedirect && t.upgradedHost == uri.host) {
-                    uri.host?.let { h -> if (!t.incognito) Prefs.setHttpOnly(h) else incogSessionHttp += h.lowercase(java.util.Locale.US) }
+                    uri.host?.let { h -> if (!t.incognito) Prefs.setHttpOnly(h) else incogSessionHttp += sessionHttpEntry(h, t) }
                     t.upgradedHost = null; return false
                 }
                 val up = upgrade(t, uri.toString())
@@ -2209,9 +2632,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val jump = t.jump
                 val parent = if (t.fresh) null else t.trail
                 if (url != t.trail) {
-                    runIo { Db.addVisit(url, title, parent, setParent = !jump) }
+                    val spId = t.spaceId
+                    runIo { Db.addVisit(url, title, parent, setParent = !jump, spaceId = spId) }
                     t.trail = url
-                } else runIo { Db.addVisit(url, title) }
+                } else {
+                    val spId = t.spaceId
+                    runIo { Db.addVisit(url, title, spaceId = spId) }
+                }
                 t.fresh = false; t.jump = false
             }
         }
@@ -2276,7 +2703,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             val errUrl = error.url ?: ""
             val host = runCatching { Uri.parse(errUrl).host }.getOrNull()
-            val bypassKey = sslBypassKey(errUrl, t.incognito, error)
+            val bypassKey = sslBypassKey(errUrl, t.spaceId, t.incognito, error)
             // The user already chose "Proceed anyway" for this exact origin/mode/error/cert: accept and load.
             if (bypassKey != null && bypassKey in sslBypassHosts) { handler.proceed(); return }
             handler.cancel()
@@ -2557,7 +2984,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun openPeek(parent: Tab, url: String) {
         if (peek != null) return
         island.rest()
-        val pt = Tab(nextId++, url, incognito = parent.incognito, parentId = parent.id)
+        val pt = Tab(nextId++, url, incognito = parent.incognito, parentId = parent.id, spaceId = parent.spaceId)
         pt.trail = parent.webView?.url?.takeIf { it.startsWith("http") }
         val w = ensureWebView(pt, loadUrl = true)
         pt.fresh = false; pt.jump = false
@@ -2570,7 +2997,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         chips += Triple(R.drawable.ic_share, "Share") { share(now(), w.title) }
         if (!pt.incognito) chips += Triple(R.drawable.ic_incognito, "Incognito") { val u = now(); peek?.leave(0); openTab(u, parent = null, incognito = true); Unit }
         chips += Triple(R.drawable.ic_external, "App") { openExternal(Uri.parse(now()), null) }
-        chips += Triple(R.drawable.ic_download, "Download") { downloads.start(w, url, mobileUA, null, null, pt.incognito) }
+        chips += Triple(R.drawable.ic_download, "Download") { downloads.start(w, url, mobileUA, null, null, pt.incognito, profileName = profileNameFor(pt)) }
         val p = Peek(this, swipe, w, insetTop, insetBottom, chips, incognito = pt.incognito)
         p.onDone = { how -> peekDone(p, pt, w, how) }
         peek = p
@@ -2670,11 +3097,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 runOnUiThread { if (bmp != null) pic.setImageBitmap(bmp) else pic.visibility = View.GONE }
             }
         }
-        val save = { u: String -> t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito) }; Unit }
+        val save = { u: String -> t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito, profileName = profileNameFor(t)) }; Unit }
         val tiles = ArrayList<Triple<String, Int, () -> Unit>>()
         if (link != null) {
             if (link.startsWith("http")) tiles += Triple("Peek", R.drawable.ic_tabs) { openPeek(t, link) }
             tiles += Triple("New tab", R.drawable.ic_plus) { openTab(link, parent = t); Unit }
+            if (link.startsWith("http") && spaces.size >= 2) tiles += Triple("Space", R.drawable.ic_external) { openLinkInSpaceSheet(link, t) }
             if (!link.startsWith("http")) tiles += Triple("Background", R.drawable.ic_tabs) { openTab(link, parent = t, select = false); Unit }
             tiles += Triple("Copy", R.drawable.ic_copy) { copy(link) }
             tiles += Triple("Share", R.drawable.ic_share) { share(link, null) }
@@ -2897,8 +3325,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Settings / History / Bookmarks / Downloads: the tab that already shows it, or a new one next to this. */
     fun openInternal(name: String) {
-        tabs.firstOrNull { it.internal == name }?.let { if (wallet.showing) wallet.dismiss { select(it) } else select(it); return }
-        val t = Tab(nextId++, ORION_SCHEME + name, INTERNAL_PAGES[name] ?: name, parentId = current?.id)
+        tabs.firstOrNull { it.internal == name && it.spaceId == activeSpaceId }?.let {
+            if (wallet.showing) wallet.dismiss { select(it) } else select(it); return
+        }
+        val t = Tab(nextId++, ORION_SCHEME + name, INTERNAL_PAGES[name] ?: name, parentId = current?.id, spaceId = activeSpaceId)
         val idx = current?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
         if (idx != null) tabs.add(idx + 1, t) else tabs.add(t)
         select(t)

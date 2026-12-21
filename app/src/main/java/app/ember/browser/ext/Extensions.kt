@@ -90,6 +90,8 @@ object Extensions {
     var onDownloadRequest: ((tabId: Long, url: String, filename: String?) -> Unit)? = null
     var onNotificationRequest: ((title: String, text: String) -> Unit)? = null
     var onConnectConfirmRequest: ((extName: String, targetHost: String, pageHost: String?, callback: (Boolean) -> Unit) -> Unit)? = null
+    /** Optional resolver returning the WebView `ProfileStore` profile name for a tab (null = default). */
+    var profileNameResolver: ((Tab) -> String?)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -435,6 +437,7 @@ object Extensions {
     }
 
     fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
+        val profileName = profileNameResolver?.invoke(tab)
         // Pre-read extension bundles and storage outside `lock` so I/O never stalls other tabs/detach.
         val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
         val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
@@ -467,7 +470,7 @@ object Extensions {
             for ((ext, js) in isoBundles) {
                 runCatching {
                     val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
-                    WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, ext.originRules, world, makeListener(tab.id, tab.incognito, expectedExt = ext))
+                    WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, ext.originRules, world, makeListener(tab.id, tab.incognito, profileName, expectedExt = ext))
                     state.isolatedWorlds[ext.row.id] = world to ISOLATED_BRIDGE
                     state.isoHandles[ext.row.id] = WebViewCompat.addJavaScriptOnEvent(w, js, WebViewCompat.INJECTION_EVENT_DOCUMENT_START, ext.originRules, world)
                 }
@@ -475,7 +478,7 @@ object Extensions {
 
             if (combinedPageJs != null) {
                 if (pageSpecs.isNotEmpty()) {
-                    WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, expectedExt = null))
+                    WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, profileName, expectedExt = null))
                     state.pageBridgeBound = true
                 }
                 if (docStartSupported) {
@@ -672,6 +675,7 @@ object Extensions {
     private fun makeListener(
         tabId: Long,
         incognito: Boolean,
+        profileName: String?,
         expectedExt: LoadedExt?,
     ) = WebViewCompat.WebMessageListener { view, msg, sourceOrigin, isMainFrame, replyProxy ->
         if (msg.type != androidx.webkit.WebMessageCompat.TYPE_STRING) return@WebMessageListener
@@ -869,6 +873,7 @@ object Extensions {
                         if (activeXhr.cancelled.get()) throw IOException("Aborted")
                         executeXhr(
                             ext = ext, pageUrl = verifiedPageUrl, incognito = incognito,
+                            profileName = profileName,
                             url = targetUrl, method = method, reqHeaders = reqHeaders,
                             bodyData = bodyStr, responseType = respType, anonymous = anonymous,
                             timeoutMs = timeoutMs, replyProxy = replyProxy, callId = callId,
@@ -1185,16 +1190,23 @@ object Extensions {
         throw IllegalStateException("Too many redirects for $url")
     }
 
-    private fun cookieManagerFor(incognito: Boolean): CookieManager? {
-        if (!incognito) return runCatching { CookieManager.getInstance() }.getOrNull()
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return null
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return runCatching { ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+    private fun cookieManagerFor(incognito: Boolean, profileName: String?): CookieManager? {
+        val targetProfile = when {
+            incognito -> INCOGNITO_PROFILE
+            profileName != null -> profileName
+            else -> return runCatching { CookieManager.getInstance() }.getOrNull()
         }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return null
+        fun resolve(): CookieManager? = runCatching {
+            val store = ProfileStore.getInstance()
+            val prof = if (incognito) store.getOrCreateProfile(targetProfile) else store.getProfile(targetProfile)
+            prof?.cookieManager
+        }.getOrNull()
+        if (Looper.myLooper() == Looper.getMainLooper()) return resolve()
         var cm: CookieManager? = null
         val latch = CountDownLatch(1)
         main.post {
-            cm = runCatching { ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+            cm = resolve()
             latch.countDown()
         }
         latch.await(1500, TimeUnit.MILLISECONDS)
@@ -1265,6 +1277,7 @@ object Extensions {
         ext: LoadedExt,
         pageUrl: String,
         incognito: Boolean,
+        profileName: String?,
         url: String,
         method: String,
         reqHeaders: JSONObject?,
@@ -1279,7 +1292,7 @@ object Extensions {
         if (!ExtMeta.isAllowedHttpMethod(method)) {
             throw SecurityException("Unsupported HTTP method: $method")
         }
-        val cm = if (anonymous) null else cookieManagerFor(incognito)
+        val cm = if (anonymous) null else cookieManagerFor(incognito, profileName)
         val rawHdrMap = LinkedHashMap<String, String>()
         if (reqHeaders != null) {
             val keys = reqHeaders.keys()

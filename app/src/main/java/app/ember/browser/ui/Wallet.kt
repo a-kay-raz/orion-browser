@@ -34,6 +34,15 @@ data class CardInfo(
     val pinned: Boolean = false,
 )
 
+/** Compact chip describing a Space in the Wallet switcher. */
+data class SpaceChipInfo(
+    val id: String,
+    val name: String,
+    val color: Int,
+    val count: Int,
+    val isolated: Boolean = false,
+)
+
 /** A page saved for later (swipe the pill down), shown on the Saved shelf. */
 data class SavedInfo(val url: String, val title: String, val host: String, val icon: Bitmap?, val color: Int)
 
@@ -52,6 +61,9 @@ interface WalletHost {
     fun walletCloseAll()
     /** The deck covers the whole screen (true) or is about to uncover it (false). */
     fun walletCovers(on: Boolean)
+    fun walletSelectSpace(id: String)
+    fun walletAddSpace()
+    fun walletEditSpace(id: String)
 }
 
 /**
@@ -114,6 +126,16 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private val shelfList = LinearLayout(ctx)
     private var saved: List<SavedInfo> = emptyList()
     private var shelfOpen = false
+    // ---- Spaces chip bar (sits directly above the bottom pill in thumb reach)
+    private val spaceScroll = android.widget.HorizontalScrollView(ctx).apply {
+        isHorizontalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER
+        clipToPadding = false; setPadding(dpi(16f), 0, dpi(16f), 0)
+    }
+    private val spaceRow = LinearLayout(ctx).apply {
+        orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+    }
+    private var spaces: List<SpaceChipInfo> = emptyList()
+    private var activeSpaceId: String = app.ember.browser.Spaces.DEFAULT_ID
 
     init {
         background = if (Palette.theme == Theme.PAPER) Paper(Palette.WALLET_BG) else android.graphics.drawable.ColorDrawable(Palette.WALLET_BG)
@@ -144,10 +166,17 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         col.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(col, LayoutParams(-1, -1))
 
-        // the same pill as the browser's: [incognito tile  New tab  ✓] [saved], all in thumb reach
-        bottom.orientation = LinearLayout.HORIZONTAL
-        bottom.gravity = Gravity.CENTER
+        // bottom stack: compact Space chips above the pill (zero clutter: only "+ Space" when 1 Space exists)
+        val pillRow = LinearLayout(ctx).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER
+            clipChildren = false; clipToPadding = false
+        }
+        bottom.orientation = LinearLayout.VERTICAL
+        bottom.gravity = Gravity.CENTER_HORIZONTAL
         bottom.clipChildren = false; bottom.clipToPadding = false
+        spaceScroll.addView(spaceRow)
+        bottom.addView(spaceScroll, LinearLayout.LayoutParams(-2, -2).apply { bottomMargin = dpi(10f) })
         val light = Palette.walletLight
         val pillInk = if (Palette.theme == Theme.WHITE) Color.WHITE else Palette.INK
         val pillBg = if (Palette.theme == Theme.WHITE) 0xFF111113.toInt() else Palette.SOLID
@@ -173,7 +202,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                 setOnClickListener { Haptics.tap(it); dismiss() }
             }, LinearLayout.LayoutParams(dpi(50f), -1))
         }
-        bottom.addView(pill, LinearLayout.LayoutParams(-2, dpi(52f)))
+        pillRow.addView(pill, LinearLayout.LayoutParams(-2, dpi(52f)))
         savedBtn.apply {
             contentDescription = "Saved pages"; elevation = dp(8f)
             background = GradientDrawable().apply {
@@ -183,8 +212,9 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             setOnTouchListener(squish)
             setOnClickListener { Haptics.tap(it); if (shelfOpen) closeShelf() else openShelf() }
         }
-        bottom.addView(savedBtn, LinearLayout.LayoutParams(dpi(52f), dpi(52f)).apply { marginStart = dpi(8f) })
-        addView(bottom, LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(20f) })
+        pillRow.addView(savedBtn, LinearLayout.LayoutParams(dpi(52f), dpi(52f)).apply { marginStart = dpi(8f) })
+        bottom.addView(pillRow, LinearLayout.LayoutParams(-2, -2))
+        addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(20f) })
     }
 
     private val squish get() = OnTouchListener { v, e ->
@@ -201,9 +231,87 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         bottom.requestLayout()
     }
 
+    private fun rebuildSpaceChips() {
+        spaceRow.removeAllViews()
+        spaceScroll.visibility = if (shelfOpen) GONE else VISIBLE
+        val darkSurface = !Palette.walletLight
+        val baseInk = Palette.WALLET_INK
+        val subtleBg = if (darkSurface) 0x24FFFFFF else 0x12000000
+        val subtleStroke = if (darkSurface) 0x26FFFFFF else 0x18000000
+        if (spaces.size <= 1) {
+            // Zero-clutter default: just a minimal "+ Space" trigger.
+            val add = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpi(12f), dpi(6f), dpi(12f), dpi(6f))
+                background = GradientDrawable().apply {
+                    setColor(subtleBg); cornerRadius = dp(18f); setStroke(dpi(1f), subtleStroke)
+                }
+                addView(Kit.icon(context, app.ember.browser.R.drawable.ic_plus, Palette.SOFT, 13f))
+                addView(Kit.text(context, "Space", 12f, Palette.SOFT, Kit.MEDIUM), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(5f) })
+                setOnTouchListener(squish)
+                setOnClickListener { Haptics.tap(it); host.walletAddSpace() }
+            }
+            spaceRow.addView(add)
+            return
+        }
+        spaces.forEachIndexed { idx, sp ->
+            val selected = sp.id == activeSpaceId
+            val chipInk = if (selected) {
+                if (darkSurface) 0xFF111113.toInt() else Color.WHITE
+            } else baseInk
+            val chipBg = if (selected) {
+                if (darkSurface) 0xFFF2F2F7.toInt() else 0xFF111113.toInt()
+            } else subtleBg
+            val chip = LinearLayout(context).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpi(11f), dpi(6f), dpi(11f), dpi(6f))
+                background = GradientDrawable().apply {
+                    setColor(chipBg); cornerRadius = dp(18f)
+                    setStroke(dpi(1f), if (selected) Color.TRANSPARENT else subtleStroke)
+                }
+                addView(View(context).apply {
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(sp.color) }
+                }, LinearLayout.LayoutParams(dpi(8f), dpi(8f)))
+                addView(Kit.text(context, sp.name, 12f, chipInk, if (selected) Kit.FUNKY else Kit.MEDIUM),
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(6f) })
+                if (sp.isolated) {
+                    addView(Kit.icon(context, app.ember.browser.R.drawable.ic_shield, chipInk, 11f).apply { alpha = 0.72f },
+                        LinearLayout.LayoutParams(dpi(11f), dpi(11f)).apply { marginStart = dpi(4f) })
+                }
+                addView(Kit.text(context, sp.count.toString(), 11f, chipInk, Kit.MEDIUM).apply { alpha = 0.65f },
+                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(5f) })
+                setOnTouchListener(squish)
+                setOnClickListener {
+                    Haptics.tap(it)
+                    if (selected) host.walletEditSpace(sp.id) else host.walletSelectSpace(sp.id)
+                }
+                setOnLongClickListener { Haptics.long(it); host.walletEditSpace(sp.id); true }
+            }
+            spaceRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
+                if (idx > 0) marginStart = dpi(6f)
+            })
+        }
+        val add = FrameLayout(context).apply {
+            contentDescription = "New space"
+            background = GradientDrawable().apply {
+                setColor(subtleBg); cornerRadius = dp(18f); setStroke(dpi(1f), subtleStroke)
+            }
+            addView(Kit.icon(context, app.ember.browser.R.drawable.ic_plus, baseInk, 14f),
+                LayoutParams(dpi(14f), dpi(14f), Gravity.CENTER))
+            setOnTouchListener(squish)
+            setOnClickListener { Haptics.tap(it); host.walletAddSpace() }
+        }
+        spaceRow.addView(add, LinearLayout.LayoutParams(dpi(30f), dpi(28f)).apply { marginStart = dpi(6f) })
+    }
+
     private fun updateTitles() {
         val n = cards.size
-        title.text = if (shelfOpen) "Saved" else "Tabs"
+        val activeSpace = spaces.firstOrNull { it.id == activeSpaceId }
+        title.text = when {
+            shelfOpen -> "Saved"
+            spaces.size >= 2 && activeSpace != null -> activeSpace.name
+            else -> "Tabs"
+        }
         // the button switches between saved pages and open tabs
         savedIcon.setImageResource(if (shelfOpen) app.ember.browser.R.drawable.ic_tabs else app.ember.browser.R.drawable.ic_bookmark)
         savedBtn.contentDescription = if (shelfOpen) "Open tabs" else "Saved pages"
@@ -410,11 +518,19 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         }
     }
 
-    fun show(list: List<CardInfo>, current: Long, savedPages: List<SavedInfo> = emptyList()) {
+    fun show(
+        list: List<CardInfo>,
+        current: Long,
+        savedPages: List<SavedInfo> = emptyList(),
+        spaceChips: List<SpaceChipInfo> = emptyList(),
+        activeSpace: String = app.ember.browser.Spaces.DEFAULT_ID,
+    ) {
         main.removeCallbacksAndMessages(null)
         spreadAnim?.cancel(); settleAnim?.cancel(); scroller.forceFinished(true)
         showing = true; busy = false
         saved = savedPages; shelfOpen = false
+        spaces = spaceChips; activeSpaceId = activeSpace
+        rebuildSpaceChips()
         shelf.visibility = GONE; shelfList.removeAllViews(); shelf.isEnabled = true
         animate().cancel()
         bgAnim?.cancel()
@@ -556,11 +672,54 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     // ================================================================== the Saved shelf
 
+    /** Swap the displayed deck in-place when switching or editing Spaces (no open-animation flash). */
+    fun setTabs(
+        list: List<CardInfo>,
+        current: Long,
+        spaceChips: List<SpaceChipInfo>,
+        activeSpace: String,
+    ) {
+        if (!showing) return
+        main.removeCallbacks(untilt)
+        spreadAnim?.cancel(); settleAnim?.cancel(); scroller.forceFinished(true)
+        spaces = spaceChips; activeSpaceId = activeSpace
+        if (shelfOpen) closeShelf()
+        rebuildSpaceChips()
+        area.removeAllViews(); cards.clear()
+        thumbKeys.clear(); thumbsShown.clear(); pinnedCards.clear()
+        gathered = null; spread = 0f; offset = 0f
+        measureCards()
+        for (c in list) {
+            val v = makeCard(c, c.id == current)
+            area.addView(v, LayoutParams(cardW.toInt(), cardH.toInt(), Gravity.TOP or Gravity.CENTER_HORIZONTAL))
+            v.pivotY = 0f
+            cards += v
+            c.thumbKey?.let { thumbKeys[v] = it }
+            if (c.pinned) pinnedCards += v
+        }
+        bottom.post {
+            if (!showing) return@post
+            val ci = cards.indexOfFirst { it.tag == current }.coerceAtLeast(0)
+            offset = (baseTop() + ci * step - frontAnchor()).coerceIn(0f, maxOffset())
+            lastOff = offset
+            updateTitles()
+            layoutCards(animate = false)
+            cards.forEachIndexed { i, v ->
+                val t = target(v)
+                v.alpha = 0f
+                v.translationY = t.y + dp(18f)
+                v.spring(Spring.TY, t.y, 320f, 0.82f)
+                v.spring(Spring.ALPHA, t.alpha, 380f, 1f)
+            }
+        }
+    }
+
     private fun openShelf() {
         if (shelfOpen) return
         if (gathered != null) ungather()
         scroller.forceFinished(true)
         shelfOpen = true
+        spaceScroll.visibility = GONE
         Haptics.open(this)
         // the deck recedes smoothly into the background without dropping behind the bottom pill
         area.animate().cancel()
@@ -597,6 +756,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private fun closeShelf() {
         if (!shelfOpen) return
         shelfOpen = false; busy = false
+        spaceScroll.visibility = VISIBLE
         Haptics.tick(this)
         // the pages fly back into the button, the deck comes forward again
         val b = IntArray(2); savedBtn.getLocationOnScreen(b)
