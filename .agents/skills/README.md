@@ -9,6 +9,7 @@ One canonical copy per skill, in the open Agent Skills standard
 | `webview-adblock` | WebView page scripts, adblock engine/JNI, SSL + HTTP fallback, privacy hardening |
 | `kit-ui` | One UI pill UI, Kit/Island/Wallet/Peek, themes, home, motion rules |
 | `osiris-extensions` | Experimental userscripts, userstyles, WebExtensions, DNR, store UI |
+| `drop-webextensions` | Safe refactor removing WebExtension support while preserving userscripts/userstyles |
 
 ## Which agents read what (no action needed)
 
