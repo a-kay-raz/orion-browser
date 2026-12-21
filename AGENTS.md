@@ -3,6 +3,9 @@
 Lightweight Android browser: System WebView + Brave's adblock-rust (via JNI). Kotlin, plain Android
 Views (no AppCompat/Compose) to keep the APK small (~2.7 MB arm64). minSdk 26, targetSdk 35.
 
+## Agent skills (universal — any agent)
+Canonical skills live in `.agents/skills/` (`osiris-build`, `webview-adblock`, `kit-ui`) in the open Agent Skills format. Antigravity and Pi read that folder natively; synced copies for Claude Code / Codex / Cursor / Gemini CLI live in `.claude/skills/`, `.codex/skills/`, `.cursor/skills/`, `.gemini/skills/`. Edit only the canonical copy, then run `sh tools/sync-agent-skills.sh` (see `.agents/skills/README.md`). This `AGENTS.md` remains the always-loaded instruction file for agents that read it.
+
 ## Status
 - UI language (2026-12, owner-approved): **One UI 9.5 live pill** — pure black capsule, rounded-square colour tile
   (a little wider than tall, `Island.TILE_W`), bold white text, thin ( ) brackets. Every other surface follows it:
@@ -63,6 +66,7 @@ Views (no AppCompat/Compose) to keep the APK small (~2.7 MB arm64). minSdk 26, t
 - `./build.sh --skip-rust` when only Kotlin changed; `./build.sh --skip-rust debug` for a debug build
 - Output: `app/build/outputs/apk/release/app-arm64-v8a-release.apk` → install with `saturn-install <apk>`
 - Gradle and cargo must run inside Alpine (`linux`), with `. ~/android-env.sh` (Java needs the LD_PRELOAD shim).
+- Phone rebuild gotchas (2026-12): the NDK clang is x86_64-only and can't exec on arm64, and `linux` doesn't bind `/system` so the Termux aapt2 (interp `/system/bin/linker64`) fails inside it. Fixes that worked: (1) Rust arm64 with Alpine clang via `~/clang-resource/android-clang.sh` (`--target=aarch64-linux-android26 --sysroot=<NDK sysroot> -L<NDK lib/clang/21/lib/linux/aarch64> -resource-dir=$HOME/clang-resource`, where clang-resource holds a builtins symlink tree + an empty `libssp_nonshared.a`; needs `apk add build-base bash lld`); (2) Gradle via `~/dl-aapt2/run-alpine.sh` (custom proot binding `/system`/`/apex`, wd set to this repo) instead of `./build.sh`.
 - `gradle.properties` must keep `android.aapt2FromMavenOverride` (Maven's aapt2 is x86 only).
 - Bump `ENGINE_FORMAT` in Adblock.kt if the Rust engine serialization changes (old cache is then rebuilt).
 
