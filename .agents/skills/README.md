@@ -1,13 +1,14 @@
-# Orion agent skills — universal format
+# OSIRIS agent skills — universal format
 
 One canonical copy per skill, in the open Agent Skills standard
 (`<name>/SKILL.md` with `name` + `description` YAML frontmatter):
 
 | Skill | Covers |
 |---|---|
-| `osiris-build` | Building/installing/debugging Orion on phone (Alpine) or PC |
-| `webview-adblock` | WebView page scripts, adblock engine/JNI, SSL + http fallback |
-| `kit-ui` | One UI pill UI, Kit/Island/Wallet, motion rules |
+| `osiris-build` | Building/installing/debugging OSIRIS on phone (Alpine) or PC |
+| `webview-adblock` | WebView page scripts, adblock engine/JNI, SSL + HTTP fallback, privacy hardening |
+| `kit-ui` | One UI pill UI, Kit/Island/Wallet/Peek, themes, home, motion rules |
+| `osiris-extensions` | Experimental userscripts, userstyles, WebExtensions, DNR, store UI |
 
 ## Which agents read what (no action needed)
 
