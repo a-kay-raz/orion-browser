@@ -44,14 +44,17 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private lateinit var adapter: BaseAdapter
     private lateinit var empty: View
     private val main = Handler(Looper.getMainLooper())
-    private var io = Executors.newSingleThreadExecutor()
-    /** Decoded picture thumbs (null = decoding or failed), least-recently-used first, capped. */
-    private val thumbs = LinkedHashMap<Long, Bitmap?>(16, 0.75f, true)
+    private val io = Executors.newSingleThreadExecutor()
+    private val thumbs = android.util.LruCache<Long, Bitmap>(64)
+    private val failedThumbs = HashSet<Long>()
     private var loadGen = 0
 
-    private fun putThumb(id: Long, bmp: Bitmap?) {
-        thumbs[id] = bmp
-        while (thumbs.size > 32) thumbs.remove(thumbs.keys.first()) // evict eldest (a dropped failure just retries later)
+    private fun runIo(task: () -> Unit) {
+        if (act.isDestroyed || io.isShutdown) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
     }
 
     override fun create() {
@@ -92,32 +95,38 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     }
 
     override fun onShow() { reload() }
-    override fun onHide() {
-        loadGen++; main.removeCallbacks(tick)
-        io.shutdownNow() // recreated on the next reload/decode; unfinished entries retry then
-        thumbs.entries.removeAll { it.value == null }
-    }
-    override fun onDestroy() { loadGen++; main.removeCallbacksAndMessages(null); io.shutdownNow() }
+    override fun onHide() { loadGen++; main.removeCallbacks(tick); failedThumbs.clear() } // failed thumbs retry on the next show
+    override fun onDestroy() { loadGen++; main.removeCallbacksAndMessages(null); io.shutdownNow(); thumbs.evictAll(); failedThumbs.clear() }
 
     private val tick = Runnable { reload() }
 
     private fun reload() {
         val g = ++loadGen
-        if (io.isShutdown) io = Executors.newSingleThreadExecutor()
-        io.execute {
+        runIo {
             val list = ArrayList<Item>()
             runCatching {
                 dm.query(DownloadManager.Query()).use { q ->
                     fun col(n: String) = q.getColumnIndex(n)
+                    val idCol = col(DownloadManager.COLUMN_ID)
+                    val statusCol = col(DownloadManager.COLUMN_STATUS)
+                    val titleCol = col(DownloadManager.COLUMN_TITLE)
+                    val sizeCol = col(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)
+                    val doneCol = col(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)
+                    val timeCol = col(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)
+                    val mimeCol = col(DownloadManager.COLUMN_MEDIA_TYPE)
                     val uriCol = col(DownloadManager.COLUMN_URI)
                     while (q.moveToNext()) {
-                        val id = q.getLong(col(DownloadManager.COLUMN_ID))
-                        val status = q.getInt(col(DownloadManager.COLUMN_STATUS))
+                        if (idCol < 0 || statusCol < 0) continue
+                        val id = q.getLong(idCol)
+                        val status = q.getInt(statusCol)
                         list += Item(
-                            id, q.getString(col(DownloadManager.COLUMN_TITLE)) ?: "Download",
-                            q.getLong(col(DownloadManager.COLUMN_TOTAL_SIZE_BYTES)), q.getLong(col(DownloadManager.COLUMN_BYTES_DOWNLOADED_SO_FAR)),
-                            status, q.getLong(col(DownloadManager.COLUMN_LAST_MODIFIED_TIMESTAMP)),
-                            q.getString(col(DownloadManager.COLUMN_MEDIA_TYPE)) ?: "*/*",
+                            id,
+                            if (titleCol >= 0) q.getString(titleCol) ?: "Download" else "Download",
+                            if (sizeCol >= 0) q.getLong(sizeCol) else 0L,
+                            if (doneCol >= 0) q.getLong(doneCol) else 0L,
+                            status,
+                            if (timeCol >= 0) q.getLong(timeCol) else 0L,
+                            if (mimeCol >= 0) q.getString(mimeCol) ?: "*/*" else "*/*",
                             if (status == DownloadManager.STATUS_SUCCESSFUL) dm.getUriForDownloadedFile(id) else null,
                             if (uriCol >= 0) q.getString(uriCol) else null,
                         )
@@ -151,16 +160,21 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private inner class Cell(ctx: android.content.Context) : FrameLayout(ctx) {
         val pic = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
+        val scrim = View(ctx).apply {
+            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x00000000, 0xB3000000.toInt()))
+            visibility = View.GONE
+        }
         val fill = FillView(ctx)
         val type = Kit.text(ctx, "", 30f, android.graphics.Color.WHITE, Kit.FUNKY).apply { letterSpacing = -0.01f }
         val name = Kit.text(ctx, "", 13f, android.graphics.Color.WHITE, Kit.MEDIUM, lines = 2).apply { ellipsize = TextUtils.TruncateAt.MIDDLE; maxLines = 2 }
-        val meta = Kit.text(ctx, "", 11.5f, 0x99FFFFFF.toInt())
+        val meta = Kit.text(ctx, "", 11.5f, 0xCCFFFFFF.toInt())
         var forId = -1L
         init {
             clipRound(dp(Kit.R_CARD))
             pic.clipRound(dp(Kit.R_CARD))
             fill.radius = dp(Kit.R_CARD)
             addView(pic, LayoutParams(-1, -1))
+            addView(scrim, LayoutParams(-1, -1))
             addView(fill, LayoutParams(-1, -1))
             addView(LinearLayout(ctx).apply {
                 orientation = LinearLayout.VERTICAL; setPadding(dpi(16f), dpi(16f), dpi(16f), dpi(16f))
@@ -187,9 +201,9 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val v = cv ?: Cell(this)
         v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (w * 1.05f).toInt())
         val color = typeColor(i)
-        v.background = CardArt(color, i.ext.hashCode(), dp(Kit.R_CARD))
-        v.foreground = rounded(0, dp(Kit.R_CARD)).apply { setStroke(1, 0x1FFFFFFF) }
-        val cachedThumb = if (i.mime.startsWith("image/") && i.uri != null) thumbs[i.id] else null
+        v.background = CardArt(color, i.ext.hashCode(), dp(Kit.R_CARD), cardBase = 0xFF1C1C1E.toInt())
+        v.foreground = rounded(0, dp(Kit.R_CARD)).apply { setStroke(dpi(1f), 0x1FFFFFFF) }
+        val cachedThumb = if (i.mime.startsWith("image/") && i.uri != null) thumbs.get(i.id) else null
         v.type.text = when {
             i.failed -> "Oops"
             cachedThumb != null -> "" // only a thumb that actually decoded replaces the type text
@@ -200,7 +214,8 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             i.failed -> if (i.fast) "Didn't finish · hold to retry" else "Didn't finish · tap to retry"
             i.paused -> "Paused · ${Formatter.formatShortFileSize(this, i.done)} saved"
             i.running -> "${if (i.size > 0) (100 * i.done / i.size) else 0}% · ${Formatter.formatShortFileSize(this, i.done)}"
-            else -> "${Formatter.formatShortFileSize(this, i.size)} · ${DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
+            i.size > 0 -> "${Formatter.formatShortFileSize(this, i.size)} · ${DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
+            else -> DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
         }
         // progress: the card fills with light, like the pill
         v.fill.color = 0x26FFFFFF
@@ -208,13 +223,12 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         // pictures show themselves
         v.forId = i.id
         if (i.mime.startsWith("image/") && i.uri != null) {
-            if (cachedThumb != null) { v.pic.setImageBitmap(cachedThumb); v.pic.visibility = View.VISIBLE }
+            if (cachedThumb != null) { v.pic.setImageBitmap(cachedThumb); v.pic.visibility = View.VISIBLE; v.scrim.visibility = View.VISIBLE }
             else {
-                v.pic.visibility = View.GONE
-                if (!thumbs.containsKey(i.id)) {
-                    putThumb(i.id, null)
-                    if (io.isShutdown) io = Executors.newSingleThreadExecutor()
-                    io.execute {
+                v.pic.visibility = View.GONE; v.scrim.visibility = View.GONE
+                if (i.id !in failedThumbs) {
+                    failedThumbs += i.id
+                    runIo {
                         val bmp = runCatching {
                             // bounds first, then sample down to ~512px instead of a fixed guess
                             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
@@ -225,12 +239,15 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                                 BitmapFactory.decodeStream(s, null, BitmapFactory.Options().apply { inSampleSize = sample })
                             }
                         }.getOrNull()
-                        // a deleted (or evicted) entry must not come back from a late decode
-                        main.post { if (bmp != null && thumbs.containsKey(i.id) && items.any { it.id == i.id }) { putThumb(i.id, bmp); adapter.notifyDataSetChanged() } }
+                        main.post {
+                            if (act.isDestroyed) return@post
+                            // a deleted entry must not come back from a late decode
+                            if (bmp != null && items.any { it.id == i.id }) { failedThumbs.remove(i.id); thumbs.put(i.id, bmp); adapter.notifyDataSetChanged() }
+                        }
                     }
                 }
             }
-        } else v.pic.visibility = View.GONE
+        } else { v.pic.visibility = View.GONE; v.scrim.visibility = View.GONE }
         return v
     }
 

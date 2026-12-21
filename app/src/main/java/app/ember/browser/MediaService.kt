@@ -41,13 +41,13 @@ class MediaService : Service() {
             } else wake?.let { if (it.isHeld) runCatching { it.release() } }
         }
         private var title = ""; private var site = ""; private var playing = false; private var art: Bitmap? = null
-        @Volatile private var running = false // true only once onStartCommand really started
-        @Volatile private var startPending = false
-        @Volatile private var wantRunning = false // a start delivered after stop() must not resurrect
+        private var running = false
+        private var fgStarted = false
+        private var stopRequested = false
 
         fun update(c: Context, title: String, site: String, playing: Boolean, art: Bitmap?) {
-            wantRunning = true
             this.title = title; this.site = site; this.playing = playing; this.art = art
+            stopRequested = false
             val s = session ?: MediaSession(c.applicationContext, "orion").also { s ->
                 session = s
                 s.setCallback(object : MediaSession.Callback() {
@@ -70,29 +70,35 @@ class MediaService : Service() {
                 .build())
             s.isActive = true
             setWake(c, playing)
-            if (running) c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
-            else if (!startPending) {
-                startPending = true
-                // running flips true in onStartCommand, not here: a denied start must
-                // not leave us believing the service is up (next update retries)
-                runCatching { c.startForegroundService(Intent(c, MediaService::class.java)) }
-                    .onFailure { startPending = false }
-            }
+            if (!running) {
+                if (runCatching { c.startForegroundService(Intent(c, MediaService::class.java)) }.isSuccess) {
+                    running = true
+                    fgStarted = false
+                }
+            } else c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
         }
 
         fun stop(c: Context) {
-            wantRunning = false; startPending = false; setWake(c, false)
-            title = ""; site = ""; playing = false; art = null
-            session?.let { it.isActive = false; it.release() }; session = null
-            running = false; c.stopService(Intent(c, MediaService::class.java))
-            // if a start is still in flight, onStartCommand sees wantRunning=false and stops itself
+            setWake(c, false)
+            releaseSession()
+            if (running) {
+                if (fgStarted) {
+                    running = false
+                    fgStarted = false
+                    stopRequested = false
+                    runCatching { c.stopService(Intent(c, MediaService::class.java)) }
+                } else {
+                    // Defer stop until onStartCommand() promotes the service to foreground (Android 12-15 rule).
+                    stopRequested = true
+                }
+            }
+            art = null; title = ""; site = ""; playing = false
             c.getSystemService(NotificationManager::class.java).cancel(ID)
         }
 
-        /** Service destroyed (by stop() or the system): drop every static it owned. */
-        private fun onServiceGone(c: Context) {
-            running = false; startPending = false; setWake(c, false)
-            session?.let { runCatching { it.isActive = false; it.release() } }; session = null
+        private fun releaseSession() {
+            session?.let { it.isActive = false; it.release() }
+            session = null
         }
 
         private fun build(c: Context): Notification {
@@ -119,24 +125,43 @@ class MediaService : Service() {
         }
     }
 
+    private var startedForeground = false
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        startPending = false
         // startForeground first, whatever happens next (foreground-service contract)
-        val started = runCatching {
+        val ok = runCatching {
             val n = build(this)
             if (Build.VERSION.SDK_INT >= 29) startForeground(ID, n, ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK)
             else startForeground(ID, n)
         }.isSuccess
-        if (!started || !wantRunning) { // stopped while the start was in flight: no resurrection
-            running = false; stopSelf(startId); return START_NOT_STICKY
+        if (!ok) {
+            running = false
+            fgStarted = false
+            stopRequested = false
+            stopSelf(startId)
+            return START_NOT_STICKY
         }
-        running = true
+        startedForeground = true
+        fgStarted = true
+        if (stopRequested) {
+            running = false
+            fgStarted = false
+            stopRequested = false
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         intent?.action?.let { onAction?.invoke(it) }
         return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        onServiceGone(this)
+        setWake(this, false)
+        running = false
+        fgStarted = false
+        stopRequested = false
+        startedForeground = false
+        releaseSession()
         super.onDestroy()
     }
 

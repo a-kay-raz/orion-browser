@@ -40,6 +40,7 @@ object WebExtBgHost {
     private val hosts = ConcurrentHashMap<String, HostEntry>()
     private val offscreens = ConcurrentHashMap<String, OffEntry>()
     private val crashCounts = ConcurrentHashMap<String, Int>()
+    private val stableMs = 30_000L
     @Volatile private var appCtx: Context? = null
 
     fun init(context: Context) {
@@ -81,7 +82,8 @@ object WebExtBgHost {
         Extensions.removeBgProxy(extId)
         main.post {
             Extensions.removeBgProxy(extId)
-            val entry = hosts.remove(extId) ?: return@post
+            crashCounts.remove(extId)
+        val entry = hosts.remove(extId) ?: return@post
             entry.idleRunnable?.let { main.removeCallbacks(it) }
             runCatching {
                 entry.webView.stopLoading()
@@ -176,8 +178,12 @@ object WebExtBgHost {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun startOnMain(ctx: Context, ext: Extensions.LoadedExt, bg: WebExtPkg.Background) {
-        if (hosts.containsKey(ext.row.id) || !ext.row.enabled) return
+        val live = Extensions.list().firstOrNull { it.row.id == ext.row.id && it.row.enabled } ?: return
+        if (hosts.containsKey(live.row.id)) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
+        main.postDelayed({
+            if (hosts.containsKey(live.row.id)) crashCounts.remove(live.row.id)
+        }, stableMs)
 
         val origin = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
         val shimJs = Extensions.buildExtensionPageShim(ext, contextKind = "background") ?: return
@@ -252,18 +258,25 @@ object WebExtBgHost {
         main.postDelayed(r, IDLE_SLEEP_MS)
     }
 
+    private fun htmlAttrEsc(s: String): String = s
+        .replace("&", "&amp;")
+        .replace("\"", "&quot;")
+        .replace("'", "&#39;")
+        .replace("<", "&lt;")
+        .replace(">", "&gt;")
+
     private fun buildBackgroundHtml(bg: WebExtPkg.Background): String {
         val scripts = buildString {
             val sw = bg.serviceWorker
             if (sw != null) {
                 val typeAttr = if (bg.isModule) " type=\"module\"" else ""
-                append("<script$typeAttr src=\"/$sw\"></script>\n")
+                append("<script$typeAttr src=\"/${htmlAttrEsc(sw)}\"></script>\n")
             } else {
                 // Firefox MV3 background scripts are ES modules (uBO Lite: background.js
                 // imports its managers); a classic script tag dies on the first import.
                 val typeAttr = if (bg.isModule) " type=\"module\"" else ""
                 for (s in bg.scripts) {
-                    append("<script$typeAttr src=\"/$s\"></script>\n")
+                    append("<script$typeAttr src=\"/${htmlAttrEsc(s)}\"></script>\n")
                 }
             }
         }

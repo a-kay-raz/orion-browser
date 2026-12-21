@@ -66,17 +66,34 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             addView(field, FrameLayout.LayoutParams(-1, -1))
         }
         field.addView(Kit.icon(this, R.drawable.ic_search, c.soft, 20f))
-        search = EditText(this).apply {
-            hint = if (isBm) "Search bookmarks" else "Search history"; setSingleLine(); background = null
-            setPadding(dpi(10f), 0, 0, 0); textSize = 15.5f
-            setTextColor(c.ink); setHintTextColor(c.soft)
+        search = Kit.editText(this, if (isBm) "Search bookmarks" else "Search history", sp = 15.5f, color = c.ink, hintColor = c.soft).apply {
+            background = null; setPadding(dpi(10f), 0, 0, 0)
+            imeOptions = android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH
+            val clearBtn = Kit.icon(this@ListScreen, R.drawable.ic_close, c.soft, 18f).apply {
+                contentDescription = "Clear search"
+                visibility = View.GONE
+                setPadding(dpi(6f), dpi(6f), dpi(6f), dpi(6f))
+                Kit.pressable(this)
+                setOnClickListener { Haptics.tap(it); setText(""); reload() }
+            }
+            field.addView(clearBtn, LinearLayout.LayoutParams(dpi(40f), dpi(40f)))
+            setOnEditorActionListener { v, id, _ ->
+                if (id == android.view.inputmethod.EditorInfo.IME_ACTION_SEARCH) {
+                    getSystemService(android.view.inputmethod.InputMethodManager::class.java)
+                        ?.hideSoftInputFromWindow(v.windowToken, 0)
+                    v.clearFocus(); reload(); true
+                } else false
+            }
             addTextChangedListener(object : TextWatcher {
                 override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
                 override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
-                override fun afterTextChanged(s: Editable?) = reload()
+                override fun afterTextChanged(s: Editable?) {
+                    clearBtn.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    reload()
+                }
             })
         }
-        field.addView(search, LinearLayout.LayoutParams(0, -1, 1f))
+        field.addView(search, 1, LinearLayout.LayoutParams(0, -1, 1f))
         val more = FrameLayout(this).apply {
             contentDescription = "More"
             addView(Kit.icon(this@ListScreen, R.drawable.ic_more, c.ink, 22f), FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
@@ -274,17 +291,25 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         val kids = list.filter { it.parent != null && it.parent != it.url && byUrl.containsKey(it.parent) }
             .groupBy { it.parent!! }.mapValues { (_, v) -> v.sortedBy { it.time } }
         val seen = HashSet<String>()
-        val roots = list.filter { it.parent == null || it.parent == it.url || !byUrl.containsKey(it.parent) }.toMutableList()
-        fun walk(e: Entry, depth: Int, rails: BooleanArray, next: Boolean, first: Boolean) {
-            if (!seen.add(e.url)) return
-            val ch = kids[e.url].orEmpty().filter { it.url !in seen }
-            out += Row.Visit(e, depth, rails, next, ch.isNotEmpty(), first)
-            val inner = rails + next
-            ch.forEachIndexed { i, c -> walk(c, depth + 1, inner, i < ch.size - 1, false) }
+        val roots = list.filter { it.parent == null || it.parent == it.url || !byUrl.containsKey(it.parent) }
+        data class Frame(val e: Entry, val depth: Int, val rails: BooleanArray, val next: Boolean, val first: Boolean)
+        val stack = ArrayDeque<Frame>()
+        fun drain(initial: List<Frame>) {
+            for (i in initial.indices.reversed()) stack.addLast(initial[i])
+            while (stack.isNotEmpty()) {
+                val f = stack.removeLast()
+                if (!seen.add(f.e.url)) continue
+                val ch = kids[f.e.url].orEmpty().filter { it.url !in seen }
+                out += Row.Visit(f.e, f.depth, f.rails, f.next, ch.isNotEmpty(), f.first)
+                val inner = f.rails + f.next
+                for (i in ch.indices.reversed()) {
+                    stack.addLast(Frame(ch[i], f.depth + 1, inner, i < ch.size - 1, false))
+                }
+            }
         }
-        roots.forEachIndexed { i, e -> walk(e, 0, BooleanArray(0), i < roots.size - 1, i == 0) }
+        drain(roots.mapIndexed { i, e -> Frame(e, 0, BooleanArray(0), i < roots.size - 1, i == 0) })
         // anything caught in a loop (A → B → A) still shows, as its own root
-        list.filter { it.url !in seen }.forEach { walk(it, 0, BooleanArray(0), false, false) }
+        for (e in list) if (e.url !in seen) drain(listOf(Frame(e, 0, BooleanArray(0), false, false)))
     }
 
     private fun reload() {
@@ -309,9 +334,11 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
                 items.clear(); items.addAll(loaded)
                 rows.clear(); rows.addAll(built)
                 adapter.notifyDataSetChanged()
-                empty.text = if (q.isNotBlank()) "No results for \"$q\""
-                    else if (m == "bookmarks") "No bookmarks yet.\nHold the pill and tap Bookmark to save a page."
-                    else "Nothing here yet."
+                empty.text = when {
+                    q.isNotBlank() -> "No matches for \"$q\""
+                    m == "bookmarks" -> "No bookmarks yet.\nHold the pill and tap Bookmark to save a page."
+                    else -> "Nothing here yet."
+                }
                 empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
             }
         }
@@ -331,9 +358,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         s.show()
     }
 
-    private fun field(text: String, hint: String) = EditText(this).apply {
-        setText(text); this.hint = hint; setSingleLine(); textSize = 15f
-        setTextColor(c.ink); setHintTextColor(c.soft)
+    private fun field(text: String, hint: String) = Kit.editText(this, hint, text, 15f, c.ink, c.soft).apply {
         background = rounded(c.raised, dp(18f)); setPadding(dpi(16f), 0, dpi(16f), 0)
     }
 
@@ -344,8 +369,11 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         Sheet(act, "Edit bookmark").add(title, lp()).add(url, lp())
             .buttons("Cancel", "Save") {
                 val u = url.text.toString().trim()
-                if (u.isEmpty()) toast("Address can't be empty")
-                else { Db.renameBookmark(e.id, title.text.toString(), u); reload() }
+                if (!u.startsWith("http://", true) && !u.startsWith("https://", true)) {
+                    toast("Use an http:// or https:// address")
+                } else {
+                    Db.renameBookmark(e.id, title.text.toString(), u); reload()
+                }
             }.show()
     }
 
@@ -354,7 +382,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         if (mode == "bookmarks") {
             s.option("Export", "Save as an HTML file Chrome and Firefox can import", R.drawable.ic_external) {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("text/html").putExtra(Intent.EXTRA_TITLE, "orion-bookmarks.html"), REQ_EXPORT)
+                    .setType("text/html").putExtra(Intent.EXTRA_TITLE, "osiris-bookmarks.html"), REQ_EXPORT)
             }
             s.option("Import", "From an HTML bookmarks file", R.drawable.ic_download) {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
@@ -386,8 +414,17 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             }
             REQ_IMPORT -> io.execute {
                 val res = runCatching {
-                    val html = contentResolver.openInputStream(uri)!!.bufferedReader().use { it.readText() }
-                    Db.importBookmarksHtml(html)
+                    val out = java.io.ByteArrayOutputStream()
+                    val buf = ByteArray(16 * 1024)
+                    var total = 0
+                    contentResolver.openInputStream(uri)!!.use { inp ->
+                        while (true) {
+                            val n = inp.read(buf); if (n < 0) break
+                            total += n; if (total > 10 * 1024 * 1024) error("Bookmark file too large (>10 MB)")
+                            out.write(buf, 0, n)
+                        }
+                    }
+                    Db.importBookmarksHtml(out.toString(Charsets.UTF_8.name()))
                 }
                 main.post {
                     if (act.isFinishing || act.isDestroyed) return@post

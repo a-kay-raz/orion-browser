@@ -206,7 +206,15 @@ object WebExtShim {
   const _CTX = "$ctxEsc";
   const _MANIFEST = (function(){ try { return JSON.parse("${jsEsc(manifestJson)}"); } catch(_) { return {}; } })();
   const _LOCALES = $locObj;
-  const _FK = Math.random().toString(36).slice(2) + Date.now().toString(36);
+  const _FK = (function(){
+    try {
+      const b = new Uint8Array(12);
+      crypto.getRandomValues(b);
+      return Array.from(b, x => x.toString(16).padStart(2, '0')).join('');
+    } catch (_) {
+      return Math.random().toString(36).slice(2) + Date.now().toString(36);
+    }
+  })();
   const _D = String.fromCharCode(36); // dollar sign, kept out of the Kotlin raw string
   let _seq = 1;
   const _pending = new Map();
@@ -2466,7 +2474,7 @@ object WebExtShim {
       bytes = new TextEncoder().encode((res && res.body) || '');
     }
     const status = (res && res.status) || 200;
-    const nullBody = status === 204 || status === 205 || status === 304;
+    const nullBody = status === 101 || status === 204 || status === 205 || status === 304;
     const resp = new Response(nullBody ? null : bytes, {
       status, statusText: (res && res.statusText) || '', headers: (res && res.headers) || {}
     });

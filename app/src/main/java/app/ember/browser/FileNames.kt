@@ -43,7 +43,7 @@ object FileNames {
     fun clean(n: String?): String? {
         if (n == null) return null
         var s = n.substringAfterLast('/').substringAfterLast('\\')
-            .replace(Regex("""[\u0000-\u001f:*?"<>|]"""), "_").trim().trim('.', ' ')
+            .replace(Regex("""[\u0000-\u001f\u007f\u202a-\u202e\u2066-\u2069:*?"<>|]"""), "_").trim().trim('.', ' ')
         if (s.isEmpty()) return null
         if (s.length > 120) {
             val ext = s.substringAfterLast('.', "").take(10)

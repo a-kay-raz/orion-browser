@@ -8,7 +8,5 @@
         <item name="android:windowLightStatusBar">false</item>
         <item name="android:windowLightNavigationBar">false</item>
         <item name="android:textColorPrimary">@color/ink</item>
-        <!-- Orion's own text is Inter everywhere (also on its web pages), not a mix of the phone font and Roboto -->
-        <item name="android:fontFamily">@font/inter</item>
     </style>
 </resources>

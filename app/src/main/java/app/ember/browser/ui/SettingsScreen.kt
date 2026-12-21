@@ -134,9 +134,12 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         // about: the OSIRIS mark, then one quiet line
         col.addView(Kit.text(this, "OSIRIS", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(32f) })
-        col.addView(Kit.text(this, "${appVersion()} · WebView ${webViewVersion().substringBefore('.')}", 12f, c.soft).apply {
-            gravity = Gravity.CENTER; alpha = 0.7f
-        }, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(4f) })
+        col.addView(Kit.text(this, "${appVersion()} · WebView ${webViewVersion().substringBefore('.')} · What's new", 12f, c.soft).apply {
+            gravity = Gravity.CENTER; alpha = 0.78f
+            setPadding(dpi(16f), dpi(4f), dpi(16f), dpi(12f))
+            Kit.pressable(this)
+            setOnClickListener { Haptics.tap(it); Changelog.show(act) }
+        }, LinearLayout.LayoutParams(-1, -2))
         scroll.post { scroll.scrollTo(0, y) }
     }
 
@@ -201,7 +204,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun baseRow(icon: Int, title: String): LinearLayout {
         val g = group!!
         if (g.childCount > 0) g.addView(View(this).apply { setBackgroundColor(c.line) },
-            LinearLayout.LayoutParams(-1, 1).apply { marginStart = dpi(72f); marginEnd = dpi(18f) })
+            LinearLayout.LayoutParams(-1, dpi(1f)).apply { marginStart = dpi(72f); marginEnd = dpi(18f) })
         val r = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = dpi(60f)
             setPadding(dpi(16f), dpi(6f), dpi(14f), dpi(6f))
@@ -217,7 +220,9 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun row(icon: Int, title: String, value: String?, onClick: () -> Unit) {
         val r = baseRow(icon, title)
-        if (!value.isNullOrEmpty()) r.addView(Kit.text(this, value, 14.5f, c.soft).apply { setPadding(0, 0, dpi(6f), 0) })
+        if (!value.isNullOrEmpty()) r.addView(Kit.text(this, value, 14.5f, c.soft).apply {
+            maxWidth = dpi(140f); setPadding(0, 0, dpi(6f), 0)
+        })
         r.addView(Kit.icon(this, R.drawable.ic_chevron_right, c.soft, 17f))
         r.setOnClickListener { Haptics.tap(it); onClick() }
     }
@@ -292,7 +297,8 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt()
                 Theme.PAPER -> 0xFFE9D8B4.toInt(); Theme.GLASS -> Palette.glassClear(Prefs.glassClarity)
             }
-            s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme) {
+            val fg = if (t == Theme.BLACK || t == Theme.GLASS) Color.WHITE else 0xFF111113.toInt()
+            s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme, iconTint = fg) {
                 if (t != Prefs.theme) { Prefs.theme = t; EmberApp.applyTheme(this); host.screenThemeChanged() }
             }
         }
@@ -358,18 +364,16 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     }
 
     private fun customEngine() {
-        val input = EditText(this).apply {
-            hint = "https://example.com/search?q=%s"; setText(Prefs.customSearch); setSingleLine()
+        val input = Kit.editText(this, "https://example.com/search?q=%s", Prefs.customSearch, 15f, c.ink, c.soft).apply {
             inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_URI
-            setTextColor(c.ink); setHintTextColor(c.soft); textSize = 15f
             background = rounded(c.raised, dp(18f)); setPadding(dpi(16f), 0, dpi(16f), 0)
         }
         Sheet(act, "Custom search", "Use %s where the search words go")
             .add(input, LinearLayout.LayoutParams(-1, dpi(52f)).apply { setMargins(dpi(16f), dpi(8f), dpi(16f), 0) })
             .buttons("Cancel", "Save") {
                 val v = input.text.toString().trim()
-                if (v.contains("%s")) { Prefs.customSearch = v; Prefs.searchEngine = SearchEngine.CUSTOM; build() }
-                else toast("The address needs %s")
+                if (Prefs.isValidCustomSearch(v)) { Prefs.customSearch = v; Prefs.searchEngine = SearchEngine.CUSTOM; build() }
+                else toast("Use an http(s):// address with %s")
             }.show()
     }
 
@@ -380,9 +384,9 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             .check("Cookies & site data", checked[1]) { checked[1] = it }
             .check("Cache", checked[2]) { checked[2] = it }
             .buttons("Cancel", "Clear") {
-                if (checked[0]) Db.clearHistory()
+                if (checked[0]) Thread { Db.clearHistory() }.start()
                 if (checked[1]) { CookieManager.getInstance().apply { removeAllCookies(null); flush() }; WebStorage.getInstance().deleteAllData() }
-                if (checked[2]) WebView(this).apply { clearCache(true); destroy() }
+                if (checked[2]) runCatching { WebView(this).apply { clearCache(true); destroy() } }
                 toast("Cleared")
             }.show()
     }
@@ -391,10 +395,10 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun makeDefault() {
         if (Build.VERSION.SDK_INT >= 29) {
             val rm = getSystemService(RoleManager::class.java)
-            if (rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
+            if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
                 startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER), 1); return
             }
-            if (rm.isRoleHeld(RoleManager.ROLE_BROWSER)) { toast("OSIRIS is already your default browser"); return }
+            if (rm != null && rm.isRoleHeld(RoleManager.ROLE_BROWSER)) { toast("OSIRIS is already your default browser"); return }
         }
         runCatching { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
     }

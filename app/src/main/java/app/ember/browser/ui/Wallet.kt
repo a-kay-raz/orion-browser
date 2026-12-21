@@ -1,5 +1,6 @@
 package app.ember.browser.ui
 
+import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.Bitmap
@@ -160,7 +161,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         savedIcon.imageTintList = android.content.res.ColorStateList.valueOf(pillInk)
         pillWrap.elevation = dp(8f)
         pillWrap.background = GradientDrawable().apply {
-            setColor(pillBg); cornerRadius = dp(26f); setStroke(1, pillStroke)
+            setColor(pillBg); cornerRadius = dp(26f); setStroke(dpi(1f), pillStroke)
         }
         val pill = LinearLayout(ctx).apply {
             gravity = Gravity.CENTER_VERTICAL
@@ -183,7 +184,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         bottom.addView(pillWrap, LinearLayout.LayoutParams(-2, dpi(52f)))
         savedWrap.elevation = dp(8f)
         savedWrap.background = GradientDrawable().apply {
-            setColor(pillBg); cornerRadius = dp(26f); setStroke(1, pillStroke)
+            setColor(pillBg); cornerRadius = dp(26f); setStroke(dpi(1f), pillStroke)
         }
         savedBtn.apply {
             contentDescription = "Saved pages"
@@ -405,6 +406,20 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     // ================================================================== show / dismiss / modes
 
+    private var bgAnim: ValueAnimator? = null
+    private fun fadeBg(to: Int, dur: Long, delay: Long = 0L, end: (() -> Unit)? = null) {
+        bgAnim?.cancel()
+        val d = background ?: run { end?.invoke(); return }
+        bgAnim = ValueAnimator.ofInt(d.alpha, to).apply {
+            duration = dur
+            startDelay = delay
+            interpolator = Kit.EASE
+            addUpdateListener { d.alpha = it.animatedValue as Int; invalidate() }
+            if (end != null) doOnEnd { end() }
+            start()
+        }
+    }
+
     fun show(list: List<CardInfo>, current: Long, savedPages: List<SavedInfo> = emptyList()) {
         val gen = ++generation
         main.removeCallbacksAndMessages(null)
@@ -413,12 +428,18 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         animate().cancel() // a dismiss still fading out must not hide this deck (its end-action is gen-guarded too)
         saved = savedPages; shelfOpen = false
         shelf.visibility = GONE; shelfList.removeAllViews(); shelf.isEnabled = true
+        animate().cancel()
+        bgAnim?.cancel()
+        header.animate().cancel()
+        bottom.animate().cancel()
         area.animate().cancel(); area.rotationX = 0f; area.scaleX = 1f; area.scaleY = 1f; area.translationY = 0f; area.alpha = 1f
         area.removeAllViews(); cards.clear()
         offset = 0f; spread = 0f; gathered = null
         thumbKeys.clear(); thumbsShown.clear(); pinnedCards.clear()
         visibility = VISIBLE; alpha = 1f
-        host.walletCovers(true)
+        background?.alpha = 0
+        header.alpha = 0f; header.translationY = -dp(8f)
+        bottom.alpha = 0f; bottom.translationY = dp(18f)
         area.post {
             if (gen != generation || !showing) return@post // superseded by a newer show/dismiss: no duplicate cards
             measureCards()
@@ -435,23 +456,56 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             offset = (baseTop() + ci * step - frontAnchor()).coerceIn(0f, maxOffset())
             updateTitles()
             showNearThumbs()
-            val h = area.height.toFloat()
+            // Fade only the backdrop over the live page (no black flash!), hide WebView once fully covered
+            fadeBg(255, dur = 160) { if (showing) host.walletCovers(true) }
+            header.animate().alpha(1f).translationY(0f).setStartDelay(0).setDuration(190).setInterpolator(Kit.EASE).start()
+            bottom.animate().alpha(1f).translationY(0f).setStartDelay(40).setDuration(220).setInterpolator(Kit.EASE).start()
+            // Front card emerges straight OUT of the bottom pill (expanding from pill scale/position),
+            // and the rest of the deck fans gracefully out behind it in true z-order.
+            val pillAnchorY = (area.height - dp(12f) - cardH).coerceAtLeast(target(cards[ci]).y + dp(120f))
             cards.forEachIndexed { i, v ->
                 val t = target(v)
                 v.translationZ = t.z
-                v.translationY = h + i * dp(18f); v.rotationX = -20f; v.cameraDistance = dp(2600f)
-                val delay = (abs(i - ci)).coerceAtMost(8) * 32L
-                main.postDelayed({
-                    if (gen != generation || !showing) return@postDelayed
-                    v.spring(Spring.TY, target(v).y, 240f, 0.78f)
-                    v.spring(Spring.ROT_X, 0f, 240f, 0.85f)
-                }, delay)
+                v.pivotX = cardW / 2f
+                v.pivotY = cardH
+                if (t.alpha <= 0f) {
+                    v.translationY = t.y
+                    v.scaleX = t.scale
+                    v.scaleY = t.scale
+                    v.rotationX = 0f
+                    v.alpha = 0f
+                    return@forEachIndexed
+                }
+                val dist = abs(i - ci).coerceAtMost(6)
+                v.cameraDistance = dp(2600f)
+                if (i == ci) {
+                    v.alpha = t.alpha
+                    v.translationY = pillAnchorY
+                    v.scaleX = 0.62f
+                    v.scaleY = 0.24f
+                    v.rotationX = -22f
+                    v.spring(Spring.TY, t.y, 260f, 0.78f)
+                    v.spring(Spring.SCALE_X, t.scale, 260f, 0.78f)
+                    v.spring(Spring.SCALE_Y, t.scale, 260f, 0.78f) { v.pivotY = 0f }
+                    v.spring(Spring.ROT_X, 0f, 260f, 0.84f)
+                } else {
+                    v.alpha = 0f
+                    v.translationY = pillAnchorY - dist * dp(6f)
+                    v.scaleX = 0.62f * t.scale
+                    v.scaleY = 0.24f * t.scale
+                    v.rotationX = -18f
+                    val delay = 35L + dist * 22L
+                    main.postDelayed({
+                        if (gen != generation || !showing) return@postDelayed
+                        v.alpha = target(v).alpha
+                        v.spring(Spring.TY, target(v).y, 240f, 0.78f)
+                        v.spring(Spring.SCALE_X, target(v).scale, 250f, 0.8f)
+                        v.spring(Spring.SCALE_Y, target(v).scale, 250f, 0.8f) { v.pivotY = 0f }
+                        v.spring(Spring.ROT_X, 0f, 250f, 0.84f)
+                    }, delay)
+                }
             }
         }
-        bottom.alpha = 0f; bottom.translationY = dp(30f)
-        bottom.animate().alpha(1f).translationY(0f).setStartDelay(160).setDuration(260).start()
-        header.alpha = 0f
-        header.animate().alpha(1f).setStartDelay(60).setDuration(220).start()
     }
 
     /** Back: close Shelf, ungather, collapse spread deck, or dismiss. */
@@ -465,24 +519,53 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         scroller.forceFinished(true)
         spreadAnim?.cancel(); settleAnim?.cancel()
         host.walletCovers(false)
+        val exitEase = android.view.animation.PathInterpolator(0.35f, 0f, 0.85f, 1f)
         val h = area.height.toFloat()
-        cards.forEachIndexed { i, v ->
+        animate().cancel()
+        bgAnim?.cancel()
+        header.animate().cancel()
+        bottom.animate().cancel()
+        // Back / cancel: clear back cards quickly so the front card shrinks cleanly back into the pill.
+        val pillAnchorY = (h - dp(12f) - cardH).coerceAtLeast(0f)
+        val front = frontCard()
+        cards.forEach { v ->
             v.stopSprings()
-            v.animate().translationY(h + dp(40f)).rotationX(-16f).setStartDelay(i.coerceAtMost(8) * 14L).setDuration(250).start()
+            v.animate().cancel()
+            if (v.alpha > 0f) {
+                v.pivotX = cardW / 2f
+                v.pivotY = cardH
+                if (v === front) {
+                    v.animate()
+                        .translationY(pillAnchorY)
+                        .scaleX(0.62f)
+                        .scaleY(0.24f)
+                        .rotationX(-18f)
+                        .alpha(0f)
+                        .setStartDelay(0).setDuration(200).setInterpolator(exitEase).start()
+                } else {
+                    v.animate()
+                        .translationYBy(dp(60f))
+                        .scaleX(0.92f)
+                        .scaleY(0.92f)
+                        .alpha(0f)
+                        .setStartDelay(0).setDuration(120).setInterpolator(exitEase).start()
+                }
+            }
         }
         if (shelfOpen) for (i in 0 until shelfList.childCount) shelfList.getChildAt(i).let { r ->
-            if (r.scaleX <= 1f) r.animate().translationY(h).alpha(0f).setStartDelay(i.coerceAtMost(8) * 14L).setDuration(220).start()
+            if (r.scaleX <= 1f) r.animate().translationY(h).alpha(0f).setStartDelay(i.coerceAtMost(8) * 14L).setDuration(200).start()
         }
-        bottom.animate().alpha(0f).translationY(dp(30f)).setStartDelay(0).setDuration(140).start()
-        header.animate().alpha(0f).setStartDelay(0).setDuration(140).start()
-        animate().alpha(0f).setStartDelay(170).setDuration(150).withEndAction {
-            if (gen != generation) return@withEndAction // a newer deck is up: don't hide or clear it
-            visibility = GONE; alpha = 1f
+        bottom.animate().alpha(0f).translationY(dp(24f)).setStartDelay(0).setDuration(140).setInterpolator(exitEase).start()
+        header.animate().alpha(0f).translationY(-dp(8f)).setStartDelay(0).setDuration(140).setInterpolator(exitEase).start()
+        fadeBg(0, dur = 210) {
+            if (gen != generation) return@fadeBg // a newer deck is up: don't hide or clear it
+            visibility = GONE; alpha = 1f; background?.alpha = 255
+            header.translationY = 0f; bottom.translationY = 0f
             area.removeAllViews(); cards.clear(); thumbKeys.clear(); thumbsShown.clear()
             shelfOpen = false; shelf.visibility = GONE; shelfList.removeAllViews()
             area.rotationX = 0f; area.scaleX = 1f; area.scaleY = 1f; area.translationY = 0f; area.alpha = 1f
             host.walletDismissed(); then?.invoke()
-        }.start()
+        }
     }
 
     // ================================================================== the Saved shelf
@@ -499,7 +582,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         area.animate().rotationX(12f).scaleX(0.88f).scaleY(0.88f).translationY(-dp(20f)).alpha(0.08f)
             .setInterpolator(android.view.animation.PathInterpolator(0.3f, 0f, 0.1f, 1f)).setStartDelay(0).setDuration(260).start()
         shelfList.removeAllViews()
-        saved.forEach { shelfList.addView(savedRow(it)) }
+        if (saved.isEmpty()) showEmptyShelf() else saved.forEach { shelfList.addView(savedRow(it)) }
         shelf.scrollTo(0, 0)
         shelf.visibility = VISIBLE
         updateTitles()
@@ -584,12 +667,16 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                     }
                     if (axis == 2) { v.translationX = dx; v.rotation = dx / 30f; v.alpha = 1f - min(abs(dx) / v.width, 0.7f) }
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                MotionEvent.ACTION_CANCEL -> {
+                    v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f)
+                    if (axis == 2) { v.spring(Spring.TX, 0f); v.spring(Spring.ROT, 0f); v.animate().alpha(1f).setDuration(120).start() }
+                }
+                MotionEvent.ACTION_UP -> {
                     v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f)
                     when {
                         axis == 2 && e.actionMasked == MotionEvent.ACTION_UP && abs(dx) > v.width * 0.35f -> forget(v, s, if (dx > 0) 1 else -1)
                         axis == 2 -> { v.spring(Spring.TX, 0f); v.spring(Spring.ROT, 0f); v.animate().alpha(1f).setDuration(120).start() }
-                        axis == 0 && e.actionMasked == MotionEvent.ACTION_UP -> openSaved(v, s)
+                        axis == 0 -> openSaved(v, s)
                     }
                 }
             }
@@ -608,8 +695,16 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             val gap = v.height + dpi(8f).toFloat()
             shelfList.removeView(v)
             for (j in i until shelfList.childCount) shelfList.getChildAt(j).let { r -> r.translationY = gap; r.spring(Spring.TY, 0f, 400f, 0.75f) }
+            if (saved.isEmpty()) showEmptyShelf()
             updateTitles()
         }.start()
+    }
+
+    private fun showEmptyShelf() {
+        shelfList.addView(Kit.text(context, "No saved pages yet.\nSwipe the pill down on any page to save it.", 14.5f, Palette.SOFT, lines = 3).apply {
+            gravity = Gravity.CENTER
+            setPadding(dpi(24f), dpi(48f), dpi(24f), dpi(48f))
+        }, LinearLayout.LayoutParams(-1, -2))
     }
 
     /** The tapped page lifts toward you while the others fall away, then it opens. */
@@ -633,9 +728,40 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         if (!showing || busy) return
         busy = true
         Haptics.confirm(card)
-        card.spring(Spring.SCALE_X, 1.04f, 500f, 0.7f); card.spring(Spring.SCALE_Y, 1.04f, 500f, 0.7f)
         val id = card.tag as Long
-        main.postDelayed({ if (showing) dismiss { host.walletPick(id) } else busy = false }, 90)
+        // Switch the underlying tab FIRST while the Wallet backdrop is still opaque,
+        // so we reveal the picked page directly instead of flashing the old tab and hard-cutting.
+        host.walletPick(id)
+        host.walletCovers(false)
+        showing = false
+        main.removeCallbacksAndMessages(null)
+        scroller.forceFinished(true)
+        spreadAnim?.cancel(); settleAnim?.cancel()
+        animate().cancel(); bgAnim?.cancel(); header.animate().cancel(); bottom.animate().cancel()
+        card.translationZ = 100f
+        card.pivotX = cardW / 2f; card.pivotY = cardH / 2f
+        val ease = Kit.EASE
+        cards.forEach { v ->
+            v.stopSprings(); v.animate().cancel()
+            if (v === card) {
+                v.animate().scaleX(1.08f).scaleY(1.08f).translationYBy(-dp(20f)).alpha(0f)
+                    .setDuration(220).setInterpolator(ease).start()
+            } else if (v.alpha > 0f) {
+                v.animate().scaleX(0.94f).scaleY(0.94f).translationYBy(dp(28f)).alpha(0f)
+                    .setDuration(140).setInterpolator(ease).start()
+            }
+        }
+        bottom.animate().alpha(0f).translationY(dp(18f)).setDuration(120).setInterpolator(ease).start()
+        header.animate().alpha(0f).translationY(-dp(8f)).setDuration(120).setInterpolator(ease).start()
+        fadeBg(0, dur = 210) {
+            busy = false
+            visibility = GONE; alpha = 1f; background?.alpha = 255
+            header.translationY = 0f; bottom.translationY = 0f
+            area.removeAllViews(); cards.clear(); thumbKeys.clear(); thumbsShown.clear()
+            shelfOpen = false; shelf.visibility = GONE; shelfList.removeAllViews()
+            area.rotationX = 0f; area.scaleX = 1f; area.scaleY = 1f; area.translationY = 0f; area.alpha = 1f
+            host.walletDismissed()
+        }
     }
 
     private fun togglePin(card: View) {
@@ -654,6 +780,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         offset = offset.coerceIn(0f, maxOffset())
         layoutCards(true)
         host.walletPin(id)
+        updateTitles()
     }
 
     private fun stylePin(box: FrameLayout, pinned: Boolean, ink: Int, animate: Boolean = false) {
@@ -700,8 +827,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         val base = if (hsv[1] > 0.3f && hsv[2] > 0.25f) c.color else CardArt.vivid(c.icon) ?: c.color
         card.background = CardArt(base, c.host.hashCode(), r, kind)
         card.foreground = GradientDrawable().apply {
-                cornerRadius = r; setStroke(if (current) dpi(1.6f) else 1, if (current) (ink and 0x00FFFFFF) or 0xB3000000.toInt() else (ink and 0x00FFFFFF) or 0x1F000000)
-            }
+            cornerRadius = r; setStroke(if (current) dpi(1.6f) else dpi(1f), if (current) (ink and 0x00FFFFFF) or 0xB3000000.toInt() else (ink and 0x00FFFFFF) or 0x1F000000)
+        }
         card.clipToOutline = true
         card.outlineProvider = object : android.view.ViewOutlineProvider() {
             override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, r)
@@ -764,11 +891,6 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         }
         body.addView(words, LayoutParams(if (hasThumb) (cardW * 0.56f).toInt() else -1, -1, Gravity.START or Gravity.BOTTOM))
         card.addView(body, LayoutParams(-1, -1).apply { setMargins(dpi(18f), peek.toInt() + dpi(4f), dpi(12f), dpi(16f)) })
-        // the front card writes its name in as the deck opens
-        if (current) main.postDelayed({
-            if (!showing || !big.isAttachedToWindow) return@postDelayed
-            val t = big.text; big.show(""); big.show(t)
-        }, 380)
         return card
     }
 
@@ -862,8 +984,23 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                     }
                     lastY = e.y
                 }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
-                    val cancelled = e.actionMasked == MotionEvent.ACTION_CANCEL // cancel is not a fling: settle back, never close
+                MotionEvent.ACTION_CANCEL -> {
+                    main.removeCallbacks(hold)
+                    vt?.recycle(); vt = null
+                    val h = hit
+                    when (gesture) {
+                        1 -> h?.let {
+                            it.spring(Spring.TX, 0f); it.spring(Spring.ROT, 0f); it.spring(Spring.ALPHA, 1f)
+                        }
+                        2 -> if (offset < 0f || offset > maxOffset()) settleScroll()
+                        3 -> endReorder()
+                        5 -> ungather()
+                        4 -> animateSpread(if (spreadFrom < 0.5f) 0f else 1f, anchor)
+                        else -> settlePress()
+                    }
+                    gesture = 0; hit = null
+                }
+                MotionEvent.ACTION_UP -> {
                     main.removeCallbacks(hold)
                     vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
                     val vx = vt?.xVelocity ?: 0f; val vy = vt?.yVelocity ?: 0f
@@ -872,24 +1009,24 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
                     val h = hit
                     when (gesture) {
                         1 -> if (h != null) {
-                            if (!cancelled && (abs(dx) > dp(110f) || abs(vx) > dp(1000f))) close(h, if (dx > 0) 1 else -1)
+                            if (h !in pinnedCards && (abs(dx) > dp(110f) || abs(vx) > dp(1000f))) close(h, if (dx > 0) 1 else -1)
                             else {
                                 h.spring(Spring.TX, 0f, velocity = vx); h.spring(Spring.ROT, 0f)
                                 h.spring(Spring.ALPHA, 1f)
                             }
                         }
-                        2 -> if (cancelled || offset < 0f || offset > maxOffset()) settleScroll() else fling(-vy)
+                        2 -> if (offset < 0f || offset > maxOffset()) settleScroll() else fling(-vy)
                         3 -> endReorder()
-                        5 -> if (!cancelled && (abs(dx) > dp(110f) || abs(vx) > dp(1000f))) closeAll(if (dx > 0) 1 else -1)
+                        5 -> if (abs(dx) > dp(110f) || abs(vx) > dp(1000f)) closeAll(if (dx > 0) 1 else -1)
                              else ungather() // the deck lasts only while you hold it
                         6 -> {}
                         4 -> {
-                            val far = !cancelled && (dy > dp(96f) || vy > dp(900f))
+                            val far = dy > dp(96f) || vy > dp(900f)
                             animateSpread(if ((spreadFrom < 0.5f) == far) 1f else 0f, anchor)
                         }
                         else -> {
                             settlePress()
-                            if (e.actionMasked == MotionEvent.ACTION_UP) tap(h, e)
+                            tap(h, e)
                         }
                     }
                     gesture = 0; hit = null
@@ -954,6 +1091,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             val scrolled = offset != before
             h.translationY = dragStartY + y
             val i = cards.indexOf(h)
+            if (i < 0 || cards.isEmpty()) return
             val slot = ((h.translationY - baseTop() + offset) / step).roundToInt().coerceIn(0, cards.size - 1)
             if (slot != i) {
                 cards.removeAt(i); cards.add(slot, h)
@@ -972,6 +1110,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             Haptics.confirm(h)
             host.walletReorder(cards.map { it.tag as Long })
         }
+
+        fun recycleVelocity() { vt?.recycle(); vt = null }
     }
 
     companion object {
@@ -987,6 +1127,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         main.removeCallbacksAndMessages(null)
         spreadAnim?.cancel(); settleAnim?.cancel(); scroller.forceFinished(true)
         animate().cancel()
+        area.recycleVelocity()
         cards.forEach { it.stopSprings(); it.animate().cancel() }
     }
 }

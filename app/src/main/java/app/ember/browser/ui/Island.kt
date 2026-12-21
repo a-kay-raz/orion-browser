@@ -101,6 +101,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var mediaOn = false
     private var downloadOn = false
     private var pendingAsk: ((Boolean) -> Unit)? = null
+    private data class AskReq(val icon: String, val title: String, val sub: String, val no: String, val yes: String, val timeoutMs: Long, val cb: (Boolean) -> Unit)
+    private val askQueue = ArrayDeque<AskReq>()
     private var pendingCmd: Runnable? = null
     private var available = 0
     private var flashWidth = 0f
@@ -331,6 +333,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val navTile = FrameLayout(ctx).apply {
         // No box behind the back arrow in any theme: just the plain icon in the pill.
         // The tile keeps its size, so the tap area and press spring stay as they were.
+        contentDescription = "Back"
         addView(navBack, FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
     }
     /** Download progress: the whole idle pill fills from the left. */
@@ -356,6 +359,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val mediaTitle = label(14f, Palette.INK, true)
     private val playIcon = icon(R.drawable.ic_pause, 18f)
     private val playBtn = FrameLayout(ctx).apply {
+        contentDescription = "Play or pause"
         background = if (Palette.glass) Glass(dp(1f), rim = true).apply { setColor(Palette.RAISED); cornerRadius = dp(15f) }
             else rounded(Palette.RAISED, dp(15f))
         addView(playIcon, FrameLayout.LayoutParams(dpi(15f), dpi(15f), Gravity.CENTER))
@@ -375,7 +379,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val askGlyph = icon(R.drawable.ic_bell, 20f)
     private val askText = label(16f, Color.WHITE, true).apply { gravity = Gravity.CENTER }
     private val askTitle = label(15f, Palette.INK, true)
-    private val askSub = label(12.5f, Palette.SOFT, true)
+    private val askSub = label(12.5f, Palette.SOFT, true).apply {
+        isSingleLine = false; maxLines = 4; setLineSpacing(0f, 1.15f)
+    }
     private val askNo = pillButton("Block", false)
     private val askYes = pillButton("Allow", true)
     // find
@@ -401,7 +407,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var actionRows = 0
     private var chipScroll: HorizontalScrollView? = null
     private val shStats = Array(3) { label(20f, Palette.ACCENT, true).apply { gravity = Gravity.CENTER } }
-    private val shLabels = Array(3) { label(11f, Palette.SOFT, true).apply { gravity = Gravity.CENTER } }
+    private val shLabels = Array(3) { label(11f, Palette.SOFT, false).apply { gravity = Gravity.CENTER } }
     private val shToggle = pillButton("Turn off here", false)
     private val shUpdate = pillButton("Update lists", true)
 
@@ -413,6 +419,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
         card.addView(cardBackdrop, FrameLayout.LayoutParams(-1, -1))
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
+        bubble.contentDescription = "Downloads"
         bubble.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2))
         bubble.addView(bubbleBackdrop, FrameLayout.LayoutParams(-1, -1))
         bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
@@ -570,9 +577,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         // find
         val findField = row(16f, 12f, grow(findInput), findCount).apply { background = rounded(Palette.RAISED, dp(19f)) }
-        val prev = iconButton(R.drawable.ic_chevron_down, 38f, filled = false).apply { rotation = 180f }
-        val next = iconButton(R.drawable.ic_chevron_down, 38f, filled = false)
-        val close = iconButton(R.drawable.ic_close, 38f, filled = false)
+        val prev = iconButton(R.drawable.ic_chevron_down, 40f, filled = false).apply { rotation = 180f; contentDescription = "Previous match" }
+        val next = iconButton(R.drawable.ic_chevron_down, 40f, filled = false).apply { contentDescription = "Next match" }
+        val close = iconButton(R.drawable.ic_close, 40f, filled = false).apply { contentDescription = "Close find" }
         addFace(Face.FIND, object : LinearLayout(context) {
             // swipe the find bar: left = next match, right = previous
             private var fx = 0f; private var swiped = false
@@ -610,6 +617,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addressInput.imeOptions = EditorInfo.IME_ACTION_GO or EditorInfo.IME_FLAG_NO_EXTRACT_UI
         addressInput.setSelectAllOnFocus(true)
         val addrClose = FrameLayout(context).apply {
+            contentDescription = "Clear or close address bar"
             background = rounded(Palette.RAISED, dp(8f))
             addView(icon(R.drawable.ic_close, 15f), FrameLayout.LayoutParams(dpi(15f), dpi(15f), Gravity.CENTER))
             layoutParams = LayoutParams(dpi(44f), dpi(TILE_H))
@@ -690,7 +698,20 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             Face.MEDIA -> (if (downloadOn) small - dp(PILL_H + 8f) else small) to dp(PILL_H)
             Face.DOWNLOAD -> small to dp(PILL_H)
             Face.FLASH -> flashWidth to dp(PILL_H)
-            Face.ASK -> big to dp(122f)
+            Face.ASK -> {
+                val askView = faces[Face.ASK]
+                val natural = if (askView != null) {
+                    val textW = (big - dp(14f + 14f + 2f + 2f + 44f + 12f)).toInt().coerceAtLeast(dpi(120f))
+                    val specW = MeasureSpec.makeMeasureSpec(textW, MeasureSpec.EXACTLY)
+                    val specH = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+                    askTitle.measure(specW, specH)
+                    askSub.measure(specW, specH)
+                    val rowH = maxOf(dpi(36f), askTitle.measuredHeight + dpi(3f) + askSub.measuredHeight)
+                    (rowH + dpi(14f + 14f + 12f + 42f + 4f)).toFloat()
+                } else dp(122f)
+                val max = (if (available > 0) min(dp(340f), available * 0.85f) else dp(300f)).coerceAtLeast(dp(122f))
+                big to natural.coerceIn(dp(122f), max)
+            }
             Face.FIND -> big to dp(46f)
             Face.ADDRESS -> {
                 val max = (if (available > 0) min(dp(380f), available * 0.82f) else dp(340f)).coerceAtLeast(dp(120f))
@@ -1245,6 +1266,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         collapseGuard = false
         pendingCmd = null
         main.removeCallbacksAndMessages(null)
+        removeCallbacks(dripWhenPill)
+        vt?.recycle(); vt = null
         tintAnim?.cancel()
         super.onDetachedFromWindow()
     }
@@ -1442,7 +1465,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (android.os.Build.VERSION.SDK_INT >= 28) setSpan(android.text.style.TypefaceSpan(Kit.FUNKY), 0, 5, 0)
         }
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        flashWidth = (flashText.paint.measureText(flashText.text.toString()) + dp(22f + 8f + 44f)).coerceIn(dp(120f), (sw - dp(80f)).coerceAtLeast(dp(120f)))
+        flashWidth = (android.text.Layout.getDesiredWidth(flashText.text, flashText.paint) + dp(22f + 8f + 44f)).coerceIn(dp(120f), (sw - dp(80f)).coerceAtLeast(dp(120f)))
         main.removeCallbacks(unflash)
         setFace(Face.FLASH)
         // the page lands: big and tilted, then settles with a bounce; the words slide in after it
@@ -1483,21 +1506,28 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** A question inside the island (permissions, open in app, downloads). Dismissing = no. */
     /** timeoutMs > 0: a passing offer (not a question that must be answered) that quietly goes away. */
     fun ask(icon: String, title: String, sub: String, no: String, yes: String, timeoutMs: Long = 0, cb: (Boolean) -> Unit) {
-        pendingAsk?.invoke(false)
-        pendingAsk = cb
-        if (timeoutMs > 0) main.postDelayed({ if (pendingAsk === cb && face == Face.ASK) answer(false) }, timeoutMs)
+        if (pendingAsk != null) {
+            askQueue.addLast(AskReq(icon, title, sub, no, yes, timeoutMs, cb))
+            return
+        }
+        showAsk(AskReq(icon, title, sub, no, yes, timeoutMs, cb))
+    }
+
+    private fun showAsk(req: AskReq) {
+        pendingAsk = req.cb
+        if (req.timeoutMs > 0) main.postDelayed({ if (pendingAsk === req.cb && face == Face.ASK) answer(false) }, req.timeoutMs)
         val bg = loaderColor()
         val light = (0.2126 * Color.red(bg) + 0.7152 * Color.green(bg) + 0.0722 * Color.blue(bg)) / 255 > 0.6
         val fg = if (light) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()
         askIcon.background = rounded(bg, dp(11f))
-        val res = Kit.glyph(icon).first
+        val res = Kit.glyph(req.icon).first
         askGlyph.visibility = if (res != null) VISIBLE else GONE
         askText.visibility = if (res != null) GONE else VISIBLE
         res?.let { askGlyph.setImageResource(it) }
         askGlyph.imageTintList = android.content.res.ColorStateList.valueOf(fg)
-        askText.text = icon; askText.setTextColor(fg)
-        askTitle.text = title; askSub.text = sub
-        askNo.text = no; askYes.text = yes
+        askText.text = req.icon; askText.setTextColor(fg)
+        askTitle.text = req.title; askSub.text = req.sub
+        askNo.text = req.no; askYes.text = req.yes
         Haptics.tick(card)
         setFace(Face.ASK)
     }
@@ -1506,8 +1536,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val cb = pendingAsk ?: return
         pendingAsk = null
         if (yes) Haptics.confirm(card) else Haptics.reject(card)
-        setFace(restingFace())
+        val next = askQueue.removeFirstOrNull()
         cb(yes)
+        if (next != null) showAsk(next) else setFace(restingFace())
     }
 
     /** prefill: null = current URL (selected), "" = empty. commands = show the command list. */

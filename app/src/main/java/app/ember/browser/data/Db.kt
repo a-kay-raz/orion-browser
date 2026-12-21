@@ -67,13 +67,16 @@ object Db {
         }
     }
 
+    private fun isHttpUrl(url: String): Boolean =
+        url.startsWith("http://", ignoreCase = true) || url.startsWith("https://", ignoreCase = true)
+
     // ---------- history ----------
     /** [setParent] false = keep the page's place in the tree (back/forward); [parent] null = a new root. */
     fun addVisit(url: String, title: String?, parent: String? = null, setParent: Boolean = false) {
-        if (!url.startsWith("http")) return
+        if (!isHttpUrl(url)) return
         val now = System.currentTimeMillis()
         val db = h.writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             val cv = ContentValues().apply {
                 put("title", title ?: url); put("last", now)
@@ -130,8 +133,10 @@ object Db {
 
     fun removeBookmark(url: String) = h.writableDatabase.delete("bookmarks", "url=?", arrayOf(url))
     fun deleteBookmark(id: Long) = h.writableDatabase.delete("bookmarks", "id=?", arrayOf(id.toString()))
-    fun renameBookmark(id: Long, title: String, url: String) =
+    fun renameBookmark(id: Long, title: String, url: String) {
+        if (!isHttpUrl(url)) return
         h.writableDatabase.update("bookmarks", ContentValues().apply { put("title", title); put("url", url) }, "id=?", arrayOf(id.toString()))
+    }
 
     /** Suggestions for the address bar: bookmarks first, then most visited history. */
     fun suggest(q: String, limit: Int = 5): List<Entry> {
@@ -160,11 +165,11 @@ object Db {
         val re = Regex("<A[^>]*HREF=\"([^\"]+)\"[^>]*>(.*?)</A>", RegexOption.IGNORE_CASE)
         var n = 0
         val db = h.writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             for (m in re.findAll(html)) {
                 val url = unesc(m.groupValues[1])
-                if (!url.startsWith("http") || isBookmarked(url)) continue
+                if (!isHttpUrl(url) || isBookmarked(url)) continue
                 addBookmark(url, unesc(m.groupValues[2]).ifBlank { url }); n++
             }
             db.setTransactionSuccessful()
@@ -199,7 +204,7 @@ object Db {
     /** Update existing row in place rather than REPLACE so ON DELETE CASCADE never wipes ext_storage. */
     fun upsertExtension(e: ExtRow) {
         val db = h.writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             val cv = ContentValues().apply {
                 put("kind", e.kind); put("name", e.name); put("version", e.version)
@@ -251,7 +256,7 @@ object Db {
         if (entries.isEmpty()) return
         for ((k, v) in entries) app.ember.browser.ext.ExtMeta.validateKeyValueQuota(k, v)
         val db = h.writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             var total = db.rawQuery(
                 "SELECT COALESCE(SUM(LENGTH(CAST(k AS BLOB))+LENGTH(CAST(v AS BLOB))),0) FROM ext_storage WHERE ext_id=?",
@@ -280,7 +285,7 @@ object Db {
     fun extRemove(extId: String, keys: List<String>) {
         if (keys.isEmpty()) return
         val db = h.writableDatabase
-        db.beginTransaction()
+        db.beginTransactionNonExclusive()
         try {
             for (k in keys) db.delete("ext_storage", "ext_id=? AND k=?", arrayOf(extId, k))
             db.setTransactionSuccessful()

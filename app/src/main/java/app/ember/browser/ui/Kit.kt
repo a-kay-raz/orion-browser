@@ -148,14 +148,14 @@ object Kit {
      *  Official upstream look in every theme, Glass included — the Settings page
      *  itself stays official plain; only dialog/menu surfaces take the drawn
      *  blur-theme fill in Glass (see Sheet), never a live page sample. */
-    class Colors(c: Context) {
-        val dark = night(c)
-        val paper = Palette.theme == Theme.PAPER
-        val bg = when { dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
-        val card = when { dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
-        val raised = when { dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
+    class Colors(c: Context, incognito: Boolean = false) {
+        val dark = incognito || night(c)
+        val paper = !incognito && Palette.theme == Theme.PAPER
+        val bg = when { incognito -> 0xFF120E1A.toInt(); dark -> 0xFF000000.toInt(); paper -> 0xFFF1E6CC.toInt(); else -> 0xFFF4F4F6.toInt() }
+        val card = when { incognito -> 0xFF1E1729.toInt(); dark -> 0xFF17171A.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
+        val raised = when { incognito -> 0xFF2B223B.toInt(); dark -> 0xFF26262A.toInt(); paper -> 0xFFE9DCC0.toInt(); else -> 0xFFEDEDF0.toInt() }
         val ink = when { dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
-        val soft = when { dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF7C7C82.toInt() }
+        val soft = when { incognito -> 0xFFB4ACC6.toInt(); dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF5E5E66.toInt() }
         val line = when { dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
         /** The screen's background: flat colour (pure black in Glass), or paper grain. */
         fun background(): android.graphics.drawable.Drawable =
@@ -184,6 +184,11 @@ object Kit {
     fun text(c: Context, s: CharSequence, sp: Float, color: Int, face: Typeface = REGULAR, lines: Int = 1) = TextView(c).apply {
         text = s; textSize = sp; setTextColor(color); typeface = face; includeFontPadding = false
         if (lines == 1) { setSingleLine(); ellipsize = TextUtils.TruncateAt.END } else maxLines = lines
+    }
+
+    fun editText(c: Context, hint: String = "", text: String = "", sp: Float = 15f, color: Int, hintColor: Int) = android.widget.EditText(c).apply {
+        setText(text); this.hint = hint; setSingleLine(); textSize = sp
+        typeface = REGULAR; setTextColor(color); setHintTextColor(hintColor)
     }
 
     /** Buttons squish slightly under the finger and spring back. */
@@ -220,6 +225,8 @@ object Kit {
         "📷" to R.drawable.ic_camera, "🎙" to R.drawable.ic_mic,
         "✦" to R.drawable.ic_sparkles, "🔔" to R.drawable.ic_bell,
         "↻" to R.drawable.ic_reload, "🧩" to R.drawable.ic_extensions,
+        "🗑" to R.drawable.ic_trash, "🧹" to R.drawable.ic_trash,
+        "📹" to R.drawable.ic_camera, "🔐" to R.drawable.ic_lock,
     )
 
     /** Status / nav bar icons dark on light screens, light on dark ones. */
@@ -248,12 +255,21 @@ class OSwitch(ctx: Context, on: Boolean, private val accent: Int, private val of
     var checked = on; private set
     var onChange: ((Boolean) -> Unit)? = null
     private var pos = if (on) 1f else 0f
+    private var anim: ValueAnimator? = null
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
     private val r = RectF()
 
     init {
         layoutParams = LinearLayout.LayoutParams(dpi(50f), dpi(30f))
+        isClickable = true
         setOnClickListener { toggle() }
+    }
+
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.Switch::class.java.name
+        info.isCheckable = true
+        info.isChecked = checked
     }
 
     fun toggle() = set(!checked, true)
@@ -261,12 +277,20 @@ class OSwitch(ctx: Context, on: Boolean, private val accent: Int, private val of
     fun set(v: Boolean, user: Boolean = false) {
         if (v == checked) return
         checked = v
-        ValueAnimator.ofFloat(pos, if (v) 1f else 0f).apply {
+        anim?.cancel()
+        anim = ValueAnimator.ofFloat(pos, if (v) 1f else 0f).apply {
             duration = 240; interpolator = Kit.EASE
             addUpdateListener { pos = it.animatedValue as Float; invalidate() }
             start()
         }
         if (user) { Haptics.tick(this); onChange?.invoke(v) }
+        sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED)
+    }
+
+    override fun onDetachedFromWindow() {
+        anim?.cancel()
+        anim = null
+        super.onDetachedFromWindow()
     }
 
     override fun onDraw(c: Canvas) {
@@ -288,20 +312,6 @@ class OSwitch(ctx: Context, on: Boolean, private val accent: Int, private val of
         (Color.blue(a) + (Color.blue(b) - Color.blue(a)) * t).toInt())
 }
 
-/** Sheet body scroll, capped so a long sheet never fills the screen or pushes its footer off:
- *  at most 72% of the screen (fork), and always leaving the footer reserve (upstream). */
-private class SheetScroll(c: Context, private val footerVisible: () -> Boolean = { false }) : ScrollView(c) {
-    override fun onMeasure(w: Int, h: Int) {
-        val screenCap = (resources.displayMetrics.heightPixels * 0.72f).toInt()
-        val mode = View.MeasureSpec.getMode(h)
-        val cap = if (mode == View.MeasureSpec.UNSPECIFIED) screenCap else {
-            val foot = if (footerVisible()) context.dp(84f).toInt() else context.dp(24f).toInt()
-            minOf(screenCap, (View.MeasureSpec.getSize(h) - foot).coerceAtLeast(context.dp(120f).toInt()))
-        }
-        super.onMeasure(w, View.MeasureSpec.makeMeasureSpec(cap, View.MeasureSpec.AT_MOST))
-    }
-}
-
 /**
  * A One UI bottom sheet: rounded top, grabber, title, then rows. Replaces AlertDialogs.
  * [add] puts any view in; [option] / [check] are the common rows.
@@ -310,8 +320,8 @@ private class SheetScroll(c: Context, private val footerVisible: () -> Boolean =
  * square bottom edge runs to the physical screen edge and the sheet background fills behind
  * the navigation bar. Content keeps 24dp of clear space above the nav bar / keyboard.
  */
-class Sheet(private val a: Activity, title: String, sub: String? = null) {
-    val col = Kit.Colors(a)
+class Sheet(private val a: Activity, title: String, sub: String? = null, incognito: Boolean = false) {
+    val col = Kit.Colors(a, incognito = incognito)
     private val d = Dialog(a)
     private val body = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
     private val footer = LinearLayout(a).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER; visibility = View.GONE }
@@ -342,16 +352,59 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
             }
             setPadding(sidePad, a.dp(10f).toInt(), sidePad, bottomPad)
         }
-        root.addView(View(a).apply { background = rounded(col.soft and 0x66FFFFFF, a.dp(2f)) },
-            LinearLayout.LayoutParams(a.dp(36f).toInt(), a.dp(4f).toInt()).apply { gravity = Gravity.CENTER_HORIZONTAL; bottomMargin = a.dp(14f).toInt() })
-        root.addView(Kit.text(a, title, 20f, col.ink, Kit.FUNKY), LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(16f).toInt() })
-        if (sub != null) root.addView(Kit.text(a, sub, 13.5f, col.soft, lines = 3),
-            LinearLayout.LayoutParams(-2, -2).apply { marginStart = a.dp(16f).toInt(); marginEnd = a.dp(16f).toInt(); topMargin = a.dp(6f).toInt() })
-        // Bottom padding lives on root, below this scroll: scrolled to the end, the last row
-        // still sits fully above the padded area instead of against the screen edge.
-        // Upstream footer reserve: the scroll also leaves room for the footer buttons.
-        val scroll = SheetScroll(a) { footer.visibility == View.VISIBLE }
-            .apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(body) }
+        val grabber = FrameLayout(a).apply {
+            contentDescription = "Drag to dismiss"
+            addView(View(a).apply { background = rounded(col.soft and 0x66FFFFFF, a.dp(2f)) },
+                FrameLayout.LayoutParams(a.dp(36f).toInt(), a.dp(4f).toInt(), Gravity.CENTER))
+            var gy0 = 0f
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    android.view.MotionEvent.ACTION_DOWN -> { gy0 = e.rawY; true }
+                    android.view.MotionEvent.ACTION_MOVE -> {
+                        val dy = (e.rawY - gy0).coerceAtLeast(0f)
+                        panel.translationY = dy
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_UP -> {
+                        if (e.rawY - gy0 > a.dp(72f)) d.dismiss()
+                        else panel.spring(Spring.TY, 0f, 320f, 0.72f)
+                        true
+                    }
+                    android.view.MotionEvent.ACTION_CANCEL -> {
+                        panel.spring(Spring.TY, 0f, 320f, 0.72f)
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        root.addView(grabber, LinearLayout.LayoutParams(-1, a.dp(24f).toInt()))
+        val titleView = Kit.text(a, title, 20f, col.ink, Kit.FUNKY)
+        root.addView(titleView, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = a.dp(16f).toInt(); marginEnd = a.dp(16f).toInt()
+        })
+        val subView = if (sub != null) Kit.text(a, sub, 13.5f, col.soft, lines = 3).also {
+            root.addView(it, LinearLayout.LayoutParams(-1, -2).apply {
+                marginStart = a.dp(16f).toInt(); marginEnd = a.dp(16f).toInt(); topMargin = a.dp(6f).toInt()
+            })
+        } else null
+        val scroll = object : ScrollView(a) {
+            override fun onMeasure(wSpec: Int, hSpec: Int) {
+                val maxH = MeasureSpec.getSize(hSpec)
+                val headH = grabber.measuredHeight.takeIf { it > 0 } ?: a.dp(24f).toInt()
+                val titleH = titleView.measuredHeight.takeIf { it > 0 } ?: a.dp(32f).toInt()
+                val subH = subView?.let { (it.measuredHeight.takeIf { h -> h > 0 } ?: a.dp(24f).toInt()) + a.dp(6f).toInt() } ?: 0
+                val footH = if (footer.visibility == View.VISIBLE) (footer.measuredHeight.takeIf { it > 0 } ?: a.dp(60f).toInt()) + a.dp(12f).toInt() else 0
+                val chrome = headH + titleH + subH + footH + root.paddingTop + root.paddingBottom + a.dp(10f).toInt()
+                // A long sheet never fills the screen: at most 72% of it, chrome included.
+                val screenCap = (resources.displayMetrics.heightPixels * 0.72f).toInt()
+                val cap = minOf(screenCap, (maxH - chrome).coerceAtLeast(a.dp(120f).toInt()))
+                val mh = if (MeasureSpec.getMode(hSpec) == MeasureSpec.UNSPECIFIED)
+                    MeasureSpec.makeMeasureSpec(screenCap, MeasureSpec.AT_MOST)
+                    else MeasureSpec.makeMeasureSpec(cap, MeasureSpec.AT_MOST)
+                super.onMeasure(wSpec, mh)
+            }
+        }.apply { isVerticalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER; addView(body) }
         root.addView(scroll, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(10f).toInt() })
         root.addView(footer, LinearLayout.LayoutParams(-1, -2).apply { topMargin = a.dp(12f).toInt() })
         d.setContentView(root)
@@ -402,6 +455,9 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
                 val ime = ins.getInsets(WindowInsets.Type.ime()).bottom
                 root.setPadding(sidePad + bars.left, root.paddingTop, sidePad + bars.right,
                     bottomPad + maxOf(bars.bottom, ime))
+            } else {
+                @Suppress("DEPRECATION")
+                root.setPadding(sidePad, root.paddingTop, sidePad, bottomPad + ins.systemWindowInsetBottom)
             }
         }
         root.setOnApplyWindowInsetsListener { _, ins -> applyInsets(ins); ins }
@@ -415,7 +471,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
     fun add(v: View, lp: LinearLayout.LayoutParams = LinearLayout.LayoutParams(-1, -2)) = apply { body.addView(v, lp) }
 
     /** A row; [selected] shows a check on the right. */
-    fun option(label: String, sub: String? = null, icon: Int? = null, iconBg: Int? = null, selected: Boolean = false, onPick: () -> Unit) = apply {
+    fun option(label: String, sub: String? = null, icon: Int? = null, iconBg: Int? = null, selected: Boolean = false, iconTint: Int? = null, onPick: () -> Unit) = apply {
         val row = LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = a.dp(56f).toInt()
             setPadding(a.dp(16f).toInt(), a.dp(8f).toInt(), a.dp(16f).toInt(), a.dp(8f).toInt())
@@ -424,7 +480,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
             setOnClickListener { Haptics.tap(it); d.dismiss(); onPick() }
         }
         if (icon != null) {
-            row.addView(if (iconBg != null) Kit.tile(a, icon, iconBg, 34f) else Kit.icon(a, icon, col.ink, 22f))
+            row.addView(if (iconBg != null) Kit.tile(a, icon, iconBg, 34f, fg = iconTint ?: Color.WHITE) else Kit.icon(a, icon, iconTint ?: col.ink, 22f))
             row.addView(View(a), LinearLayout.LayoutParams(a.dp(14f).toInt(), 1))
         }
         val texts = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
@@ -461,6 +517,8 @@ class Sheet(private val a: Activity, title: String, sub: String? = null) {
         if (cancel != null) footer.addView(btn(cancel, false) { d.dismiss() }, lp())
         footer.addView(btn(ok, true) { d.dismiss(); onOk() }, lp())
     }
+
+    fun onDismiss(cb: () -> Unit) = apply { d.setOnDismissListener { cb() } }
 
     /** Springs up with a little overshoot, then its rows pop in one after another. */
     fun show() = apply {

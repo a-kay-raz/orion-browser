@@ -16,22 +16,27 @@ addEventListener('scroll',function(e){var t=e.target;send(topOf(t&&t.nodeType===
 // ends above the pill (Gemini's box above its disclaimer) must NOT lift the pill, and
 // lifting must stop at that bar's own top — never climb into unrelated rows above it
 // (the old code climbed to 45% of the viewport, i.e. pill halfway up the screen).
-var lb=-99,qt=0; // -99: the first check always reports, even "no bar" (0)
+var lb=-99,lc='',qt=0; // -99: the first check always reports, even "no bar" (0)
 function up(n){return n.parentElement||(n.parentNode&&n.parentNode.host)||null}
 function pierce(x,y){var el=document.elementFromPoint(x,y),out=[];for(var i=0;el&&i<6;i++){out.push(el);
 if(el.shadowRoot){var inner=el.shadowRoot.elementFromPoint(x,y);if(!inner||inner===el)break;el=inner}else break}return out}
 var TAP='a,button,input,select,textarea,[contenteditable=true],[role=button],[role=tab],[role=link],[onclick],[tabindex]';
 var INPUTS='textarea,input,select,[contenteditable=true]';
+function maxBarH(H){return Math.min(110,H*.22)}
 function descendants(n,sel){var out=[];if(n.matches&&n.matches(sel))out.push(n);
 try{out=out.concat([].slice.call(n.querySelectorAll(sel)));
 [].forEach.call(n.querySelectorAll('*'),function(e){if(e.shadowRoot){try{out=out.concat([].slice.call(e.shadowRoot.querySelectorAll(sel)))}catch(_){}}})}catch(_){}
 return out}
 function rectOf(n){return n.getBoundingClientRect()}
 function anyInFootprint(list,H){for(var i=0;i<list.length;i++){var r=rectOf(list[i]);if(r.height>2&&r.bottom>H-56&&r.top<H-4)return true}return false}
-// A block is the site's bottom bar if it is flush with the viewport bottom (nav/cookie
-// bars), or it is an input bar whose actual controls reach into the pill's footprint.
+function opaqueBg(c){if(!c||c==='transparent')return false;var m=c.match(/rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*([0-9.]+))?\s*\)/);return m?(m[1]===undefined||parseFloat(m[1])>=0.85):true}
+function bgOf(el){var n=el;while(n&&n.nodeType===1){var bg=getComputedStyle(n).backgroundColor;if(opaqueBg(bg))return bg;n=up(n)}
+var b=document.body&&getComputedStyle(document.body).backgroundColor;if(opaqueBg(b))return b;
+var d=document.documentElement&&getComputedStyle(document.documentElement).backgroundColor;if(opaqueBg(d))return d;return ''}
+// A block is the site's bottom bar only if it is compact (never a modal/bottom sheet),
+// flush with the viewport bottom (nav/cookie bars), or an input bar whose controls sit under the pill.
 function isBarBlock(b,H,W){var r=rectOf(b);
-if(r.height<20||r.height>H*.45||r.width<W*.3||r.bottom<H-90||r.top<0)return false;
+if(r.height<20||r.height>maxBarH(H)||r.width<W*.3||r.bottom<H-90||r.top<0)return false;
 var inputs=descendants(b,INPUTS),btns=descendants(b,'button,[role=button],[role=tab]');
 if(r.bottom>=H-4)return btns.length>0||inputs.length>0||b.querySelectorAll('a').length>=2;
 return anyInFootprint(inputs,H)&&anyInFootprint(btns.concat(inputs),H)}
@@ -48,26 +53,27 @@ function barBlockFor(el,H,W){var fb=fixedAnc(el,H,W);if(fb)return fb;
 var cur=el;if(cur.closest){var t=cur.closest(TAP);if(t)cur=t}
 var n=cur;
 while(n&&up(n)&&up(n)!==document.body){var p=up(n),r=rectOf(p),cr=rectOf(n);
-if(r.height>H*.45||r.width<W*.3||r.bottom<H-90)break;
+if(r.height>maxBarH(H)||r.width<W*.3||r.bottom<H-90)break;
 if(r.top<cr.top-110&&isBarBlock(n,H,W))break; // a separate row above (tabs, toolbar): n is the bar
 n=p}
 return isBarBlock(n,H,W)&&scrollerAllows(n)?n:null}
-function hasBar(){var H=innerHeight,W=innerWidth;if(!H||!W||!document.elementFromPoint)return 0;
-var xs=[.2,.35,.5,.65,.8],ys=[6,18,30,42,54],bestTop=-1;
+function findBar(){var H=innerHeight,W=innerWidth;if(!H||!W||!document.elementFromPoint)return {h:0,c:''};
+var xs=[.2,.35,.5,.65,.8],ys=[6,18,30,42,54],bestTop=-1,bestEl=null;
 for(var i=0;i<ys.length;i++)for(var j=0;j<xs.length;j++){
 var els=pierce(W*xs[j],H-ys[i]);
 for(var k=0;k<els.length&&k<4;k++){var b=barBlockFor(els[k],H,W);if(!b)continue;
-var t=rectOf(b).top;if(bestTop<0||t<bestTop)bestTop=t}}
-return bestTop<0?0:Math.round(H-Math.max(bestTop,0))}
+var t=rectOf(b).top;if(bestTop<0||t<bestTop){bestTop=t;bestEl=b}}}
+return bestTop<0?{h:0,c:''}:{h:Math.round(H-Math.max(bestTop,0)),c:bgOf(bestEl)}}
 var pendV=-1,pendSince=0;
 // A new positive reading must survive two checks ~600ms apart before it is reported:
 // pages often render a transient layout first (Gemini shows the input flush, then inserts
 // its disclaimer under it), which used to make the pill jump up on load and drop again.
-function check(){qt=0;var v=hasBar();
+function check(){qt=0;var res=findBar(),v=res.h,c=res.c||'';
 if(v>0&&Math.abs(v-lb)>4){var now=Date.now();
 if(pendV<0||Math.abs(v-pendV)>4){pendV=v;pendSince=now;soon(650);return}
 if(now-pendSince<500){soon(500);return}}
 pendV=-1;
+if(v>0&&c&&c!==lc){lc=c;try{__emberScroll.barColor&&__emberScroll.barColor(c)}catch(_){}}
 if(Math.abs(v-lb)>4){lb=v;try{__emberScroll.bar(v)}catch(_){}}}
 function soon(d){if(!qt&&!document.hidden)qt=setTimeout(check,d||600)}
 addEventListener('DOMContentLoaded',function(){send(topOf(document.scrollingElement));soon(300);try{new MutationObserver(function(){soon()}).observe(document.documentElement,{childList:true,subtree:true,attributes:true,attributeFilter:['class','style','hidden']})}catch(_){}});

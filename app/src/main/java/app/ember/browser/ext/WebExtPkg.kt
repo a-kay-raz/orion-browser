@@ -751,7 +751,7 @@ object WebExtPkg {
     private fun cleanRelPath(raw: String?): String? {
         if (raw.isNullOrBlank()) return null
         val p = raw.trim().replace('\\', '/').trimStart('/')
-        if (p.isEmpty() || '\u0000' in p || p.split('/').any { it == ".." }) return null
+        if (p.isEmpty() || '\u0000' in p || p.any { it == '"' || it == '\'' || it == '<' || it == '>' || it == '&' } || p.split('/').any { it == ".." }) return null
         return p
     }
 

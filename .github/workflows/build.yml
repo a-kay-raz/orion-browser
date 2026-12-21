@@ -40,6 +40,9 @@ jobs:
           echo "$KS_B64" | base64 -d > "$RUNNER_TEMP/osiris.keystore"
           test -s "$RUNNER_TEMP/osiris.keystore"
           echo "orionKeystore=$RUNNER_TEMP/osiris.keystore" >> ~/.gradle/gradle.properties
+          echo "orionStorePassword=android" >> ~/.gradle/gradle.properties
+          echo "orionKeyAlias=androiddebugkey" >> ~/.gradle/gradle.properties
+          echo "orionKeyPassword=android" >> ~/.gradle/gradle.properties
       - name: Build release APK
         run: gradle --no-daemon assembleRelease
       - name: Publish release

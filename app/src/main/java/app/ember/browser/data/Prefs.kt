@@ -92,7 +92,13 @@ object Prefs {
     var readLater: List<Pair<String, String>>
         get() = runCatching {
             val a = org.json.JSONArray(p.getString("later", "[]"))
-            (0 until a.length()).map { a.getJSONObject(it).let { o -> o.getString("u") to o.optString("t") } }
+            buildList {
+                for (i in 0 until a.length()) {
+                    val o = a.optJSONObject(i) ?: continue
+                    val u = o.optString("u").takeIf { it.isNotEmpty() } ?: continue
+                    add(u to o.optString("t"))
+                }
+            }
         }.getOrDefault(emptyList())
         set(v) = p.edit().putString("later", org.json.JSONArray(v.take(30).map { org.json.JSONObject().put("u", it.first).put("t", it.second) }).toString()).apply()
 
@@ -101,11 +107,18 @@ object Prefs {
     var favs: List<Pair<String, String>>
         get() = runCatching {
             val a = org.json.JSONArray(p.getString("favs", "[]"))
-            (0 until a.length()).map { a.getJSONObject(it).let { o -> o.getString("u") to o.optString("t") } }
+            buildList {
+                for (i in 0 until a.length()) {
+                    val o = a.optJSONObject(i) ?: continue
+                    val u = o.optString("u").takeIf { it.isNotEmpty() } ?: continue
+                    add(u to o.optString("t"))
+                }
+            }
         }.getOrDefault(emptyList())
         set(v) = p.edit().putString("favs", org.json.JSONArray(v.map { org.json.JSONObject().put("u", it.first).put("t", it.second) }).toString()).apply()
     private fun hostOf(u: String) = runCatching { android.net.Uri.parse(u).host?.removePrefix("www.") }.getOrNull() ?: u
     /** Pin or unpin a site (one tile per site). Returns false when the home is already full. */
+    @Synchronized
     fun setFav(url: String, title: String, on: Boolean): Boolean {
         val now = favs.filter { hostOf(it.first) != hostOf(url) }
         if (on && now.size >= MAX_FAVS) return false
@@ -240,7 +253,8 @@ object Prefs {
         set(v) = p.edit().putLong("totalBlocked", v).apply()
 
     // ---- per-site settings (host based) ----
-    private fun hostSet(key: String) = p.getStringSet(key, emptySet())!!
+    private fun hostSet(key: String): Set<String> = p.getStringSet(key, emptySet()).orEmpty()
+    @Synchronized
     private fun toggleHost(key: String, host: String, on: Boolean) {
         val s = HashSet(hostSet(key))
         if (on) s.add(host) else s.remove(host)
@@ -342,26 +356,34 @@ object Prefs {
     /** Per-extension user consent for `@connect`-omitted cross-origin XHR targets (true=allow, false=deny, null=ask). */
     fun extConnectDecision(extId: String, host: String): Boolean? {
         if (!::p.isInitialized) return null
-        val key = "ext_conn_${extId}_${host.lowercase(java.util.Locale.US)}"
+        val key = "ext_conn|$extId|${host.lowercase(java.util.Locale.US)}"
         return if (p.contains(key)) p.getBoolean(key, false) else null
     }
 
     fun setExtConnectDecision(extId: String, host: String, allow: Boolean) {
         if (!::p.isInitialized) return
-        p.edit().putBoolean("ext_conn_${extId}_${host.lowercase(java.util.Locale.US)}", allow).apply()
+        p.edit().putBoolean("ext_conn|$extId|${host.lowercase(java.util.Locale.US)}", allow).apply()
     }
 
     fun clearExtConnectDecisions(extId: String) {
         if (!::p.isInitialized) return
-        val prefix = "ext_conn_${extId}_"
+        val prefix = "ext_conn|$extId|"
         val e = p.edit()
         for (k in p.all.keys) if (k.startsWith(prefix)) e.remove(k)
         e.apply()
     }
 
+    fun isValidCustomSearch(raw: String): Boolean {
+        val v = raw.trim()
+        if (!v.contains("%s")) return false
+        if (!v.startsWith("http://", ignoreCase = true) && !v.startsWith("https://", ignoreCase = true)) return false
+        val uri = runCatching { java.net.URI(v.replace("%s", "q")) }.getOrNull() ?: return false
+        return !uri.host.isNullOrBlank()
+    }
+
     fun searchUrl(query: String): String {
         val enc = java.net.URLEncoder.encode(query, "UTF-8")
-        val tpl = if (searchEngine == SearchEngine.CUSTOM && customSearch.contains("%s")) customSearch
+        val tpl = if (searchEngine == SearchEngine.CUSTOM && isValidCustomSearch(customSearch)) customSearch.trim()
         else if (searchEngine == SearchEngine.CUSTOM) SearchEngine.GOOGLE.search
         else searchEngine.search
         return tpl.replace("%s", enc)

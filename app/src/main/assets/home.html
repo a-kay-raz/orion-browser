@@ -1,12 +1,12 @@
 <!DOCTYPE html>
 <!-- Orion home screen: widgets. Data comes from the app through window.__emberHome (home tab only). -->
 <html><head><meta charset="utf-8">
-<meta name="viewport" content="width=device-width,initial-scale=1,maximum-scale=1,user-scalable=no">
+<meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="color-scheme" content="light dark"><title>New tab</title>
 <style>
-:root{--bg:#F2F2F4;--card:#fff;--ink:#1C1C1E;--soft:#8E8E93;--line:#0000000F;--raised:#0000000A;--accent:#2C2C2E}
+:root{--bg:#F2F2F4;--card:#fff;--ink:#1C1C1E;--soft:#5E5E66;--line:#0000000F;--raised:#0000000A;--accent:#2C2C2E}
 html[data-theme=black]{--bg:#000;--card:#1C1C1E;--ink:#F5F5F7;--soft:#98989F;--line:#FFFFFF14;--raised:#FFFFFF12}
-html[data-theme=white]{--bg:#F4F4F6;--card:#fff;--ink:#111113;--soft:#8E8E93;--line:#0000000F;--raised:#0000000A}
+html[data-theme=white]{--bg:#F4F4F6;--card:#fff;--ink:#111113;--soft:#5E5E66;--line:#0000000F;--raised:#0000000A}
 /* Glass theme: home widgets official like Settings (same as Black); only
    the navigation pill is glass. */
 html[data-theme=glass]{--bg:#000;--card:#1C1C1E;--ink:#F5F5F7;--soft:#98989F;--line:#FFFFFF14;--raised:#FFFFFF12;--accent:#fff}
@@ -19,7 +19,8 @@ html[data-theme=paper] body{background:
   url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='180' height='180'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3CfeColorMatrix values='0 0 0 0 .35 0 0 0 0 .25 0 0 0 0 .1 0 0 0 .09 0'/%3E%3C/filter%3E%3Crect width='180' height='180' filter='url(%23n)'/%3E%3C/svg%3E"),
   #F1E6CC}
 @media (prefers-color-scheme:dark){:root{--bg:#000;--card:#1C1C1E;--ink:#F5F5F7;--soft:#98989F;--line:#FFFFFF14;--raised:#FFFFFF12}}
-.incog{--bg:#120E1A;--card:#1E1729;--ink:#F5F5F7;--soft:#B4ACC6;--line:#FFFFFF14;--raised:#FFFFFF12}
+html[data-theme].incog,.incog{--bg:#120E1A;--card:#1E1729;--ink:#F5F5F7;--soft:#B4ACC6;--line:#FFFFFF14;--raised:#FFFFFF12}
+html[data-theme=paper].incog body{background:var(--bg)}
 *{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
 html,body{margin:0;background:var(--bg);color:var(--ink);font:500 14px I,system-ui,-apple-system,Roboto,sans-serif;overscroll-behavior:none}
 body{min-height:100vh}
@@ -94,10 +95,11 @@ body:not(.fonts) #pclock,body:not(.fonts) #pdate{opacity:0}
 @keyframes slidein{from{opacity:0;transform:translateY(16px) scale(.94)}}
 .slide .k{font:600 10.5px Unb;letter-spacing:.16em;text-transform:uppercase;color:var(--soft)}
 .slide .v{font:700 15px I,system-ui;margin-top:5px;line-height:1.3}
-.slide .n{font:800 40px/1 Unb;letter-spacing:-.03em;background:var(--grad);-webkit-background-clip:text;color:transparent;flex:none;max-width:55%}
+.slide .n{font:800 40px/1 Unb;letter-spacing:-.03em;background:var(--grad);-webkit-background-clip:text;background-clip:text;color:transparent;flex:none;max-width:55%}
 .slide.note{background:linear-gradient(160deg,#FFF3C4,#FFE08A);border:none;color:#3A2E00;align-items:flex-start}
 html[data-theme=black] .slide.note{background:linear-gradient(160deg,#3A3220,#26200F);color:#FFE9A8}
-.slide.note .k{color:#9A7B10}
+.slide.note .k{color:#6E5600}
+html[data-theme=black] .slide.note .k,html[data-theme=glass] .slide.note .k,html[data-theme].incog .slide.note .k{color:#E8C95A}
 #ta{flex:1;height:100%;touch-action:pan-x;outline:none;font:500 17px/1.35 Fred;white-space:pre-wrap;word-break:break-word;overflow:auto}
 #ta:empty::before{content:attr(data-ph);opacity:.55}
 /* writing: the note lifts out of the stack into a full card above the keyboard */
@@ -124,13 +126,13 @@ body.noting #ta{font-size:19px}
 .fav span{font:600 10px I,system-ui;color:var(--soft);max-width:64px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
 .fav:active .t{transform:scale(.9)}
 @keyframes favin{from{opacity:0;transform:translateY(40px) scale(.5) rotate(0)}}
-html[data-theme=paper] .fav .t{color:#111;border:1.5px solid #111;background:transparent!important;box-shadow:none}
-html[data-theme=paper] .slide .n{background:none;color:#111}
+html[data-theme=paper]:not(.incog) .fav .t{color:#111;border:1.5px solid #111;background:transparent!important;box-shadow:none}
+html[data-theme=paper]:not(.incog) .slide .n{background:none;color:#111}
 </style></head>
 <body>
 <div id="pull"><span id="pi">↓</span><span id="pt">Pull to search</span></div>
 <div id="plain">
-  <div id="pclock">--:--</div><div id="pdate"></div>
+  <div id="pclock" role="button" tabindex="0" aria-label="Change clock style">--:--</div><div id="pdate"></div>
   <!-- one widget card you swipe through (One UI's stacked widgets) -->
   <div id="stack"><div id="slides"></div><div id="dots"></div></div>
   <!-- favourite sites: an arc of tiles above the pill, in the thumb's reach -->
@@ -200,6 +202,7 @@ $('pclock').addEventListener('click',()=>{
   lastClock=''; lastDate=''; const el=$('pclock'); el.classList.remove('pop'); tick(); void el.offsetWidth; el.classList.add('pop');
   if(B) B.tick();
 });
+$('pclock').addEventListener('keydown',e=>{ if(e.key==='Enter'||e.key===' '){ e.preventDefault(); $('pclock').click(); } });
 
 /* ---------- moon ---------- */
 function moon(){

@@ -425,7 +425,10 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     sinkUri = uri
                     sink = activity.contentResolver.openOutputStream(uri) ?: error("no storage")
                 } else {
-                    if (!BrowserActivity.ensureStoragePermission(activity)) error("storage permission needed")
+                    if (activity.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                        activity.runOnUiThread { BrowserActivity.ensureStoragePermission(activity) }
+                        error("storage permission needed")
+                    }
                     @Suppress("DEPRECATION")
                     val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
                     val dest = uniqueFile(dir, safeName)
@@ -566,12 +569,15 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 out.use { it.write(bytes) }
                 activity.contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
                 return uri
-            } catch (e: Exception) {
+            } catch (t: Throwable) {
                 runCatching { activity.contentResolver.delete(uri, null, null) }
-                throw e
+                throw t
             }
         } else {
-            if (!BrowserActivity.ensureStoragePermission(activity)) error("storage permission needed")
+            if (activity.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+                activity.runOnUiThread { BrowserActivity.ensureStoragePermission(activity) }
+                error("storage permission needed")
+            }
             @Suppress("DEPRECATION")
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
             val dest = uniqueFile(dir, safeName)
