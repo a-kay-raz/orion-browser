@@ -1,5 +1,6 @@
 package app.ember.browser.ext
 
+import app.ember.browser.data.ExtRow
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -330,29 +331,16 @@ class ExtMetaTest {
         assertTrue(closedLan)
     }
 
-    @Test fun bgAndPopupTabIdsDoNotCollideAndRouteIncognitoSpanning() {
-        val bgId = ExtMeta.BG_HOST_TAB_ID
-        val p1 = ExtMeta.nextPopupTabId()
-        val p2 = ExtMeta.nextPopupTabId()
-        assertTrue(p1 < bgId && p2 < bgId && p1 != p2)
-
+    @Test fun pruneProxiesByTabRemovesOnlyTargetTab() {
         val map = linkedMapOf(
-            "bg" to bgId,
-            "pop1" to p1,
-            "pop2" to p2,
+            "t1a" to 1L,
+            "t1b" to 1L,
+            "t2" to 2L,
         )
-        ExtMeta.pruneProxiesByTab(map, p1) { it }
-        assertTrue("Background proxy must survive popup prune", "bg" in map)
-        assertFalse("Pop1 proxy must be removed", "pop1" in map)
-        assertTrue("Pop2 proxy must survive pop1 prune", "pop2" in map)
-
-        // Spanning background communication & tab metadata visibility
-        assertTrue(ExtMeta.canRouteRuntimeMessage(p1, true, bgId, false, allowIncognito = true))
-        assertFalse(ExtMeta.canRouteRuntimeMessage(p1, true, bgId, false, allowIncognito = false))
-        assertFalse(ExtMeta.canRouteRuntimeMessage(p1, true, p2, false, allowIncognito = true))
-        assertTrue(ExtMeta.canAccessTabMetadata("https://app.example.com/a", listOf("tabs"), emptyList()))
-        assertTrue(ExtMeta.canAccessTabMetadata("https://app.example.com/a", emptyList(), listOf("https://*.example.com/*")))
-        assertFalse(ExtMeta.canAccessTabMetadata("https://secret.other.com/", emptyList(), listOf("https://*.example.com/*")))
+        ExtMeta.pruneProxiesByTab(map, 1L) { it }
+        assertFalse("t1a" in map)
+        assertFalse("t1b" in map)
+        assertTrue("t2" in map)
     }
 
     @Test fun wxFetchHeaderSanitizationAndCrossOriginRedirectStripping() {
@@ -396,5 +384,29 @@ class ExtMetaTest {
 
         incog.clear()
         assertNull(ExtMeta.readConnectDecision("ext1", "incog.example", incognito = true, incogMap = incog, diskGet = diskGet))
+    }
+
+    @Test fun supportedRowsSkipsLegacyWebExtAndTrustsRowKind() {
+        fun row(id: String, kind: String, manifestJson: String = "{}") = ExtRow(
+            id = id, kind = kind, name = id, version = "1.0", description = "",
+            sourceUrl = null, enabled = true, incognito = false,
+            manifestJson = manifestJson, entryPath = "entry.js",
+            installedAt = 1L, updatedAt = 1L,
+        )
+
+        val us = row("us", "userscript")
+        val st = row("st", "userstyle")
+        val wx = row("wx", "webext")
+        val fut = row("fut", "future")
+        assertEquals(listOf("us", "st"), supportedRows(listOf(us, st, wx)).map { it.id })
+        assertTrue(supportedRows(emptyList()).isEmpty())
+        assertTrue(supportedRows(listOf(wx)).isEmpty())
+        assertTrue(supportedRows(listOf(fut)).isEmpty())
+
+        val spoofedUs = row("us2", "userscript", """{"kind":"webext"}""")
+        val spoofedWx = row("wx2", "webext", """{"kind":"userscript"}""")
+        assertEquals("userscript", effectiveKind(spoofedUs))
+        assertEquals("webext", effectiveKind(spoofedWx))
+        assertEquals(listOf("us2"), supportedRows(listOf(spoofedUs, spoofedWx)).map { it.id })
     }
 }

@@ -1,5 +1,7 @@
 # Osiris Browser — Tomorrow's Plan (Post-Tier 2 Merge)
 
+> **Superseded:** WebExtensions (Tier 2) have been removed from `osiris-browser`. Userscripts (`.user.js`) and userstyles (`.user.css`) remain supported. This document is kept for historical context only.
+
 **Baseline on `main` (`439ed51`)**:
 - Tier 1 (Userscripts + UserCSS + 4-store UI + User Client Switcher) hardened & merged (`2621ba2`).
 - Tier 2 (WebExtensions Phases 1–6: `.crx`/`.xpi`/`.zip` loader + compatibility gate, `chrome.*`/`browser.*` shim, lazy hidden background host + CORS-free `fetch`, `Peek` popups/options, MV3 `declarativeNetRequest` static rules, 6-store UI with AMO + Chrome Web Store) merged (`439ed51`), **45/45 unit tests passing**, debug APK verified on device with zero crashes.

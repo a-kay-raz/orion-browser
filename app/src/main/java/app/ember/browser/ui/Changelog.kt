@@ -45,6 +45,11 @@ object Changelog {
                     "Theme-aware Reader view",
                     "Reader mode now follows your Black, White, or Paper theme with unified serif headings and safer link filtering.",
                 ),
+                Entry(
+                    R.drawable.ic_extensions,
+                    "Removed WebExtension packages",
+                    "Chrome and Firefox WebExtension support (.xpi/.crx) has been removed; userscripts (.user.js) and userstyles (.user.css) remain. Existing WebExtension files stay on disk inactive.",
+                ),
             ),
         ),
         Section(

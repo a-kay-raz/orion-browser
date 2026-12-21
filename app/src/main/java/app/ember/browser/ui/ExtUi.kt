@@ -11,12 +11,13 @@ import app.ember.browser.Tab
 import app.ember.browser.ext.ExtCompat
 import app.ember.browser.ext.ExtMeta
 import app.ember.browser.ext.Extensions
-import app.ember.browser.ext.WebExtPkg
 
 /** Shared One UI bottom sheets for managing, toggling, and preview-installing extensions. */
 object ExtUi {
 
     private const val MAX_IMPORT_BYTES = 2 * 1024 * 1024
+    private const val WEBEXT_UNSUPPORTED_MSG =
+        "WebExtensions are not supported. Osiris supports userscripts (.user.js) and userstyles (.user.css)."
 
     fun openManagerSheet(
         act: Activity,
@@ -27,9 +28,9 @@ object ExtUi {
         siteHost: String? = null,
     ) {
         val list = Extensions.list()
-        val sub = if (list.isEmpty()) "Experimental · browse 6 sources or import" else "Experimental · ${list.count { it.row.enabled }} of ${list.size} active"
+        val sub = if (list.isEmpty()) "Experimental · browse 4 sources or import" else "Experimental · ${list.count { it.row.enabled }} of ${list.size} active"
         val s = Sheet(act, "Extensions", sub)
-        s.option("Open Extension Store", "Six sources · scripts, styles & add-ons", R.drawable.ic_globe) {
+        s.option("Open Extension Store", "Four sources · scripts & styles", R.drawable.ic_globe) {
             onOpenStore(siteHost)
         }
         s.option("Import from device", "Pick a local .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
@@ -70,20 +71,6 @@ object ExtUi {
             Extensions.setIncognito(live.row.id, on)
             onChanged(live.row.id)
         }
-        if (live.kind == "webext") {
-            val (missing, errs) = Extensions.runtimeReport(live.row.id)
-            when {
-                missing.isNotEmpty() || errs.isNotEmpty() -> {
-                    val lines = buildList {
-                        if (missing.isNotEmpty()) add("Missing APIs called: ${missing.take(6).joinToString(", ")}" + if (missing.size > 6) " +${missing.size - 6}" else "")
-                        if (errs.isNotEmpty()) add("Runtime errors:\n• ${errs.take(3).joinToString("\n• ")}")
-                    }
-                    addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF59E0B.toInt()), lines.joinToString("\n"))
-                }
-                else -> addInfoRow(act, s, R.drawable.ic_check, compatColor(s, 0xFF2FBF71.toInt()),
-                    "Experimental WebExtension · no missing APIs or errors seen yet")
-            }
-        }
         if (live.warnings.isNotEmpty()) {
             addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), live.warnings.joinToString("\n"))
         }
@@ -104,17 +91,9 @@ object ExtUi {
         onImportClick: () -> Unit,
         onOpenStore: (siteHost: String?) -> Unit,
         onChanged: (reloadExtId: String?) -> Unit,
-        onOpenPopup: ((Extensions.LoadedExt) -> Unit)? = null,
     ) {
         val url = tab?.url ?: ""
         val cmds = if (tab != null) Extensions.menuCommands(tab.id) else emptyList()
-        val popupExts = if (onOpenPopup != null) {
-            Extensions.list().filter { ext ->
-                ext.row.enabled && ext.kind == "webext" &&
-                    (tab == null || !tab.incognito || ext.row.incognito) &&
-                    (!ext.webExt?.action?.defaultPopup.isNullOrBlank() || !ext.webExt?.optionsPage.isNullOrBlank())
-            }
-        } else emptyList()
         val matching = if (tab != null && url.startsWith("http")) {
             Extensions.list().filter { ext ->
                 (!tab.incognito || ext.row.incognito) &&
@@ -125,20 +104,11 @@ object ExtUi {
         val siteHost = tab?.takeIf { url.startsWith("http") }?.host?.removePrefix("www.")?.removePrefix("m.")?.takeIf { it.isNotBlank() }
         val titleHost = siteHost ?: "this page"
         val sub = when {
-            popupExts.isNotEmpty() -> "Experimental · ${popupExts.size} popup(s) · ${matching.count { it.row.enabled }} active"
             cmds.isNotEmpty() -> "Experimental · ${cmds.size} page command(s)"
             matching.isNotEmpty() -> "Experimental · ${matching.count { it.row.enabled }} active on $titleHost"
             else -> "Experimental · no scripts match $titleHost"
         }
         val s = Sheet(act, "Extensions", sub)
-        for (ext in popupExts) {
-            val badge = Extensions.actionBadge(ext.row.id).takeIf(String::isNotBlank)?.let { " [$it]" } ?: ""
-            val title = Extensions.actionTitle(ext.row.id, ext.webExt?.action?.defaultTitle ?: ext.row.name)
-            val subText = if (!ext.webExt?.action?.defaultPopup.isNullOrBlank()) "Open extension popup" else "Open extension options"
-            s.option("$title$badge", subText, R.drawable.ic_extensions) {
-                onOpenPopup?.invoke(ext)
-            }
-        }
         for (cmd in cmds) {
             s.option(cmd.label, cmd.extName, R.drawable.ic_extensions) {
                 Extensions.invokeMenuCommand(cmd)
@@ -152,7 +122,7 @@ object ExtUi {
         }
         s.option(
             if (siteHost != null) "Find scripts for $siteHost" else "Open Extension Store",
-            "All 6 stores in one page",
+            "All 4 stores in one page",
             R.drawable.ic_globe,
         ) {
             onOpenStore(siteHost)
@@ -309,14 +279,11 @@ object ExtUi {
                     "application/javascript",
                     "text/css",
                     "text/plain",
-                    "application/zip",
-                    "application/x-chrome-extension",
-                    "application/x-xpinstall",
                     "application/octet-stream",
                 ),
             )
 
-    /** Shared read -> prepareInstall -> install preview -> commit flow for local URIs (.user.js/.user.css/.crx/.xpi/.zip). */
+    /** Shared read -> prepareInstall -> install preview -> commit flow for local URIs (.user.js/.user.css). */
     fun importFromUri(
         act: Activity,
         io: java.util.concurrent.Executor,
@@ -326,7 +293,14 @@ object ExtUi {
         onInstalled: (Extensions.LoadedExt) -> Unit,
     ) {
         io.execute {
-            val picked = runCatching { readPickedBytes(act, uri) }
+            val pickedName = queryDisplayName(act, uri)
+            if (isUnsupportedPackageName(pickedName)) {
+                main.post {
+                    if (!act.isFinishing && !act.isDestroyed) onError(WEBEXT_UNSUPPORTED_MSG)
+                }
+                return@execute
+            }
+            val picked = runCatching { readPickedBytes(act, uri, pickedName) }
             picked.onFailure { err ->
                 main.post {
                     if (!act.isFinishing && !act.isDestroyed) {
@@ -336,20 +310,13 @@ object ExtUi {
                 return@execute
             }
             val (name, bytes) = picked.getOrThrow()
-            val isPkg = WebExtPkg.isPackageName(name) || looksLikeArchive(bytes)
-            if (isPkg) {
-                val res = runCatching { Extensions.preparePackageInstall(bytes, sourceUrl = null) }
+            if (looksLikeArchive(bytes)) {
                 main.post {
-                    if (act.isFinishing || act.isDestroyed) {
-                        res.getOrNull()?.let(Extensions::discardPackagePreview)
-                        return@post
-                    }
-                    res.onFailure { onError("Install failed: ${it.message ?: "invalid package"}") }
-                        .onSuccess { preview ->
-                            openPackagePreview(act, preview, io, main, onError, onInstalled)
-                        }
+                    if (!act.isFinishing && !act.isDestroyed) onError(WEBEXT_UNSUPPORTED_MSG)
                 }
-            } else {
+                return@execute
+            }
+            run {
                 if (bytes.size > MAX_IMPORT_BYTES) {
                     main.post {
                         if (!act.isFinishing && !act.isDestroyed) onError("Install failed: File exceeds 2 MB limit")
@@ -386,107 +353,26 @@ object ExtUi {
         }
     }
 
-    fun installPackageFromUrl(
-        act: Activity,
-        io: java.util.concurrent.Executor,
-        main: android.os.Handler,
-        url: String,
-        storeId: String? = null,
-        onError: (String) -> Unit,
-        onInstalled: (Extensions.LoadedExt) -> Unit,
-    ) {
-        io.execute {
-            val res = runCatching {
-                val bytes = Extensions.fetchPackageBytes(url)
-                Extensions.preparePackageInstall(bytes, sourceUrl = url, storeId = storeId)
-            }
-            main.post {
-                if (act.isFinishing || act.isDestroyed) {
-                    res.getOrNull()?.let(Extensions::discardPackagePreview)
-                    return@post
-                }
-                res.onFailure { onError("Install failed: ${it.message ?: "invalid package"}") }
-                    .onSuccess { preview ->
-                        openPackagePreview(act, preview, io, main, onError, onInstalled)
-                    }
-            }
-        }
-    }
-
-    private fun openPackagePreview(
-        act: Activity,
-        preview: Extensions.PackageInstallPreview,
-        io: java.util.concurrent.Executor,
-        main: android.os.Handler,
-        onError: (String) -> Unit,
-        onInstalled: (Extensions.LoadedExt) -> Unit,
-    ) {
-        when (val r = preview.result) {
-            is WebExtPkg.ParseResult.Rejected -> {
-                Extensions.discardPackagePreview(preview)
-                val s = Sheet(act, "Incompatible extension", r.name)
-                addInfoRow(
-                    act, s, R.drawable.ic_alert, compatColor(s, 0xFFE5534B.toInt()),
-                    "This extension cannot run on Android WebView:\n• " + r.reasons.joinToString("\n• "),
-                )
-                s.buttons(null, "Got it") {}
-                s.show()
-            }
-            is WebExtPkg.ParseResult.Accepted -> {
-                val m = r.manifest
-                val ver = m.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
-                val title = if (preview.existingId != null) "Update ${m.name}" else "Install ${m.name}"
-                val s = Sheet(act, title, "${ver}MV${m.manifestVersion} WebExtension · Experimental")
-                if (m.description.isNotBlank()) {
-                    addInfoRow(act, s, R.drawable.ic_info, s.col.soft, m.description)
-                }
-                r.compat?.let { addCompatRow(act, s, it) }
-                if (m.permissions.isNotEmpty()) {
-                    addInfoRow(act, s, R.drawable.ic_shield, s.col.accent, "Permissions:\n" + m.permissions.joinToString(" · "))
-                }
-                if (m.hostPermissions.isNotEmpty()) {
-                    addInfoRow(act, s, R.drawable.ic_globe, s.col.accent, "Site access:\n" + m.hostPermissions.take(4).joinToString(", "))
-                }
-                if (r.compat == null && r.warnings.isNotEmpty()) {
-                    addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), r.warnings.joinToString("\n"))
-                }
-                var committed = false
-                var allowIncognito = preview.existingId?.let { id -> Extensions.list().firstOrNull { it.row.id == id }?.row?.incognito } ?: false
-                s.check("Allow in Incognito", allowIncognito) { allowIncognito = it }
-                s.buttons("Cancel", if (preview.existingId != null) "Update" else "Install") {
-                    committed = true
-                    if ((io as? java.util.concurrent.ExecutorService)?.isShutdown != true) runCatching {
-                        io.execute {
-                            val saved = runCatching { Extensions.commitPackageInstall(preview, incognito = allowIncognito) }
-                            main.post {
-                                if (act.isFinishing || act.isDestroyed) return@post
-                                saved.onFailure { onError("Install failed: ${it.message ?: "error"}") }
-                                    .onSuccess { ext -> onInstalled(ext) }
-                            }
-                        }
-                    }
-                }
-                s.onClose {
-                    if (!committed && (io as? java.util.concurrent.ExecutorService)?.isShutdown != true) {
-                        runCatching { io.execute { Extensions.discardPackagePreview(preview) } }
-                    }
-                }
-                s.show()
-            }
-        }
-    }
-
     private fun looksLikeArchive(bytes: ByteArray): Boolean = bytes.size >= 4 && (
         (bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte()) ||
             (bytes[0] == 'C'.code.toByte() && bytes[1] == 'r'.code.toByte() && bytes[2] == '2'.code.toByte() && bytes[3] == '4'.code.toByte())
         )
 
-    private fun readPickedBytes(c: Context, uri: Uri): Pair<String, ByteArray> {
+    private fun isUnsupportedPackageName(name: String): Boolean {
+        val lower = name.trim().lowercase(java.util.Locale.US)
+        return lower.endsWith(".xpi") || lower.endsWith(".crx") || lower.endsWith(".zip")
+    }
+
+    private fun queryDisplayName(c: Context, uri: Uri): String {
         var displayName = uri.lastPathSegment ?: "extension"
         c.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cur ->
             if (cur.moveToFirst()) displayName = cur.getString(0) ?: displayName
         }
-        val maxBytes = WebExtPkg.MAX_ARCHIVE_BYTES
+        return displayName
+    }
+
+    private fun readPickedBytes(c: Context, uri: Uri, displayName: String = queryDisplayName(c, uri)): Pair<String, ByteArray> {
+        val maxBytes = MAX_IMPORT_BYTES
         val bytes = c.contentResolver.openInputStream(uri)?.use { inp ->
             val out = java.io.ByteArrayOutputStream()
             val buf = ByteArray(16 * 1024)

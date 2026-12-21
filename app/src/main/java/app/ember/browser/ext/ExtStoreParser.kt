@@ -11,8 +11,6 @@ object ExtStoreParser {
         USERSTYLES("userstyles", "UserStyles", 0xFF9B6BFF.toInt()),
         OPENUSERJS("openuserjs", "OpenUserJS", 0xFFF59E0B.toInt()),
         GITHUB("github", "GitHub", 0xFF38BDF8.toInt()),
-        AMO("amo", "Firefox Add-ons", 0xFFFF7139.toInt()),
-        CWS("cws", "Chrome Store", 0xFF4285F4.toInt()),
     }
 
     data class StoreItem(
@@ -25,8 +23,6 @@ object ExtStoreParser {
         val pageUrl: String,
         val installUrl: String?,
         val fullName: String = "",
-        val compatHint: String? = null, // "likely" | "partial" | "blocked"
-        val compatRank: Int = 2,        // 0 = likely, 1 = partial, 2 = unknown, 3 = blocked
     )
 
     data class ExtractResult(
@@ -58,109 +54,6 @@ object ExtStoreParser {
                 pageUrl = htmlUrl,
                 installUrl = null,
                 fullName = fullName,
-            )
-        }
-        return out
-    }
-
-    /** Parse Mozilla Add-ons (AMO) v5 search JSON into StoreItems with direct `.xpi` install URLs. */
-    fun parseAmoJson(json: String): List<StoreItem> {
-        val root = runCatching { WebExtPkg.MiniJson.parse(json) }.getOrNull() as? Map<*, *> ?: return emptyList()
-        val arr = root["results"] as? List<*> ?: return emptyList()
-        val out = ArrayList<StoreItem>(arr.size)
-        for (entry in arr) {
-            val o = entry as? Map<*, *> ?: continue
-            val name = pickLocalized(o["name"]).trim()
-            val pageUrl = (o["url"] as? String)?.trim().orEmpty()
-            if (name.isEmpty() || pageUrl.isEmpty()) continue
-            val summary = pickLocalized(o["summary"]).trim()
-            val authors = o["authors"] as? List<*>
-            val author = ((authors?.firstOrNull() as? Map<*, *>)?.get("name") as? String)?.trim().orEmpty()
-            val users = (o["average_daily_users"] as? Number)?.toLong() ?: 0L
-            val curVer = o["current_version"] as? Map<*, *>
-            val fileObj = curVer?.get("file") as? Map<*, *>
-            val xpiUrl = (fileObj?.get("url") as? String)?.trim()?.takeIf { it.startsWith("https://", true) }
-            val (compatHint, compatRank) = classifyAmoFile(fileObj)
-            out += StoreItem(
-                store = StoreKey.AMO,
-                title = name,
-                description = summary,
-                author = author,
-                meta = if (users > 0) "${formatCount(users)} users" else "",
-                badge = "XPI",
-                pageUrl = pageUrl,
-                installUrl = xpiUrl,
-                compatHint = compatHint,
-                compatRank = compatRank,
-            )
-        }
-        // Most likely to work first, keeping AMO's user-count order inside each bucket.
-        return out.sortedBy { it.compatRank }
-    }
-
-    private fun classifyAmoFile(fileObj: Map<*, *>?): Pair<String?, Int> {
-        if (fileObj == null) return null to 2
-        val rawPerms = (fileObj["permissions"] as? List<*>) ?: return null to 2
-        val perms = rawPerms.mapNotNull { it as? String }.filter { "://" !in it && it != "<all_urls>" }
-        val size = (fileObj["size"] as? Number)?.toLong() ?: 0L
-        val hasUnsupported = perms.any { it in WebExtPkg.UNSUPPORTED_PERMS || it == "devtools" }
-        return when {
-            hasUnsupported || size > WebExtPkg.MAX_ARCHIVE_BYTES -> "blocked" to 3
-            perms.any { it in WebExtPkg.PARTIAL_PERMS } -> "partial" to 1
-            else -> "likely" to 0
-        }
-    }
-
-    private fun pickLocalized(raw: Any?): String = when (raw) {
-        is String -> raw
-        is Map<*, *> -> (raw["en-US"] as? String)?.takeIf(String::isNotBlank)
-            ?: raw.values.firstNotNullOfOrNull { (it as? String)?.takeIf(String::isNotBlank) }.orEmpty()
-        else -> ""
-    }
-
-    /** Extract the 32-char extension ID from a Chrome Web Store detail URL. */
-    fun extractCwsId(url: String): String? {
-        val m = Regex("""chromewebstore\.google\.com/detail/(?:[^/]+/)?([a-p]{32})(?:[/?#]|$)""", RegexOption.IGNORE_CASE)
-            .find(url)
-        return m?.groupValues?.get(1)?.lowercase()
-    }
-
-    /** Direct CRX3 download endpoint for a Chrome Web Store extension ID. */
-    fun cwsCrxDownloadUrl(extId: String): String =
-        "https://clients2.google.com/service/update2/crx?response=redirect&prodversion=134.0&acceptformat=crx3&x=id%3D${extId}%26installsource%3Dondemand%26uc"
-
-    /** Parse Chrome Web Store SSR HTML (`/category/extensions` or `/search/<q>`) into StoreItems with direct CRX3 install URLs. */
-    fun parseCwsHtml(html: String, limit: Int = 25): List<StoreItem> {
-        val parts = html.split("data-item-id=\"")
-        if (parts.size <= 1) return emptyList()
-        val idRe = Regex("""^([a-p]{32})"""", RegexOption.IGNORE_CASE)
-        val hrefRe = Regex("""href="\./(detail/[^"]+)"""")
-        val titleRe = Regex("""<(?:h2[^>]*class="CiI2if"|p[^>]*class="GzKZcb")[^>]*>([^<]+)</(?:h2|p)>""")
-        val descRe = Regex("""<p[^>]*class="(?:g3IrHd|Uufqmb)"[^>]*>([^<]+)</p>""")
-        val authorRe = Regex("""<span[^>]*class="cJI8ee[^"]*"[^>]*>([^<]+)</span>""")
-        val ratingRe = Regex("""<span[^>]*class="Vq0ZA"[^>]*>([\d.]+)</span>""")
-        val seen = HashSet<String>()
-        val out = ArrayList<StoreItem>(limit.coerceAtMost(parts.size))
-        for (i in 1 until parts.size) {
-            if (out.size >= limit) break
-            val seg = parts[i].let { if (it.length > 7000) it.substring(0, 7000) else it }
-            val extId = idRe.find(seg)?.groupValues?.get(1)?.lowercase() ?: continue
-            if (!seen.add(extId)) continue
-            val title = titleRe.find(seg)?.groupValues?.get(1)?.let(::decodeHtml)?.trim().orEmpty()
-            if (title.isEmpty()) continue
-            val relHref = hrefRe.find(seg)?.groupValues?.get(1) ?: "detail/$extId"
-            val desc = descRe.find(seg)?.groupValues?.get(1)?.let(::decodeHtml)?.trim().orEmpty()
-            val author = authorRe.find(seg)?.groupValues?.get(1)?.let(::decodeHtml)?.trim()?.trimEnd('/').orEmpty()
-            val rating = ratingRe.find(seg)?.groupValues?.get(1)?.trim().orEmpty()
-            out += StoreItem(
-                store = StoreKey.CWS,
-                title = title,
-                description = desc,
-                author = author,
-                meta = if (rating.isNotEmpty()) "$rating ★" else "",
-                badge = "CRX",
-                pageUrl = "https://chromewebstore.google.com/$relHref",
-                installUrl = cwsCrxDownloadUrl(extId),
             )
         }
         return out
@@ -231,8 +124,6 @@ object ExtStoreParser {
         StoreKey.USERSTYLES to setOf("userstyles.world"),
         StoreKey.OPENUSERJS to setOf("openuserjs.org"),
         StoreKey.GITHUB to setOf("github.com", "raw.githubusercontent.com", "gist.github.com"),
-        StoreKey.AMO to setOf("addons.mozilla.org", "addons.cdn.mozilla.net"),
-        StoreKey.CWS to setOf("chromewebstore.google.com", "clients2.google.com", "clients2.googleusercontent.com"),
     )
 
     fun isAllowedStoreUrl(store: StoreKey, rawUrl: String?): Boolean {
@@ -312,8 +203,6 @@ object ExtStoreParser {
         StoreKey.USERSTYLES -> USERSTYLES_JS
         StoreKey.OPENUSERJS -> OPENUSERJS_JS
         StoreKey.GITHUB -> ""
-        StoreKey.AMO -> ""
-        StoreKey.CWS -> ""
     }
 
     private fun decodeHtml(s: String): String = s
