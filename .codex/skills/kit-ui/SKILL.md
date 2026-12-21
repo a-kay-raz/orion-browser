@@ -28,7 +28,7 @@ description: Builds OSIRIS app UI in the approved One UI 9.5 "live pill" languag
 
 - `Island.kt` — bottom pill (faces: IDLE, MINI, MEDIA, DOWNLOAD, FLASH, ASK, FIND, ADDRESS, SHIELD, ACTIONS), gestures, `( )` brackets, loading border.
 - `Wallet.kt` — stacked tab cards, pull-to-spread, swipe-to-close, long-press reorder, tab pinning, and **Saved** read-later shelf.
-- `Peek.kt` — bottom-anchored floating link preview and extension popup sheet.
+- `Peek.kt` — bottom-anchored floating link preview sheet.
 - `Kit.kt` — shared typography, colors, `OSwitch`, `Sheet` bottom sheets, Paper grain, `Kit.glyph`.
 - `Motion.kt` — `View.spring()` and `Haptics`.
 - `FunkyText.kt` — animated Unbounded pill titles.
@@ -37,7 +37,7 @@ description: Builds OSIRIS app UI in the approved One UI 9.5 "live pill" languag
 - `SettingsScreen.kt` — grouped One UI-style settings.
 - `ListScreen.kt` — bookmarks and tree-structured history.
 - `DownloadsScreen.kt` — downloads grid with image previews.
-- `ExtStoreScreen.kt` — 6-store extension browser and "Not Baked" experimental gate.
+- `ExtStoreScreen.kt` — 4-store extension browser and "Not Baked" experimental gate.
 - `Changelog.kt` — categorized "What's new" update sheet.
 - Quick actions = `Face.ACTIONS` grid (hold the pill), built from `BrowserActivity.actions()`.
 
@@ -53,6 +53,6 @@ description: Builds OSIRIS app UI in the approved One UI 9.5 "live pill" languag
 ## Don't use for
 
 - Page scripts, cosmetic filtering, HTTPS-first, or adblock → `webview-adblock` skill.
-- Extension runtime, DNR, or userscript/WebExtension behavior → `osiris-extensions` skill.
+- Extension runtime or userscript/userstyle behavior → `osiris-extensions` skill.
 - Build, signing, or release problems → `osiris-build` skill.
 - Generic web CSS/UI advice (Tailwind, shadcn, CSS easing tables) — does not transfer to Android Views / `DynamicAnimation`.

@@ -67,9 +67,9 @@ The pill sits in thumb reach and adapts to whatever you're doing: idle title, se
 - **Hardened internals:** Strict URL/QR/store scheme validation, bounded stream readers, WAL-safe SQLite transactions, and atomic filter-list writes.
 
 ### Extensions *(Experimental)*
-OSIRIS includes an experimental extension runtime supporting userscripts (`.user.js`), userstyles (`.user.css` with Stylus & `@-moz-document`), and WebExtension packages (`.xpi` / `.crx`) with `declarativeNetRequest`, background host, and a unified 6-store browser with compatibility ranking.
+OSIRIS includes an experimental extension runtime supporting userscripts (`.user.js`) and userstyles (`.user.css` with Stylus & `@-moz-document`) with a unified 4-store browser (Greasy Fork, UserStyles, OpenUserJS, GitHub).
 
-Because WebExtension support is still actively evolving, the Extensions store sits behind a **"Not Baked"** screen with a quick toggle when you want to experiment.
+Because extension support is still actively evolving, the Extensions store sits behind a **"Not Baked"** screen with a quick toggle when you want to experiment.
 
 ## Install
 
@@ -124,13 +124,13 @@ app/src/main/java/app/ember/browser/
   Updater.kt             GitHub Releases checker, digest & cert verifier
   adblock/               JNI bridge to adblock-rust
   data/                  SQLite DB (WAL), bookmarks, history & preferences
-  ext/                   experimental userscript, userstyle & WebExtension runtime
+  ext/                   experimental userscript & userstyle runtime
   ui/
     Island.kt            the bottom pill and all its morphing faces
     Wallet.kt            stacked tab cards, pinning & saved shelf
-    Peek.kt              floating link preview & extension popup sheet
+    Peek.kt              floating link preview sheet
     Changelog.kt         categorized "What's new" update sheet
-    ExtStoreScreen.kt    6-store extension browser & Not Baked gate
+    ExtStoreScreen.kt    4-store extension browser & Not Baked gate
     SettingsScreen.kt    grouped One UI-style settings
     ListScreen.kt        bookmarks & tree history
     DownloadsScreen.kt   downloads grid with image previews

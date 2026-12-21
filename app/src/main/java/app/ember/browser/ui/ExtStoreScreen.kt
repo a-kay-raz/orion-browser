@@ -43,16 +43,15 @@ import app.ember.browser.ext.ExtStoreParser
 import app.ember.browser.ext.ExtStoreParser.StoreItem
 import app.ember.browser.ext.ExtStoreParser.StoreKey
 import app.ember.browser.ext.Extensions
-import app.ember.browser.ext.WebExtPkg
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Osiris Extension Store: unifies Greasy Fork, UserStyles, OpenUserJS, GitHub, Firefox Add-ons
- * and Chrome Web Store into clean One UI store cards with instant 6-store search, direct
- * .user.js/.user.css install, and a 1-tap switch to each store's live WebView whenever needed.
+ * Osiris Extension Store: unifies Greasy Fork, UserStyles, OpenUserJS, and GitHub into clean
+ * One UI store cards with instant 4-store search, direct .user.js/.user.css install, and a
+ * 1-tap switch to each store's live WebView whenever needed.
  */
 @SuppressLint("SetJavaScriptEnabled")
 class ExtStoreScreen(
@@ -64,7 +63,7 @@ class ExtStoreScreen(
 
     private companion object {
         const val TAB_ALL = 0
-        val STORES = StoreKey.values() // 0..5 -> tabs 1..6
+        val STORES = StoreKey.values() // 0..3 -> tabs 1..4
         val STORE_COUNT = STORES.size
         val TAB_INSTALLED = STORE_COUNT + 1
         const val REQ_IMPORT = 10
@@ -433,7 +432,7 @@ class ExtStoreScreen(
         gate.addView(
             Kit.text(
                 this,
-                "Userscripts, styles and WebExtensions are still being cooked. Turn it on below if you want to try the experimental screen.",
+                "Userscripts and userstyles are still being cooked. Turn it on below if you want to try the experimental screen.",
                 13.5f, c.soft, Kit.REGULAR, lines = 3,
             ).apply {
                 gravity = Gravity.CENTER
@@ -665,45 +664,6 @@ class ExtStoreScreen(
                 storeStatus[3] = if (body != null) "ok" else "error"
                 storeProgress[3] = 100
                 updateStoreViewsUi(3)
-            }
-        }
-
-        // Store 4 (Firefox Add-ons / AMO): direct public v5 REST JSON search with 1-tap .xpi install
-        val amoPageUrl = urlFor(StoreKey.AMO, q, site)
-        storeUrls[4] = amoPageUrl
-        if (webMode[4]) storeViews[4]?.loadUrl(amoPageUrl)
-        runIo {
-            val apiUrl = if (q.isNotEmpty()) {
-                "https://addons.mozilla.org/api/v5/addons/search/?q=${Uri.encode(q)}&type=extension&page_size=40&sort=users"
-            } else {
-                "https://addons.mozilla.org/api/v5/addons/search/?type=extension&page_size=40&sort=users"
-            }
-            val body = fetchHttpsText(apiUrl, "application/json")
-            val parsed = if (body != null) ExtStoreParser.parseAmoJson(body) else emptyList()
-            main.post {
-                if (gen != searchGen.get()) return@post
-                storeLoading[4] = false
-                storeItems[4] = parsed
-                storeStatus[4] = if (body != null) "ok" else "error"
-                storeProgress[4] = 100
-                updateStoreViewsUi(4)
-            }
-        }
-
-        // Store 5 (Chrome Web Store): SSR HTML cards with direct CRX3 install + live WebView fallback
-        val cwsUrl = urlFor(StoreKey.CWS, q, site)
-        storeUrls[5] = cwsUrl
-        if (webMode[5]) storeViews[5]?.loadUrl(cwsUrl)
-        runIo {
-            val body = fetchHttpsText(cwsUrl, "text/html,application/xhtml+xml", desktopUa = true)
-            val parsed = if (body != null) ExtStoreParser.parseCwsHtml(body) else emptyList()
-            main.post {
-                if (gen != searchGen.get()) return@post
-                storeLoading[5] = false
-                storeItems[5] = parsed
-                storeStatus[5] = if (body != null) "ok" else "error"
-                storeProgress[5] = 100
-                updateStoreViewsUi(5)
             }
         }
 
@@ -948,23 +908,13 @@ class ExtStoreScreen(
                     if (req.isForMainFrame && !u.startsWith("https://", ignoreCase = true)) {
                         return true
                     }
-                    if (req.isForMainFrame && (ExtMeta.isUserScriptUrl(u) || WebExtPkg.isPackageName(u))) {
+                    if (req.isForMainFrame && ExtMeta.isUserScriptUrl(u)) {
                         if (ExtStoreParser.isAllowedStoreUrl(STORES[idx], u)) {
                             (act as? BrowserActivity)?.installExtensionFromStore(u)
                         } else {
                             toast("Blocked untrusted extension link")
                         }
                         return true
-                    }
-                    if (req.isForMainFrame && STORES[idx] == StoreKey.CWS) {
-                        val cwsId = ExtStoreParser.extractCwsId(u)
-                        if (cwsId != null) {
-                            val crxUrl = ExtStoreParser.cwsCrxDownloadUrl(cwsId)
-                            Sheet(act, "Chrome Web Store Extension", "ID: $cwsId\nInstall directly via CRX3 package or browse the store page?")
-                                .buttons("Browse Page", "Install CRX") {
-                                    (act as? BrowserActivity)?.installExtensionFromStore(crxUrl, isPackage = true, storeId = cwsId)
-                                }.show()
-                        }
                     }
                     return false
                 }
@@ -993,13 +943,11 @@ class ExtStoreScreen(
             }
             setDownloadListener { url, _, cd, mime, _ ->
                 val guessed = FileNames.guess(url, cd, mime)
-                val pkgUrl = WebExtPkg.isPackageName(url) || WebExtPkg.isPackageName(guessed) ||
-                    mime.equals("application/x-chrome-extension", true) || mime.equals("application/x-xpinstall", true)
                 if (url.startsWith("https://", ignoreCase = true) &&
-                    (ExtMeta.isUserScriptUrl(url) || pkgUrl ||
+                    (ExtMeta.isUserScriptUrl(url) ||
                         guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
                 ) {
-                    (act as? BrowserActivity)?.installExtensionFromStore(url, isPackage = pkgUrl)
+                    (act as? BrowserActivity)?.installExtensionFromStore(url)
                 }
             }
         }
@@ -1153,23 +1101,6 @@ class ExtStoreScreen(
             },
             LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(6f) },
         )
-        when (item.compatHint) {
-            "likely", "partial", "blocked" -> {
-                val (label, rawCol) = when (item.compatHint) {
-                    "likely" -> "Likely" to 0xFF2FBF71.toInt()
-                    "partial" -> "Partial" to 0xFFF59E0B.toInt()
-                    else -> "Won't work" to 0xFFE5534B.toInt()
-                }
-                val ink = readable(rawCol)
-                metaRow.addView(
-                    Kit.text(this, label, 10.5f, ink, Kit.BOLD).apply {
-                        background = rounded((ink and 0x00FFFFFF) or 0x22000000, dp(10f))
-                        setPadding(dpi(8f), dpi(3f), dpi(8f), dpi(3f))
-                    },
-                    LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(6f) },
-                )
-            }
-        }
         metaRow.addView(View(this), LinearLayout.LayoutParams(0, 1, 1f))
         if (item.meta.isNotEmpty()) {
             metaRow.addView(Kit.text(this, item.meta, 11.5f, c.soft, Kit.MEDIUM))
@@ -1225,17 +1156,8 @@ class ExtStoreScreen(
             else -> "Get Script"
         }
         val okInk = readable(0xFF2FBF71.toInt())
-        val isBlocked = existing == null && item.compatHint == "blocked"
-        val installBg = when {
-            existing != null -> (okInk and 0x00FFFFFF) or 0x26000000
-            isBlocked -> c.raised
-            else -> c.accent
-        }
-        val installFg = when {
-            existing != null -> okInk
-            isBlocked -> c.soft
-            else -> c.onAccent
-        }
+        val installBg = if (existing != null) (okInk and 0x00FFFFFF) or 0x26000000 else c.accent
+        val installFg = if (existing != null) okInk else c.onAccent
 
         val installBtn = Kit.text(this, actionLabel, 12.5f, installFg, Kit.BOLD).apply {
             gravity = Gravity.CENTER
@@ -1510,7 +1432,7 @@ class ExtStoreScreen(
             emptyCard.addView(
                 Kit.text(
                     this,
-                    "Search six sources for userscripts and userstyles, or import a .user.js, .user.css, .crx or .xpi file from this device.",
+                    "Search four sources for userscripts and userstyles, or import a .user.js or .user.css file from this device.",
                     13.5f, c.soft, lines = 4,
                 ).apply {
                     gravity = Gravity.CENTER
@@ -1594,10 +1516,9 @@ class ExtStoreScreen(
         installedCol.addView(moreRow)
     }
 
-    /** Icon + colour for the three kinds of extension the browser can run. */
+    /** Icon + colour for the two kinds of extension the browser can run. */
     private fun kindStyle(kind: String): Pair<Int, Int> = when (kind) {
         "userstyle" -> R.drawable.ic_palette to 0xFF9B6BFF.toInt()
-        "webext" -> R.drawable.ic_globe to 0xFF38BDF8.toInt()
         else -> R.drawable.ic_file to 0xFF2FBF71.toInt()
     }
 
@@ -1630,15 +1551,9 @@ class ExtStoreScreen(
     }
 
     private fun findMatchingInstalled(item: StoreItem, list: List<Extensions.LoadedExt>): Extensions.LoadedExt? {
-        val wantPkg = item.badge == "XPI" || item.badge == "CRX" ||
-            (item.installUrl != null && app.ember.browser.ext.WebExtPkg.isPackageName(item.installUrl))
         val wantCss = item.badge == "CSS" || (item.installUrl?.endsWith(".user.css", true) == true)
         return list.firstOrNull { ext ->
-            val kindOk = when {
-                wantPkg -> ext.kind == "webext"
-                wantCss -> ext.kind == "userstyle"
-                else -> ext.kind == "userscript"
-            }
+            val kindOk = if (wantCss) ext.kind == "userstyle" else ext.kind == "userscript"
             if (!kindOk) false
             else (item.installUrl != null && ext.row.sourceUrl == item.installUrl) ||
                 ext.row.sourceUrl == item.pageUrl ||
@@ -1650,7 +1565,7 @@ class ExtStoreScreen(
         StoreKey.GREASYFORK -> url.contains("/scripts") && !url.contains("/code/") && !Regex("/scripts/\\d+").containsMatchIn(url)
         StoreKey.USERSTYLES -> !url.contains("/style/") && !url.contains("/api/")
         StoreKey.OPENUSERJS -> !url.contains("/scripts/") && !url.contains("/install/")
-        StoreKey.GITHUB, StoreKey.AMO, StoreKey.CWS -> false
+        StoreKey.GITHUB -> false
     }
 
     private fun installedLabel(): String {
@@ -1667,8 +1582,6 @@ class ExtStoreScreen(
         StoreKey.USERSTYLES -> if (q.isNotEmpty()) "https://userstyles.world/search?q=${Uri.encode(q)}" else "https://userstyles.world/explore"
         StoreKey.OPENUSERJS -> if (q.isNotEmpty()) "https://openuserjs.org/?q=${Uri.encode(q)}" else "https://openuserjs.org/"
         StoreKey.GITHUB -> if (q.isNotEmpty()) "https://github.com/search?q=${Uri.encode("$q userscript")}&type=repositories" else "https://github.com/search?q=userscript&type=repositories"
-        StoreKey.AMO -> if (q.isNotEmpty()) "https://addons.mozilla.org/en-US/firefox/search/?q=${Uri.encode(q)}&type=extension" else "https://addons.mozilla.org/en-US/firefox/extensions/"
-        StoreKey.CWS -> if (q.isNotEmpty()) "https://chromewebstore.google.com/search/${Uri.encode(q)}?itemTypes=EXTENSION" else "https://chromewebstore.google.com/category/extensions"
     }
 
     private fun fetchHttpsText(url: String, accept: String, mobileUa: Boolean = false, desktopUa: Boolean = false): String? = runCatching {
@@ -1739,17 +1652,17 @@ class ExtStoreScreen(
 
     /** Plain-language guide to the store: sources, badges, preview + permissions, managing installed. */
     private fun showHelpSheet() {
-        val s = Sheet(act, "Extension Store", "Experimental · six sources in one search")
-        s.add(helpRow(R.drawable.ic_globe, 0xFF38BDF8.toInt(), "Six sources, one search",
-            "Greasy Fork, UserStyles.world, OpenUserJS, GitHub, Firefox Add-ons and Chrome Web Store — all searched together. Pick a store tab to focus it, or switch between Cards and Web."))
+        val s = Sheet(act, "Extension Store", "Experimental · four sources in one search")
+        s.add(helpRow(R.drawable.ic_globe, 0xFF38BDF8.toInt(), "Four sources, one search",
+            "Greasy Fork, UserStyles.world, OpenUserJS and GitHub — all searched together. Pick a store tab to focus it, or switch between Cards and Web."))
         s.add(helpRow(R.drawable.ic_file, 0xFF2FBF71.toInt(), "What the badges mean",
-            "JS = userscript, CSS = userstyle, XPI = Firefox add-on, CRX = Chrome extension. On GitHub the badge is the repo's main language — Get Script finds the .user.js or .user.css inside."))
+            "JS = userscript, CSS = userstyle. On GitHub the badge is the repo's main language — Get Script finds the .user.js or .user.css inside."))
         s.add(helpRow(R.drawable.ic_shield, 0xFF9B6BFF.toInt(), "Compatibility check before install",
-            "Experimental: Install downloads the file, scans its manifest and JS APIs, and previews Works / Partial / Won't work with missing APIs and permissions before saving. Nothing runs until you confirm."))
+            "Experimental: Install downloads the file, scans its metadata and capabilities, and previews Works / Partial / Won't work before saving. Nothing runs until you confirm."))
         s.add(helpRow(R.drawable.ic_alert, 0xFFF59E0B.toInt(), "Check what it can access",
             "Scripts run on the pages they match. Prefer well-known authors and read the preview — only continue if its permissions fit the job."))
         s.add(helpRow(R.drawable.ic_settings, 0xFF8E8E93.toInt(), "Manage anytime, privately",
-            "Installed lists everything on this phone. Toggle off/on to update open tabs, or tap for runtime missing-API reports and removal. Files stay local (no account or sync) and off in Incognito unless allowed."))
+            "Installed lists everything on this phone. Toggle off/on to update open tabs, or tap for details and removal. Files stay local (no account or sync) and off in Incognito unless allowed."))
         s.option("Hide extensions screen", "Go back to the Not Baked page", R.drawable.ic_eye_off) {
             app.ember.browser.data.Prefs.extensionsEnabled = false
             applyExtensionsGate(animate = true)
@@ -1777,11 +1690,7 @@ class ExtStoreScreen(
         return row
     }
 
-    private fun shortTabLabel(s: StoreKey): String = when (s) {
-        StoreKey.AMO -> "Firefox"
-        StoreKey.CWS -> "Chrome"
-        else -> s.label
-    }
+    private fun shortTabLabel(s: StoreKey): String = s.label
 
     private fun makeTabChip(label: String, dotColor: Int?, onClick: () -> Unit): ChipUi {
         val box = LinearLayout(this).apply {

@@ -1,6 +1,6 @@
 ---
 name: webview-adblock
-description: Works on OSIRIS WebView page scripts, adblock engine, and network/security hooks — cosmetic filtering, scriptlets/resources, JNI bridge, HTTPS-first/HTTP fallback, SSL errors, Incognito isolation, and reader/paper page injection. Use when touching assets/*.js, PageScripts.kt, adblock/Adblock.kt, rust/adblock-jni/, or when a page is blank, blocked, or leaking state. Don't use for app UI (use kit-ui) or extension runtime/DNR logic (use osiris-extensions).
+description: Works on OSIRIS WebView page scripts, adblock engine, and network/security hooks — cosmetic filtering, scriptlets/resources, JNI bridge, HTTPS-first/HTTP fallback, SSL errors, Incognito isolation, and reader/paper page injection. Use when touching assets/*.js, PageScripts.kt, adblock/Adblock.kt, rust/adblock-jni/, or when a page is blank, blocked, or leaking state. Don't use for app UI (use kit-ui) or extension runtime logic (use osiris-extensions).
 ---
 
 # OSIRIS WebView + Adblock
@@ -9,7 +9,7 @@ description: Works on OSIRIS WebView page scripts, adblock engine, and network/s
 
 `BrowserActivity.kt` owns tabs and WebView lifecycle; `PageScripts.kt` injects document-start scripts; `app/src/main/assets/` holds `cosmetic.js`, `media.js`, `scroll.js`, `focus.js`, `reader.js`, `paper.js`, and `home.html`; `adblock/Adblock.kt` downloads/compiles filter lists (atomic writes) and calls `adblock-rust` (`engine-v1.dat` cache in `filesDir`) through panic/exception-hardened JNI in `rust/adblock-jni/`.
 
-Read repo `AGENTS.md` ("Adblock resources", "Gotchas", and bottom-bar/keyboard notes) before changing behavior. If a change touches userscripts, userstyles, or MV3 WebExtension `declarativeNetRequest`, load `osiris-extensions` too.
+Read repo `AGENTS.md` ("Adblock resources", "Gotchas", and bottom-bar/keyboard notes) before changing behavior. If a change touches userscripts or userstyles, load `osiris-extensions` too.
 
 ## Non-negotiable rules
 
