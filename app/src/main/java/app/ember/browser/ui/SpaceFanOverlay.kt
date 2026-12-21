@@ -45,7 +45,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
     private var dragStartRawY: Float = 0f
     private var hitRadius: Float = ctx.dp(36f)
     private val orbSizePx: Float = ctx.dp(46f)
-    private val gapPx: Float = ctx.dp(14f)
+    private val gapPx: Float = ctx.dp(18f)
 
     init {
         visibility = GONE
@@ -79,7 +79,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
 
         val dark = Kit.night(context)
         val col = Kit.Colors(context)
-        scrim.setBackgroundColor(if (dark) 0x80000000.toInt() else 0x4D000000.toInt())
+        scrim.setBackgroundColor(if (dark) 0xA6000000.toInt() else 0x66000000.toInt())
         scrim.animate().cancel()
         scrim.alpha = 0f
         scrim.animate().alpha(1f).setDuration(160).start()
@@ -150,11 +150,13 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
                 }
             }
             val sizeInt = orbSizePx.toInt()
-            addView(orb, LayoutParams(sizeInt, sizeInt))
             val c = centers[i]
-            orb.x = c.x - orbSizePx / 2f
-            orb.y = c.y - orbSizePx / 2f
-            // Bloom smoothly out from the pill's center.
+            val lp = LayoutParams(sizeInt, sizeInt).apply {
+                leftMargin = (c.x - orbSizePx / 2f).toInt()
+                topMargin = (c.y - orbSizePx / 2f).toInt()
+            }
+            addView(orb, lp)
+            // Bloom smoothly out from the pill's center using translation relative to laid-out margins.
             orb.translationX = originX - c.x
             orb.translationY = originY - c.y
             orb.scaleX = 0.2f
@@ -169,7 +171,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
         }
         orbViews = views
 
-        // Position preview pill neatly above the highest orb row.
+        // Position preview pill neatly above the highest orb row using layout margins.
         val topOrbY = centers.minOfOrNull { it.y - orbSizePx / 2f } ?: (anchorBottomY - orbSizePx)
         previewPill.alpha = 0f
         updatePreviewText(null)
@@ -177,8 +179,10 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
             if (!showing) return@post
             val pw = previewPill.width.toFloat()
             val ph = previewPill.height.toFloat()
-            previewPill.x = ((w - pw) / 2f).coerceAtLeast(context.dp(16f))
-            previewPill.y = (topOrbY - ph - context.dp(16f)).coerceAtLeast(context.dp(48f))
+            val lp = previewPill.layoutParams as LayoutParams
+            lp.leftMargin = ((w - pw) / 2f).coerceAtLeast(context.dp(16f)).toInt()
+            lp.topMargin = (topOrbY - ph - context.dp(16f)).coerceAtLeast(context.dp(48f)).toInt()
+            previewPill.layoutParams = lp
             previewPill.spring(Spring.ALPHA, 1f, 450f, 1f)
         }
 
@@ -212,7 +216,9 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
         val w = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
         previewPill.post {
             if (!showing) return@post
-            previewPill.x = ((w - previewPill.width) / 2f).coerceAtLeast(context.dp(16f))
+            val lp = previewPill.layoutParams as LayoutParams
+            lp.leftMargin = ((w - previewPill.width) / 2f).coerceAtLeast(context.dp(16f)).toInt()
+            previewPill.layoutParams = lp
         }
     }
 

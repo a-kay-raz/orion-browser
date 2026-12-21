@@ -1193,22 +1193,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (activeSpaceId == nextId) return
         activeSpaceId = nextId
         Prefs.activeSpaceId = activeSpaceId
-        val spTabs = spaceTabs(activeSpaceId)
-        val sel = spTabs.maxByOrNull { it.lastUsed }
-        if (sel != null) {
-            current = sel
-        } else {
-            val t = openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false, load = false)
-            current = t
+        if (spaceTabs(activeSpaceId).isEmpty()) {
+            openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false, load = false)
         }
+        // Leave `current` untouched so walletDismissed()/walletPick() calls select() and detaches the old WebView.
         refreshWalletSpaceDeck()
     }
     override fun walletAddSpace() { openCreateSpaceSheet() }
     override fun walletEditSpace(id: String) { openEditSpaceSheet(spaceById(id)) }
+    override fun walletManageSpaces() { openManageSpacesSheet() }
     private fun refreshWalletSpaceDeck() {
         if (!wallet.showing) return
         val spTabs = spaceTabs(activeSpaceId)
-        val selId = current?.takeIf { it.spaceId == activeSpaceId }?.id ?: spTabs.lastOrNull()?.id ?: -1L
+        val selId = current?.takeIf { it.spaceId == activeSpaceId }?.id
+            ?: spTabs.maxByOrNull { it.lastUsed }?.id ?: -1L
         wallet.setTabs(spTabs.map { cardInfo(it) }, selId, spaceChipInfos(), activeSpaceId)
     }
     override fun walletCloseAll() {
@@ -1980,10 +1978,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             })
         }
 
-        s.option("Create space", null, R.drawable.ic_plus) {
+        s.buttons("Cancel", "Create") {
             if (spaces.size >= Spaces.MAX_SPACES) {
                 island.flash("Limit of ${Spaces.MAX_SPACES} spaces reached")
-                return@option
+                return@buttons
             }
             val sp = Space(
                 id = generateSpaceId(),
@@ -2006,6 +2004,32 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 if (wallet.showing) refreshWalletSpaceDeck() else updateIsland()
                 island.flash("Created ${sp.name}")
             }
+        }
+        s.show()
+    }
+
+    private fun openManageSpacesSheet() {
+        val s = Sheet(this, "Manage spaces", "Tap a space to rename, recolor, or delete")
+        spaces.forEach { sp ->
+            val count = tabs.count { it.spaceId == sp.id }
+            val sub = buildString {
+                append(if (count == 1) "1 tab" else "$count tabs")
+                if (sp.id == Spaces.DEFAULT_ID) append(" · Default")
+                else if (sp.isolated) append(" · Isolated cookies")
+            }
+            s.option(
+                label = sp.name,
+                sub = sub,
+                icon = if (sp.isolated) R.drawable.ic_shield else R.drawable.ic_tabs,
+                iconBg = sp.color,
+                selected = sp.id == activeSpaceId,
+                iconTint = if (Kit.luminance(sp.color) > 0.56) 0xFF111113.toInt() else android.graphics.Color.WHITE,
+            ) {
+                openEditSpaceSheet(sp)
+            }
+        }
+        s.option("New space", "Add another workspace", R.drawable.ic_plus) {
+            openCreateSpaceSheet()
         }
         s.show()
     }
@@ -2060,20 +2084,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             setPadding(dp(16), dp(2), dp(16), dp(8))
         })
 
-        s.option("Save changes", null, R.drawable.ic_check) {
+        if (Spaces.canDelete(sp.id)) {
+            s.option(
+                label = "Delete space",
+                sub = if (sp.isolated) "Closes its tabs & wipes its cookies" else "Closes its tabs",
+                icon = R.drawable.ic_trash,
+                iconTint = 0xFFFF453A.toInt(),
+            ) {
+                val sub = if (sp.isolated) "Its tabs close and its isolated cookies/storage are deleted." else "Tabs in ${sp.name} will close. History moves to ${spaceById(Spaces.DEFAULT_ID).name}."
+                // Use a Sheet instead of island.ask so confirmation stays visible above Wallet.
+                Sheet(this, "Delete ${sp.name}?", sub)
+                    .buttons("Cancel", "Delete") { deleteSpace(sp) }
+                    .show()
+            }
+        }
+        s.buttons("Cancel", "Save") {
             val updated = sp.copy(name = Spaces.sanitizeName(nameInput.text.toString()), color = chosenColor)
             spaces = Spaces.sanitizeSpaces(spaces.map { if (it.id == sp.id) updated else it })
             saveSpaces()
             if (wallet.showing) refreshWalletSpaceDeck() else updateIsland()
             island.flash("Updated ${updated.name}")
-        }
-        if (Spaces.canDelete(sp.id)) {
-            s.option("Delete space", if (sp.isolated) "Closes its tabs & wipes its cookies" else "Closes its tabs", R.drawable.ic_trash) {
-                val sub = if (sp.isolated) "Its tabs close and its isolated cookies/storage are deleted." else "Tabs in ${sp.name} will close. History moves to ${spaceById(Spaces.DEFAULT_ID).name}."
-                island.ask("🗑", "Delete ${sp.name}?", sub, "Cancel", "Delete") { ok ->
-                    if (ok) deleteSpace(sp)
-                }
-            }
         }
         s.show()
     }
@@ -2102,24 +2132,27 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); sc.onDestroy() }
             t.screen = null
         }
-        // 3. Delete the isolated profile ONLY after every WebView on it has been destroyed.
-        if (profileToDelete != null && multiProfileOk) {
-            runCatching {
-                val store = ProfileStore.getInstance()
-                if (store.getProfile(profileToDelete) != null) store.deleteProfile(profileToDelete)
-            }
-        }
-        // 4. Remap history rows back to "default" so no orphaned space_id remains.
-        runIo { Db.remapHistorySpace(sp.id, Spaces.DEFAULT_ID) }
-        // 5. Remove Space and pick a valid active Space + current tab.
+        // 3. Remove Space and pick a valid active Space + current tab (before orphan sweep).
         val remaining = spaces.filter { it.id != sp.id }
         spaces = Spaces.sanitizeSpaces(remaining)
         activeSpaceId = Spaces.nextActiveAfterDelete(activeSpaceId, sp.id, spaces)
         saveSpaces()
+        // 4. Delete the isolated profile ONLY after every WebView on it has been destroyed;
+        // retry shortly in case Chromium hasn't released the profile handle synchronously.
+        if (profileToDelete != null && multiProfileOk) {
+            runCatching {
+                val store = ProfileStore.getInstance()
+                if (store.getProfile(profileToDelete) != null) store.deleteProfile(profileToDelete)
+            }.onFailure { err ->
+                android.util.Log.w("OSIRIS", "Deferred deleteProfile($profileToDelete): ${err.message}")
+            }
+            main.postDelayed({ sweepOrphanSpaceProfiles() }, 500)
+        }
+        // 5. Remap history rows back to "default" so no orphaned space_id remains.
+        runIo { Db.remapHistorySpace(sp.id, Spaces.DEFAULT_ID) }
         if (current == null || current !in tabs) {
             val target = spaceTabs(activeSpaceId).maxByOrNull { it.lastUsed }
                 ?: openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false)
-            current = target
             if (!wallet.showing) select(target)
         }
         saveTabs()
@@ -2144,7 +2177,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         saveTabs()
         if (rebuild && t === current && t.internal == null) {
             val w = ensureWebView(t, loadUrl = true)
-            webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+            if (w.parent == null) webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
             w.onResume()
         }
         updateIsland()
