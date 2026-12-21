@@ -21,8 +21,8 @@ object WebExtPkg {
     // _locales push file counts past 1,000), while still bounding zip-bomb disk
     // use. The archive cap is lower because the package is held in RAM to unpack.
     const val MAX_ARCHIVE_BYTES = 64 * 1024 * 1024
-    const val MAX_UNPACKED_BYTES = 128 * 1024 * 1024
-    const val MAX_SINGLE_FILE_BYTES = 32 * 1024 * 1024
+    const val MAX_UNPACKED_BYTES = 256 * 1024 * 1024
+    const val MAX_SINGLE_FILE_BYTES = 64 * 1024 * 1024
     const val MAX_FILE_COUNT = 5_000
     private const val MAX_CRX_HEADER_BYTES = 2 * 1024 * 1024
 
@@ -171,7 +171,7 @@ object WebExtPkg {
      */
     fun stripCrxHeader(bytes: ByteArray): ByteArray {
         if (bytes.size < 4) throw IllegalArgumentException("Package is too small")
-        if (bytes.size > MAX_ARCHIVE_BYTES) throw SecurityException("Package exceeds ${MAX_ARCHIVE_BYTES / (1024 * 1024)} MB limit")
+        if (bytes.size > MAX_ARCHIVE_BYTES) throw SecurityException("Package exceeds ${MAX_ARCHIVE_BYTES / (1024 * 1024)} MB limit (${bytes.size / (1024 * 1024)} MB)")
 
         // Raw ZIP / XPI
         if (bytes[0] == 0x50.toByte() && bytes[1] == 0x4B.toByte() &&

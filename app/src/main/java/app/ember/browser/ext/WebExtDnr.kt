@@ -17,7 +17,7 @@ object WebExtDnr {
     // silently kept only the first ruleset(s). Indexing below keeps evaluation fast.
     const val MAX_RULES_PER_EXT = 60_000
     // Aligned with WebExtPkg single-file cap; big rulesets pass 4 MB and were silently skipped.
-    internal const val MAX_JSON_BYTES = 32 * 1024 * 1024
+    internal const val MAX_JSON_BYTES = 64 * 1024 * 1024
 
     enum class ActionType { BLOCK, ALLOW, ALLOW_ALL, REDIRECT, UPGRADE_SCHEME, MODIFY_HEADERS }
 
@@ -52,6 +52,9 @@ object WebExtDnr {
         val indexHost: String? = null,
         val requestHeaderOps: List<HeaderOp> = emptyList(),
         val responseHeaderOps: List<HeaderOp> = emptyList(),
+        /** Longest literal run of the urlFilter: cheap pre-check before regex (most
+         *  generic rules die here instead of regex-scanning every request). */
+        val requiredLiteral: String? = null,
     )
 
     /** Rules bucketed so a request only regex-checks plausible candidates, not all 30k. */
@@ -72,21 +75,28 @@ object WebExtDnr {
                 }
             }
         }
-        fun candidates(reqHost: String, initHost: String?): List<Rule> {
-            val out = LinkedHashSet<Rule>(always)
+        /** Always-bucket first (no copy), then host buckets deduped by identity.
+         *  Copying the always bucket into a LinkedHashSet per request was the
+         *  hot spot with uBO Lite-scale rulesets (tens of thousands of rules). */
+        fun forEachCandidate(reqHost: String, initHost: String?, fn: (Rule) -> Boolean) {
+            for (r in always) if (!fn(r)) return
+            val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Rule, Boolean>())
             var h: String? = reqHost
             while (h != null) {
-                byRequestHost[h]?.let { out.addAll(it) }
+                byRequestHost[h]?.let { bucket ->
+                    for (r in bucket) if (seen.add(r) && !fn(r)) return
+                }
                 val dot = h.indexOf('.')
                 h = if (dot < 0) null else h.substring(dot + 1).takeIf { it.contains('.') }
             }
             var i: String? = initHost
             while (i != null) {
-                byInitiatorHost[i]?.let { out.addAll(it) }
+                byInitiatorHost[i]?.let { bucket ->
+                    for (r in bucket) if (seen.add(r) && !fn(r)) return
+                }
                 val dot = i.indexOf('.')
                 i = if (dot < 0) null else i.substring(dot + 1).takeIf { it.contains('.') }
             }
-            return out.toList()
         }
     }
 
@@ -165,7 +175,8 @@ object WebExtDnr {
 
             val compiledRegex = when {
                 !regexFilter.isNullOrEmpty() -> compileSafeRegex(regexFilter, caseSensitive) ?: continue
-                !urlFilter.isNullOrEmpty() -> compileUrlFilter(urlFilter, caseSensitive)
+                !urlFilter.isNullOrEmpty() ->
+                    runCatching { compileUrlFilter(urlFilter, caseSensitive) }.getOrNull() ?: continue
                 else -> null
             }
 
@@ -180,6 +191,10 @@ object WebExtDnr {
             val exclReqMethods = strSet(cond["excludedRequestMethods"])
             fun intSet(v: Any?): Set<Int> =
                 (v as? List<*>)?.mapNotNull { (it as? Number)?.toInt() }?.toSet().orEmpty()
+            val requiredLiteral = urlFilter?.let { f ->
+                f.split('*', '^', '|').maxByOrNull { it.length }
+                    ?.takeIf { it.length >= 4 }?.lowercase(Locale.US)
+            }
             val indexHost = urlFilter?.takeIf { it.startsWith("||") }?.let { f ->
                 val host = f.substring(2).takeWhile { it !in "^/*:|" }.lowercase(Locale.US)
                 host.takeIf { it.contains('.') && '*' !in it }
@@ -209,6 +224,7 @@ object WebExtDnr {
                 indexHost = indexHost,
                 requestHeaderOps = headerOps(actMap["requestHeaders"]),
                 responseHeaderOps = headerOps(actMap["responseHeaders"]),
+                requiredLiteral = requiredLiteral,
             )
         }
         return out
@@ -239,8 +255,17 @@ object WebExtDnr {
         val isThirdParty = initHost != null && !sameSite(reqHost, initHost)
 
         var best: Rule? = null
-        for (r in index.candidates(reqHost, initHost)) {
-            if (!matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId)) continue
+        val urlLower = requestUrl.lowercase(Locale.US)
+        // Hard budget: a pathological ruleset must never stall page load. On
+        // expiry the best decision found so far wins; the request proceeds.
+        val deadline = System.nanoTime() + 40_000_000L
+        var checked = 0
+        index.forEachCandidate(reqHost, initHost) { r ->
+            if ((++checked and 0xFF) == 0 && System.nanoTime() > deadline) return@forEachCandidate false
+            if (r.requiredLiteral != null && r.requiredLiteral !in urlLower) return@forEachCandidate true
+            if (!matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId)) {
+                return@forEachCandidate true
+            }
             val prev = best
             if (prev == null ||
                 r.priority > prev.priority ||
@@ -248,6 +273,7 @@ object WebExtDnr {
             ) {
                 best = r
             }
+            true
         }
         val win = best ?: return Decision.None
         return when (win.action) {
@@ -394,8 +420,12 @@ object WebExtDnr {
         constructor(inner: CharSequence, timeoutMs: Long, isTimeout: Boolean) :
             this(inner, System.nanoTime() + timeoutMs * 1_000_000L)
         override val length: Int get() = inner.length
+        private var accesses = 0
         override fun get(index: Int): Char {
-            if (System.nanoTime() > deadline) throw IllegalStateException("Regex timeout")
+            // nanoTime() per char made every regex match crawl; sample instead.
+            if ((++accesses and 0x3F) == 0 && System.nanoTime() > deadline) {
+                throw IllegalStateException("Regex timeout")
+            }
             return inner[index]
         }
         override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =

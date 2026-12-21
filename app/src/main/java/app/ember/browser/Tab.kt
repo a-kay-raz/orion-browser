@@ -24,6 +24,9 @@ class Tab(
     val parentId: Long? = null,
 ) {
     var webView: WebView? = null
+    /** Renderer crash timestamps (loop guard) and extension kill-switch for this tab. */
+    val rendererCrashes = ArrayDeque<Long>()
+    var noExtensions = false
     /** Kept at the front of the deck; "close all" leaves it. */
     var pinned = false
     /** Stable across restarts (ids are not): names this tab's saved preview. */

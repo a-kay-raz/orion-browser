@@ -231,13 +231,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         Adblock.onEngineChanged = { refreshScriptlets() }
         app.ember.browser.ext.Extensions.onDocStartStorageChanged = { extId, incognito ->
             runOnUiThread {
-                // WebExtensions register content scripts dynamically (scripting API):
-                // a full re-attach rebuilds isolated + MAIN world bundles and listeners.
-                if (app.ember.browser.ext.Extensions.list().any { it.row.id == extId && it.kind == "webext" }) {
-                    app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)
-                } else {
-                    app.ember.browser.ext.Extensions.refreshStorageScripts(extId, incognito, tabs, docStartScripts)
-                }
+                // WebExtensions register content scripts dynamically (scripting API).
+                // Handler-only swap: a full re-attach rebuilt every bundle/listener
+                // on the main thread mid-page-load (uBO Lite register storm = hang).
+                app.ember.browser.ext.Extensions.refreshStorageScripts(extId, incognito, tabs, docStartScripts)
             }
         }
         app.ember.browser.ext.Extensions.onOpenTabRequest = { url, active ->
@@ -2685,7 +2682,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
             if (req.isForMainFrame) req.url?.toString()?.let { t.mainNavUrl = it }
-            app.ember.browser.ext.Extensions.intercept(req, t.incognito)?.let { return it }
+            // Extension stages must never crash/hang page load: any failure
+            // falls through to the next stage / the original request.
+            runCatching { app.ember.browser.ext.Extensions.intercept(req, t.incognito) }
+                .getOrNull()?.let { return it }
             var dnrAllow = false
             when (val dnr = app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito, t.id)) {
                 is app.ember.browser.ext.Extensions.DnrOutcome.Response -> return dnr.resp
@@ -2693,7 +2693,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 app.ember.browser.ext.Extensions.DnrOutcome.Allow -> dnrAllow = true
                 app.ember.browser.ext.Extensions.DnrOutcome.None -> Unit
             }
-            when (val wr = app.ember.browser.ext.Extensions.interceptWebRequest(req, t.pageUrl, t.incognito, t.id)) {
+            when (val wr = runCatching {
+                app.ember.browser.ext.Extensions.interceptWebRequest(req, t.pageUrl, t.incognito, t.id)
+            }.getOrDefault(app.ember.browser.ext.Extensions.DnrOutcome.None)) {
                 is app.ember.browser.ext.Extensions.DnrOutcome.Response -> return wr.resp
                 app.ember.browser.ext.Extensions.DnrOutcome.Allow -> dnrAllow = true
                 app.ember.browser.ext.Extensions.DnrOutcome.None -> Unit
@@ -2732,6 +2734,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
+            // Crash-loop guard: repeated renderer deaths (heavy extension bundle
+            // OOM) must not reload the same page forever. Third crash in a
+            // minute reloads this tab without extensions.
+            val nowMs = System.currentTimeMillis()
+            t.rendererCrashes.addLast(nowMs)
+            while (t.rendererCrashes.isNotEmpty() && nowMs - t.rendererCrashes.first() > 60_000L) {
+                t.rendererCrashes.removeFirst()
+            }
+            if (t.rendererCrashes.size >= 3 && !t.noExtensions) {
+                t.noExtensions = true
+                island.flash("Page crashed repeatedly — reloading without extensions")
+            }
             scriptletHandles.remove(view)
             amoledHandles.remove(view)
             app.ember.browser.ext.Extensions.detach(view)

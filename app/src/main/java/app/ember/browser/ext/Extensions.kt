@@ -215,6 +215,9 @@ object Extensions {
     private val dnrStaticCache = ConcurrentHashMap<String, List<WebExtDnr.Rule>>()
     /** chrome.declarativeNetRequest session rules (memory only, per extension). */
     private val dnrSessionRules = ConcurrentHashMap<String, JSONArray>()
+    /** Parsed dynamic/session rules keyed by JSON hash: refreshDnrRules runs on
+     *  every updateDynamicRules call and re-parsing was pure waste. */
+    private val dnrDynamicCache = ConcurrentHashMap<String, Pair<Int, List<WebExtDnr.Rule>>>()
     /** Recent DNR matches for getMatchedRules: extId -> JSON entries, newest last. */
     private val dnrMatched = ConcurrentHashMap<String, MutableList<JSONObject>>()
     private val bgStartupFired = ConcurrentHashMap.newKeySet<String>()
@@ -276,6 +279,11 @@ object Extensions {
     fun actionBadge(extId: String): String = wxActionBadges[extId].orEmpty()
     fun actionTitle(extId: String, fallback: String): String = wxActionTitles[extId]?.takeIf(String::isNotBlank) ?: fallback
     private val compilingStylus = ConcurrentHashMap.newKeySet<String>()
+    /** Built content bundles: attach() runs on the main thread per tab and on
+     *  every scripting register refresh; rebuilding shim+script files from
+     *  disk each time froze the UI with uBO Lite-scale script sets. Key
+     *  includes the registered-scripts hash, so re-registering rebuilds. */
+    private val bundleCache = ConcurrentHashMap<String, String>()
 
     fun init(c: Context) {
         if (::appCtx.isInitialized) return
@@ -371,6 +379,7 @@ object Extensions {
         if (rs.isEmpty()) return emptyList()
         val enabled = dnrEnabledIds(ext).toSet()
         val key = ext.row.id + "|" + ext.row.version + "|" + enabled.sorted().joinToString(",")
+        dnrStaticCache.keys.removeIf { it.startsWith(ext.row.id + "|") && it != key }
         return dnrStaticCache.getOrPut(key) {
             WebExtDnr.loadRulesForExtension(
                 ext.row.id, File(File(extRoot, ext.row.id), "pkg"),
@@ -382,17 +391,44 @@ object Extensions {
     private fun dnrDynamicRules(ext: LoadedExt): JSONArray =
         readWxState(ext.row.id).optJSONArray("dnrDynamic") ?: JSONArray()
 
-    /** Rebuild the live DNR index: enabled static rulesets + dynamic + session rules. */
+    private val dnrRefreshExec = java.util.concurrent.Executors.newSingleThreadExecutor { r ->
+        Thread(r, "dnr-refresh").apply { isDaemon = true }
+    }
+    private val dnrRefreshPending = java.util.concurrent.atomic.AtomicBoolean(false)
+    private val dnrRefreshAgain = java.util.concurrent.atomic.AtomicBoolean(false)
+
+    /** Rebuild the live DNR index off the main thread, coalesced: parsing
+     *  uBO Lite-scale rulesets (60k rules + regex compile) on the UI thread
+     *  at app start / toggle froze or crashed the app. Until the first build
+     *  lands, requests simply see no DNR rules (built-in adblock still runs). */
     fun refreshDnrRules() {
+        if (!dnrRefreshPending.compareAndSet(false, true)) {
+            dnrRefreshAgain.set(true)
+            return
+        }
+        dnrRefreshExec.execute {
+            try {
+                do {
+                    dnrRefreshAgain.set(false)
+                    runCatching { refreshDnrRulesNow() }
+                } while (dnrRefreshAgain.get())
+            } finally {
+                dnrRefreshPending.set(false)
+                if (dnrRefreshAgain.get()) refreshDnrRules()
+            }
+        }
+    }
+
+    private fun refreshDnrRulesNow() {
         val normal = ArrayList<WebExtDnr.Rule>()
         val incog = ArrayList<WebExtDnr.Rule>()
         for (ext in loadedList) {
             if (!ext.row.enabled || ext.kind != "webext") continue
             val rules = ArrayList<WebExtDnr.Rule>()
             rules += dnrStaticRules(ext)
-            rules += WebExtDnr.parseRulesJson(ext.row.id, dnrDynamicRules(ext).toString(), 30_000, "_dynamic")
+            rules += parsedDnrJson(ext.row.id, dnrDynamicRules(ext), 30_000, "_dynamic")
             dnrSessionRules[ext.row.id]?.let {
-                rules += WebExtDnr.parseRulesJson(ext.row.id, it.toString(), 5_000, "_session")
+                rules += parsedDnrJson(ext.row.id, it, 5_000, "_session")
             }
             normal += rules
             if (ext.row.incognito) incog += rules
@@ -401,7 +437,20 @@ object Extensions {
         dnrRulesIncog = WebExtDnr.IndexedRules(incog)
     }
 
+    private fun parsedDnrJson(extId: String, arr: JSONArray, max: Int, rulesetId: String): List<WebExtDnr.Rule> {
+        if (arr.length() == 0) return emptyList()
+        val text = arr.toString()
+        val key = "$extId|$rulesetId"
+        val hash = text.hashCode()
+        dnrDynamicCache[key]?.let { if (it.first == hash) return it.second }
+        val parsed = WebExtDnr.parseRulesJson(extId, text, max, rulesetId)
+        dnrDynamicCache[key] = hash to parsed
+        return parsed
+    }
+
     private fun recordDnrMatch(extId: String, ruleId: Int, rulesetId: String, tabId: Long) {
+        val perms = byId[extId]?.webExt?.permissions.orEmpty()
+        if ("declarativeNetRequestFeedback" !in perms) return
         val list = dnrMatched.getOrPut(extId) { java.util.Collections.synchronizedList(ArrayList()) }
         synchronized(list) {
             list += JSONObject()
@@ -654,6 +703,7 @@ object Extensions {
         respOverrides: List<Triple<String, String?, Boolean>> = emptyList(),
         incognito: Boolean = false,
     ): WebResourceResponse? = runCatching {
+        if (!method.equals("GET", true) && !method.equals("HEAD", true)) return@runCatching null
         var curUrl = url
         var curMethod = method.uppercase(Locale.US).ifEmpty { "GET" }
         val headers = ExtMeta.sanitizeRequestHeaders(reqHeaders)
@@ -666,6 +716,7 @@ object Extensions {
             val host = u.host ?: return@runCatching null
             val pinned = resolveVerifiedIps(host).first()
             val conn = openPinnedConnection(u, pinned, 8_000, 12_000)
+            var handedOff = false
             try {
                 conn.requestMethod = curMethod
                 for ((k, v) in headers) runCatching { conn.setRequestProperty(k, v) }
@@ -687,8 +738,10 @@ object Extensions {
                     curUrl = next
                     continue
                 }
-                val bytes = if (curMethod == "HEAD") ByteArray(0)
-                    else readBounded(runCatching { conn.inputStream }.getOrNull() ?: conn.errorStream, 32 * 1024 * 1024)
+                if (conn.contentLengthLong > 64L * 1024 * 1024) return@runCatching null
+                val bodyStream: java.io.InputStream = if (curMethod == "HEAD") ByteArrayInputStream(ByteArray(0))
+                    else (runCatching { conn.inputStream }.getOrNull() ?: conn.errorStream
+                        ?: ByteArrayInputStream(ByteArray(0)))
                 val ct = conn.contentType.orEmpty()
                 val mime = ct.substringBefore(';').trim().ifEmpty { mimeForPath(u.path ?: "").first }
                 val charset = ct.substringAfter("charset=", "").substringBefore(';').trim()
@@ -705,12 +758,21 @@ object Extensions {
                 }
                 respHeaders = applyHeaderOps(respHeaders, respOverrides)
                 val reason = conn.responseMessage?.takeIf(String::isNotBlank) ?: "OK"
+                // Stream the body: buffering up to 32 MB per proxied subresource
+                // (several in parallel) was an OOM/stall path. The wrapper owns
+                // the connection and disconnects when WebView closes the stream.
+                val streaming = object : java.io.FilterInputStream(bodyStream) {
+                    override fun close() {
+                        runCatching { super.close() }
+                        runCatching { conn.disconnect() }
+                    }
+                }
+                handedOff = true
                 return@runCatching WebResourceResponse(
-                    mime, charset, code.coerceAtLeast(100), reason, respHeaders,
-                    ByteArrayInputStream(bytes),
+                    mime, charset, code.coerceAtLeast(100), reason, respHeaders, streaming,
                 )
             } finally {
-                runCatching { conn.disconnect() }
+                if (!handedOff) runCatching { conn.disconnect() }
             }
         }
         null
@@ -2135,7 +2197,8 @@ object Extensions {
 
     fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
         // Pre-read extension bundles and storage outside `lock` so I/O never stalls other tabs/detach.
-        val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
+        val active = if (tab.noExtensions) emptyList()
+            else loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
         val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
         val useIso = isIsolatedWorldSupported()
         val isoExts = if (active.isNotEmpty() && webMsgOk && useIso) active.filter { !it.runsInPageWorld } else emptyList()
@@ -2221,6 +2284,8 @@ object Extensions {
     }
 
     fun onPageStarted(tab: Tab) {
+        val host = hostOf(tab.url)
+        dnrSessionAllow.removeIf { it.startsWith("${tab.id}|") && it != "${tab.id}|$host" }
         menus[tab.id]?.let { list -> synchronized(list) { list.clear() } }
         notifyTabEvent(tab, "loading")
     }
@@ -2313,6 +2378,28 @@ object Extensions {
                 val st = attached[w] ?: return@forEach
                 if (useIso && !ext.runsInPageWorld) {
                     st.isoHandles.remove(ext.row.id)?.let { runCatching { it.remove() } }
+                    // MAIN-world entries ride the shared page handle: swap it too,
+                    // keeping other extensions' page scripts intact.
+                    if (ext.kind == "webext" && docStartSupported) {
+                        val mainJs = buildWebExtContentBundle(ext, worldFilter = "MAIN", includeApiShim = false)
+                        val pageExts = loadedList.filter {
+                            it.row.enabled && (!t.incognito || it.row.incognito) && it.runsInPageWorld
+                        }
+                        val specs = pageExts.mapNotNull { buildSpec(it, t.incognito) }
+                        if (mainJs != null || specs.isNotEmpty()) {
+                            st.pageHandle?.let { runCatching { it.remove() } }
+                            val js = buildString {
+                                if (specs.isNotEmpty()) {
+                                    append(ExtMeta.buildScriptBundle(PAGE_BRIDGE, deleteFromWindow = true, specs = specs))
+                                    append('\n')
+                                }
+                                if (mainJs != null) append(mainJs)
+                            }
+                            st.pageHandle = runCatching {
+                                WebViewCompat.addDocumentStartJavaScript(w, js, setOf("*"))
+                            }.getOrNull()
+                        }
+                    }
                     val world = st.isolatedWorlds[ext.row.id]?.first
                         ?: WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
                     val js = if (ext.kind == "webext") {
@@ -2392,11 +2479,15 @@ object Extensions {
     }
 
     /** Evaluate MV3 `declarativeNetRequest` rules (static + dynamic + session). */
-    fun interceptDnr(req: WebResourceRequest, pageUrl: String?, incognito: Boolean, tabId: Long = -1L): DnrOutcome {
+    fun interceptDnr(req: WebResourceRequest, pageUrl: String?, incognito: Boolean, tabId: Long = -1L): DnrOutcome =
+        runCatching { interceptDnrInner(req, pageUrl, incognito, tabId) }.getOrDefault(DnrOutcome.None)
+
+    private fun interceptDnrInner(req: WebResourceRequest, pageUrl: String?, incognito: Boolean, tabId: Long): DnrOutcome {
         val rules = if (incognito) dnrRulesIncog else dnrRulesNormal
         if (rules.all.isEmpty()) return DnrOutcome.None
         val urlStr = req.url?.toString() ?: return DnrOutcome.None
         if (!urlStr.startsWith("http://", true) && !urlStr.startsWith("https://", true)) return DnrOutcome.None
+        if (!req.isForMainFrame && isAdblockSessionAllowed(tabId, pageUrl)) return DnrOutcome.Allow
         val resType = guessDnrResourceType(req, urlStr)
         return when (val d = WebExtDnr.evaluate(rules, urlStr, pageUrl, resType, req.method, tabId.toInt())) {
             is WebExtDnr.Decision.None -> DnrOutcome.None
@@ -2431,11 +2522,15 @@ object Extensions {
             }
             is WebExtDnr.Decision.Block -> {
                 recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
-                DnrOutcome.Response(emptyResp(204, "Blocked by Extension"))
+                // Main frame is never blocked (same rule as built-in adblock):
+                // a generic rule matching the page itself blanked the website.
+                if (req.isForMainFrame) DnrOutcome.None
+                else DnrOutcome.Response(emptyResp(204, "Blocked by Extension"))
             }
             is WebExtDnr.Decision.Redirect -> {
                 recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
-                serveLocalDnrRedirect(d.extId, d.targetUrl, pageUrl, incognito)
+                if (req.isForMainFrame) DnrOutcome.None
+                else serveLocalDnrRedirect(d.extId, d.targetUrl, pageUrl, incognito)
                     ?.let { DnrOutcome.Response(it) }
                     ?: if (!req.isForMainFrame &&
                         (d.targetUrl.startsWith("https://", true) || d.targetUrl.startsWith("http://", true))
@@ -3279,7 +3374,9 @@ object Extensions {
             "wx.scripting.register", "wx.scripting.update" -> if (ext.kind == "webext") {
                 rpcIo.execute {
                     val scripts = args.optJSONArray("scripts") ?: JSONArray()
+                    var changed = true
                     updateWxState(ext.row.id) { st ->
+                        val before = st.optJSONArray("registeredScripts")?.toString()
                         val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
                         val byIdMap = LinkedHashMap<String, JSONObject>()
                         for (i in 0 until cur.length()) {
@@ -3300,9 +3397,11 @@ object Extensions {
                                 byIdMap[id] = sc
                             }
                         }
-                        st.put("registeredScripts", JSONArray(byIdMap.values.toList()))
+                        val after = JSONArray(byIdMap.values.toList())
+                        changed = after.toString() != before
+                        st.put("registeredScripts", after)
                     }
-                    scheduleDocStartRefresh(ext.row.id, incognito)
+                    if (changed) scheduleDocStartRefresh(ext.row.id, incognito)
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 }
             } else replyErr(replyProxy, callId, "Not a WebExtension")
@@ -3755,9 +3854,13 @@ object Extensions {
         includeApiShim: Boolean,
     ): String? {
         val m = ext.webExt ?: return null
+        val registeredArr = registeredScripts(ext)
+        val cacheKey = ext.row.id + "|" + ext.row.version + "|" + worldFilter + "|" +
+            includeApiShim + "|" + registeredArr.toString().hashCode()
+        bundleCache[cacheKey]?.let { return it }
         // Manifest content_scripts plus dynamically registered ones (scripting API;
         // uBO Lite registers all of its cosmetic/scriptlet scripts this way).
-        val registered = registeredScripts(ext).let { arr ->
+        val registered = registeredArr.let { arr ->
             (0 until arr.length()).mapNotNull { i ->
                 val sc = arr.optJSONObject(i) ?: return@mapNotNull null
                 fun sList(k: String) = sc.optJSONArray(k)?.let { a ->
@@ -3805,7 +3908,7 @@ object Extensions {
         if (entries.isEmpty()) return null
         val manifestFile = File(pkgDir, "manifest.json")
         val manifestText = if (manifestFile.isFile) manifestFile.readText().trimStart('\uFEFF') else "{}"
-        return WebExtShim.buildContentScriptBundle(
+        val built = WebExtShim.buildContentScriptBundle(
             bridgeName = ISOLATED_BRIDGE,
             extId = ext.row.id,
             secret = ext.secret,
@@ -3814,6 +3917,9 @@ object Extensions {
             entries = entries,
             includeApiShim = includeApiShim,
         )
+        if (bundleCache.size > 64) bundleCache.clear()
+        bundleCache[cacheKey] = built
+        return built
     }
 
     private fun replyErr(proxy: JavaScriptReplyProxy, callId: Long, err: String) {
@@ -4052,6 +4158,9 @@ object Extensions {
             for (pinned in candidates) {
                 val conn = openPinnedConnection(u, pinned, connectTimeoutMs = 10_000, readTimeoutMs = 15_000)
                 conn.setRequestProperty("User-Agent", "OSIRIS-Extensions")
+                // Identity: no transparent gzip, so counted bytes are the
+                // package bytes themselves (a gzipped XPI counted decompressed).
+                conn.setRequestProperty("Accept-Encoding", "identity")
                 try {
                     val code = conn.responseCode
                     if (code in setOf(301, 302, 303, 307, 308)) {
@@ -4061,7 +4170,9 @@ object Extensions {
                     }
                     if (code !in 200..299) throw IllegalStateException("HTTP $code for $curUrl")
                     val declared = conn.contentLengthLong
-                    if (declared > maxBytes) throw SecurityException("Download exceeds ${maxBytes / (1024 * 1024)} MB limit")
+                    if (declared > maxBytes) throw SecurityException(
+                        "Download exceeds ${maxBytes / (1024 * 1024)} MB limit (${declared / (1024 * 1024)} MB from $host)",
+                    )
                     val bytes = readBounded(conn.inputStream, maxBytes)
                     if (expectedSha256 != null) {
                         val got = ExtMeta.sha256Hex(bytes)
