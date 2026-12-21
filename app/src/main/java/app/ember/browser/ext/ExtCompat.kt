@@ -1,13 +1,8 @@
 package app.ember.browser.ext
 
-import java.io.File
-
 /**
- * Static compatibility checker for WebExtensions and userscripts/userstyles.
+ * Static compatibility checker for userscripts and userstyles.
  * Pure Kotlin/JDK (no Android runtime calls) so it stays fast and JVM unit-testable.
- *
- * The capability tables mirror what [WebExtShim] actually implements today — including
- * honest distinction between working APIs and stubbed/no-op methods.
  */
 object ExtCompat {
 
@@ -25,72 +20,7 @@ object ExtCompat {
         val notes: List<String> = emptyList(),
     )
 
-    private const val MAX_SCAN_FILE_BYTES = 512 * 1024
-    private const val MAX_SCAN_FILES = 25
-
-    /** Working or stubbed members currently exposed on `chrome.*` / `browser.*` by [WebExtShim]. */
-    val SHIMMED_APIS: Map<String, Set<String>> = mapOf(
-        "runtime" to setOf(
-            "id", "lastError", "getURL", "getManifest", "setUninstallURL", "openOptionsPage",
-            "sendMessage", "connect", "onMessage", "onConnect", "onInstalled", "onStartup",
-        ),
-        "storage" to setOf("local", "sync", "session", "onChanged"),
-        "tabs" to setOf(
-            "query", "create", "update", "reload", "remove",
-            "executeScript", "insertCSS", "removeCSS", "sendMessage",
-            "onUpdated", "onActivated", "onRemoved",
-        ),
-        "action" to setOf("setBadgeText", "setBadgeBackgroundColor", "setTitle", "setIcon", "onClicked"),
-        "browserAction" to setOf("setBadgeText", "setBadgeBackgroundColor", "setTitle", "setIcon", "onClicked"),
-        "alarms" to setOf("create", "get", "getAll", "clear", "clearAll", "onAlarm"),
-        "permissions" to setOf("contains", "getAll", "request", "remove", "onAdded", "onRemoved"),
-        "commands" to setOf("getAll", "onCommand"),
-        "contextMenus" to setOf("create", "update", "remove", "removeAll", "onClicked"),
-        "fontSettings" to setOf("getFontList"),
-        "windows" to setOf("getCurrent", "getLastFocused", "create", "update"),
-        "scripting" to setOf("executeScript", "insertCSS", "removeCSS"),
-        "i18n" to setOf("getMessage", "getUILanguage"),
-        "extension" to setOf("getURL", "isAllowedFileSchemeAccess", "isAllowedIncognitoAccess"),
-    )
-
-    /** Shimmed members that are currently no-ops or incomplete stubs inside [WebExtShim]. */
-    val PARTIAL_APIS: Set<String> = setOf(
-        "runtime.openOptionsPage",
-        "tabs.update", "tabs.reload", "tabs.remove",
-        "tabs.executeScript", "tabs.insertCSS", "tabs.removeCSS",
-        "scripting.executeScript", "scripting.insertCSS", "scripting.removeCSS",
-        "contextMenus.create", "contextMenus.update", "contextMenus.remove", "contextMenus.removeAll",
-        "commands.getAll",
-        "permissions.remove",
-        "windows.update",
-        "alarms.create",
-    )
-
-    /** Namespaces known to be WebExtension APIs (so bare `chrome.cookies` accesses are caught too). */
-    private val KNOWN_NAMESPACES: Set<String> = SHIMMED_APIS.keys + setOf(
-        "webRequest", "declarativeNetRequest", "cookies", "proxy", "debugger",
-        "nativeMessaging", "identity", "offscreen", "sidePanel", "devtools",
-        "downloads", "history", "bookmarks", "sessions", "idle", "privacy",
-        "management", "topSites", "omnibox", "tabCapture", "desktopCapture",
-        "userScripts", "webNavigation", "notifications", "pageAction", "clipboard",
-        "browsingData", "search", "tts",
-    )
-
-    private val API_CALL_RE = Regex("""\b(?:chrome|browser)\.([a-zA-Z_][a-zA-Z0-9_]*)(?:\.([a-zA-Z_][a-zA-Z0-9_]*))?""")
     private val GM_CALL_RE = Regex("""\b(GM_[a-zA-Z0-9_]+|GM\.[a-zA-Z0-9_]+)\b""")
-
-    /** Extract `(namespace, member?)` references from JS source, skipping comments. */
-    fun scanJsApis(js: String): Set<String> {
-        val cleaned = stripComments(js)
-        val out = LinkedHashSet<String>()
-        for (m in API_CALL_RE.findAll(cleaned)) {
-            val ns = m.groupValues[1]
-            if (ns !in KNOWN_NAMESPACES) continue
-            val member = m.groupValues[2]
-            if (member.isEmpty()) out += ns else out += "$ns.$member"
-        }
-        return out
-    }
 
     /** Extract `GM_*` / `GM.*` calls from userscript source, skipping comments. */
     fun scanGmCalls(js: String): Set<String> {
@@ -102,69 +32,6 @@ object ExtCompat {
             out += name
         }
         return out
-    }
-
-    /**
-     * Evaluate a parsed WebExtension package by inspecting its referenced JS files plus manifest notes.
-     */
-    fun checkPackage(
-        pkgDir: File,
-        manifest: WebExtPkg.Manifest,
-        baseWarnings: List<String> = emptyList(),
-    ): Report {
-        val relPaths = LinkedHashSet<String>()
-        manifest.background?.serviceWorker?.let(relPaths::add)
-        manifest.background?.scripts?.forEach(relPaths::add)
-        manifest.contentScripts.forEach { cs -> cs.js.forEach(relPaths::add) }
-
-        val refs = LinkedHashSet<String>()
-        val rootCanonical = runCatching { pkgDir.canonicalPath }.getOrNull()
-        var scanned = 0
-        for (rel in relPaths) {
-            if (scanned >= MAX_SCAN_FILES) break
-            val f = File(pkgDir, rel)
-            if (!f.isFile || !f.name.endsWith(".js", ignoreCase = true) && !f.name.endsWith(".mjs", ignoreCase = true)) continue
-            if (rootCanonical != null) {
-                val fc = runCatching { f.canonicalPath }.getOrNull() ?: continue
-                if (!fc.startsWith(rootCanonical + File.separator)) continue
-            }
-            if (f.length() > MAX_SCAN_FILE_BYTES) continue
-            val text = runCatching { f.readText(Charsets.UTF_8) }.getOrNull() ?: continue
-            refs += scanJsApis(text)
-            scanned++
-        }
-
-        val missing = LinkedHashSet<String>()
-        val partial = LinkedHashSet<String>()
-        for (ref in refs) {
-            val dot = ref.indexOf('.')
-            if (dot < 0) {
-                if (ref !in SHIMMED_APIS) missing += ref
-                continue
-            }
-            val ns = ref.substring(0, dot)
-            val member = ref.substring(dot + 1)
-            val supportedMembers = SHIMMED_APIS[ns]
-            when {
-                supportedMembers == null -> missing += ref
-                member !in supportedMembers -> missing += ref
-                ref in PARTIAL_APIS -> partial += ref
-            }
-        }
-
-        val notes = LinkedHashSet<String>()
-        notes += baseWarnings
-        if (manifest.background?.isModule == true) {
-            notes += "ES module background script (check runtime if imports fail)"
-        }
-        if (manifest.contentScripts.any { it.world == "MAIN" }) {
-            notes += "Uses MAIN-world content script injection"
-        }
-
-        val missingList = missing.toList().sorted()
-        val partialList = partial.toList().sorted()
-        val noteList = notes.toList()
-        return buildReport(missingList, partialList, noteList)
     }
 
     /** Evaluate a userscript or userstyle from its parsed metadata and source body. */

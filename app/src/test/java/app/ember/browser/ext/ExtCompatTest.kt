@@ -4,105 +4,25 @@ import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
 import org.junit.Test
-import java.io.File
-import java.nio.file.Files
 
 class ExtCompatTest {
 
-    @Test fun scanJsApisDetectsRealRefsAndSkipsComments() {
+    @Test fun scanGmCallsDetectsRealRefsAndSkipsCommentsAndInfo() {
         val js = """
-            // chrome.debugger.attach should be ignored in line comment
-            /* browser.proxy.settings should be ignored in block comment */
-            const url = "https://example.com//not-a-comment";
-            chrome.storage.local.get(['a']);
-            browser.cookies.get({ name: 'sid' });
-            chrome.tabs.captureVisibleTab();
-            if (chrome.sidePanel) { /* bare namespace */ }
-            chrome.notARealApi.foo();
+            // GM_cookie should be ignored in line comment
+            /* GM_download should be ignored in block comment */
+            const u = "https://example.com//not-a-comment";
+            GM_getValue('a');
+            GM.setValue('b', 1);
+            console.log(GM_info.script.name, GM.info.version);
         """.trimIndent()
-        val found = ExtCompat.scanJsApis(js)
-        assertTrue("storage.local" in found)
-        assertTrue("cookies.get" in found)
-        assertTrue("tabs.captureVisibleTab" in found)
-        assertTrue("sidePanel" in found)
-        assertFalse("debugger.attach" in found)
-        assertFalse("proxy.settings" in found)
-        assertFalse("notARealApi.foo" in found)
-    }
-
-    @Test fun checkPackageReturnsWorksForFullyShimmedExtension() {
-        val dir = Files.createTempDirectory("osiris_compat_ok").toFile()
-        try {
-            File(dir, "content.js").writeText(
-                "chrome.storage.local.get('k'); chrome.runtime.sendMessage({ ok: true }); const u = chrome.i18n.getMessage('hi');",
-            )
-            val m = WebExtPkg.Manifest(
-                manifestVersion = 3,
-                name = "Clean",
-                version = "1.0",
-                description = "",
-                defaultLocale = null,
-                permissions = listOf("storage"),
-                hostPermissions = listOf("https://example.com/*"),
-                contentScripts = listOf(
-                    WebExtPkg.ContentScript(matches = listOf("https://example.com/*"), js = listOf("content.js")),
-                ),
-                background = null,
-                action = null,
-                optionsPage = null,
-                iconPath = null,
-                webAccessible = emptyList(),
-                dnrRulesets = emptyList(),
-                locales = emptyMap(),
-            )
-            val r = ExtCompat.checkPackage(dir, m)
-            assertEquals(ExtCompat.Verdict.WORKS, r.verdict)
-            assertTrue(r.missingApis.isEmpty())
-            assertTrue(r.partialApis.isEmpty())
-        } finally {
-            dir.deleteRecursively()
-        }
-    }
-
-    @Test fun checkPackageFlagsMissingPartialAndNotes() {
-        val dir = Files.createTempDirectory("osiris_compat_partial").toFile()
-        try {
-            File(dir, "sw.js").writeText(
-                """
-                    chrome.scripting.executeScript({ target: { tabId: 1 } });
-                    chrome.cookies.getAll({ domain: 'example.com' });
-                    chrome.contextMenus.create({ id: 'm1' });
-                """.trimIndent(),
-            )
-            val m = WebExtPkg.Manifest(
-                manifestVersion = 3,
-                name = "Mixed",
-                version = "1.0",
-                description = "",
-                defaultLocale = null,
-                permissions = listOf("scripting", "contextMenus"),
-                hostPermissions = emptyList(),
-                contentScripts = listOf(
-                    WebExtPkg.ContentScript(matches = listOf("https://example.com/*"), js = listOf(), world = "MAIN"),
-                ),
-                background = WebExtPkg.Background(serviceWorker = "sw.js", isModule = true),
-                action = null,
-                optionsPage = null,
-                iconPath = null,
-                webAccessible = emptyList(),
-                dnrRulesets = emptyList(),
-                locales = emptyMap(),
-            )
-            val r = ExtCompat.checkPackage(dir, m, baseWarnings = listOf("Partial support for permission: contextMenus"))
-            assertEquals(ExtCompat.Verdict.PARTIAL, r.verdict)
-            assertTrue("cookies.getAll" in r.missingApis)
-            assertTrue("scripting.executeScript" in r.partialApis)
-            assertTrue("contextMenus.create" in r.partialApis)
-            assertTrue(r.notes.any { it.contains("module", ignoreCase = true) })
-            assertTrue(r.notes.any { it.contains("MAIN-world") })
-        } finally {
-            dir.deleteRecursively()
-        }
+        val found = ExtCompat.scanGmCalls(js)
+        assertTrue("GM_getValue" in found)
+        assertTrue("GM.setValue" in found)
+        assertFalse("GM_cookie" in found)
+        assertFalse("GM_download" in found)
+        assertFalse("GM_info" in found)
+        assertFalse("GM.info" in found)
     }
 
     @Test fun checkScriptGradesUserscriptsAndUserstyles() {
