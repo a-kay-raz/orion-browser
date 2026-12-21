@@ -1,5 +1,7 @@
 # OSIRIS Tier 2 — WebExtensions Plan (`feat/webextensions`)
 
+> **Superseded:** WebExtensions (Tier 2) have been removed from `osiris-browser`. Userscripts (`.user.js`) and userstyles (`.user.css`) remain supported. This document is kept for historical context only.
+
 Baseline: `main` (`2621ba2`, Tier 1 `.user.js` / `.user.css` + 4-Store UI + hardening).
 
 ---

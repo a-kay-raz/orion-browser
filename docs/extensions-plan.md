@@ -1,5 +1,7 @@
 # Osiris Extensions Roadmap (`feat/extensions`)
 
+> **Superseded:** WebExtensions (Tier 2) have been removed from `osiris-browser`. Userscripts (`.user.js`) and userstyles (`.user.css`) remain supported. This document is kept for historical context only.
+
 Status at commit `ead062a`: **Tier 1 (`.user.js` & `.user.css` + 4-Store UI + Hardening)** is implemented, unit-tested (`36` JVM tests passing), and installed on S25.
 
 ---

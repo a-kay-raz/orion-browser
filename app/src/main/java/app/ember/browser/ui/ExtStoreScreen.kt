@@ -614,8 +614,8 @@ class ExtStoreScreen(
             storeItems[i] = emptyList()
         }
 
-        // Stores 0 & 2 (Greasy Fork, OpenUserJS): load in WebViews so Cloudflare/site search works cleanly
-        for (idx in intArrayOf(0, 2)) {
+        // Greasy Fork & OpenUserJS: load in WebViews so Cloudflare/site search works cleanly
+        for (idx in intArrayOf(StoreKey.GREASYFORK.ordinal, StoreKey.OPENUSERJS.ordinal)) {
             val w = ensureStoreWebView(idx)
             w.onResume()
             val url = urlFor(STORES[idx], q, site)
@@ -624,46 +624,48 @@ class ExtStoreScreen(
             w.loadUrl(url)
         }
 
-        // Store 1 (UserStyles): fast direct SSR fetch, falling back to WebView DOM if empty
+        // UserStyles: fast direct SSR fetch, falling back to WebView DOM if empty
+        val uswIdx = StoreKey.USERSTYLES.ordinal
         val uswUrl = urlFor(StoreKey.USERSTYLES, q, site)
-        storeUrls[1] = uswUrl
-        if (webMode[1]) storeViews[1]?.loadUrl(uswUrl)
+        storeUrls[uswIdx] = uswUrl
+        if (webMode[uswIdx]) storeViews[uswIdx]?.loadUrl(uswUrl)
         runIo {
             val html = fetchHttpsText(uswUrl, "text/html,application/xhtml+xml", mobileUa = true)
             val parsed = if (html != null) ExtStoreParser.parseUserStylesHtml(html) else emptyList()
             main.post {
                 if (gen != searchGen.get() || act.isFinishing || act.isDestroyed) return@post
                 if (parsed.isNotEmpty()) {
-                    storeLoading[1] = false
-                    storeItems[1] = parsed
-                    storeStatus[1] = "ok"
-                    storeProgress[1] = 100
-                    updateStoreViewsUi(1)
+                    storeLoading[uswIdx] = false
+                    storeItems[uswIdx] = parsed
+                    storeStatus[uswIdx] = "ok"
+                    storeProgress[uswIdx] = 100
+                    updateStoreViewsUi(uswIdx)
                 } else {
-                    val w = ensureStoreWebView(1)
+                    val w = ensureStoreWebView(uswIdx)
                     w.onResume()
-                    storeProgress[1] = 15
+                    storeProgress[uswIdx] = 15
                     w.loadUrl(uswUrl)
                 }
             }
         }
 
-        // Store 3 (GitHub): fetch via official REST Search API in background (fast, clean JSON)
+        // GitHub: fetch via official REST Search API in background (fast, clean JSON)
+        val ghIdx = StoreKey.GITHUB.ordinal
         val ghSearchUrl = urlFor(StoreKey.GITHUB, q, site)
-        storeUrls[3] = ghSearchUrl
-        if (webMode[3]) storeViews[3]?.loadUrl(ghSearchUrl)
+        storeUrls[ghIdx] = ghSearchUrl
+        if (webMode[ghIdx]) storeViews[ghIdx]?.loadUrl(ghSearchUrl)
         runIo {
             val ghQuery = if (q.isNotEmpty()) "$q userscript" else "userscript"
             val apiUrl = "https://api.github.com/search/repositories?q=${Uri.encode(ghQuery)}&sort=stars&per_page=20"
             val body = fetchHttpsText(apiUrl, "application/vnd.github+json")
             val parsed = if (body != null) ExtStoreParser.parseGitHubJson(body) else emptyList()
             main.post {
-                if (gen != searchGen.get()) return@post
-                storeLoading[3] = false
-                storeItems[3] = parsed
-                storeStatus[3] = if (body != null) "ok" else "error"
-                storeProgress[3] = 100
-                updateStoreViewsUi(3)
+                if (gen != searchGen.get() || act.isFinishing || act.isDestroyed) return@post
+                storeLoading[ghIdx] = false
+                storeItems[ghIdx] = parsed
+                storeStatus[ghIdx] = if (body != null) "ok" else "error"
+                storeProgress[ghIdx] = 100
+                updateStoreViewsUi(ghIdx)
             }
         }
 
@@ -951,10 +953,11 @@ class ExtStoreScreen(
                 }
             }
         }
-        if (idx == 3 && genAtBind == searchGen.get()) storeLoading[3] = false
+        val ghIdx = StoreKey.GITHUB.ordinal
+        if (idx == ghIdx && genAtBind == searchGen.get()) storeLoading[ghIdx] = false
         storeViews[idx] = w
         webFrame.addView(w, 0, FrameLayout.LayoutParams(-1, -1))
-        if (idx < 3) {
+        if (idx != ghIdx) {
             main.postDelayed({
                 if (genAtBind == searchGen.get() && storeLoading[idx] && storeViews[idx] === w) {
                     storeLoading[idx] = false

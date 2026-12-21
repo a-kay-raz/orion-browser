@@ -47,7 +47,7 @@ object Db {
         override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
             // v2: the page each visit was reached from (History's tree)
             if (o < 2) db.execSQL("ALTER TABLE history ADD COLUMN parent TEXT")
-            // v3: installed extensions + key/value storage shared by userscripts and Tier 2 WebExtensions
+            // v3: installed extensions + key/value storage (userscripts and userstyles; legacy webext rows preserved on disk)
             if (o < 3) createExtTables(db)
         }
 

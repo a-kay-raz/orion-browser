@@ -289,7 +289,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return
         }
         if (interactive) island.flash("Checking for updates…")
-        io.execute {
+        runIo {
             val r = Updater.check(this)
             runOnUiThread {
                 when {
@@ -312,7 +312,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         Updater.clearNotification(this)
         val name = "OSIRIS ${r.version}"
         island.setDownload(name, 0f, "Downloading update", false)
-        io.execute {
+        runIo {
             val apk = Updater.download(this, r) { p ->
                 runOnUiThread { island.setDownload(name, p, "Downloading update · ${(p * 100).toInt()}%", false) }
             }
@@ -548,7 +548,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (have != null && have.width >= icon.width) return
             iconCache[key] = icon
         }
-        io.execute { runCatching { iconFile(key).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
+        runIo { runCatching { iconFile(key).outputStream().use { icon.compress(Bitmap.CompressFormat.PNG, 100, it) } } }
     }
     private fun savedIcon(host: String, onReady: (() -> Unit)? = null): Bitmap? {
         val key = iconKey(host)
@@ -559,7 +559,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (onReady != null) iconWaiters.getOrPut(key) { ArrayList() }.add(onReady)
             startLoad = iconLoading.add(key)
         }
-        if (startLoad) io.execute {
+        if (startLoad) runIo {
             val bmp = runCatching { iconFile(key).takeIf { it.exists() }?.let { android.graphics.BitmapFactory.decodeFile(it.path) } }.getOrNull()
             val cbs = synchronized(iconCache) {
                 iconCache.putIfAbsent(key, bmp)
@@ -1241,6 +1241,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!keepThumb) Thumbs.delete(this, t.key)
         t.screen?.let { sc -> sc.onHide(); webContainer.removeView(sc.root); sc.onDestroy() }; t.screen = null
         if (t.incognito && tabs.none { it.incognito }) {
+            incogSessionHttp.clear()
             app.ember.browser.ext.Extensions.clearIncognitoStorage()
             main.postDelayed({ deleteIncognitoProfile() }, 500)
         }
@@ -1545,8 +1546,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun isIpOrLocal(host: String) = host == "localhost" || host.endsWith(".local") ||
         android.util.Patterns.IP_ADDRESS.matcher(host).matches()
 
-    /** Hosts whose https timed out this session (not saved: could have been a slow network). */
-    private val sessionHttp = HashSet<String>()
+    /** Hosts whose https timed out this session (not saved; thread-safe and mode-scoped). */
+    private val sessionHttp = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val incogSessionHttp = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private fun httpFallbackSet(incognito: Boolean) = if (incognito) incogSessionHttp else sessionHttp
 
     /** SSL error exceptions chosen via "Proceed anyway" (session only, scoped by origin+port, mode, error, cert SHA-256). */
     private val sslBypassHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
@@ -1586,7 +1589,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun upgrade(t: Tab, url: String): String {
         if (!Prefs.httpsFirst || !url.startsWith("http://", ignoreCase = true)) return url
         val host = Uri.parse(url).host ?: return url
-        if (isIpOrLocal(host) || Prefs.isHttpOnly(host) || host in sessionHttp) return url
+        if (isIpOrLocal(host) || Prefs.isHttpOnly(host) || host.lowercase(java.util.Locale.US) in httpFallbackSet(t.incognito)) return url
         t.upgradedHost = host
         val https = "https://" + url.substring(7)
         // Like Chrome: a secure version that hasn't shown anything after 5 s probably doesn't exist
@@ -1604,7 +1607,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val host = u.host ?: return false
         if (u.scheme != "https" || t.upgradedHost != host) return false
         t.upgradedHost = null
-        if (remember && !t.incognito) Prefs.setHttpOnly(host) else sessionHttp += host
+        if (remember && !t.incognito) Prefs.setHttpOnly(host) else httpFallbackSet(t.incognito) += host.lowercase(java.util.Locale.US)
         view.stopLoading()
         view.loadUrl("http://" + url.substring(8))
         if (t === current) island.flash("⚠ ${host.removePrefix("www.")} has no secure version")
@@ -2109,7 +2112,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (req.isForMainFrame && uri.scheme == "http" && req.method == "GET") {
                 // A site that redirects https back to http doesn't have a working secure version.
                 if (req.isRedirect && t.upgradedHost == uri.host) {
-                    uri.host?.let { if (!t.incognito) Prefs.setHttpOnly(it) else sessionHttp += it }
+                    uri.host?.let { h -> if (!t.incognito) Prefs.setHttpOnly(h) else incogSessionHttp += h.lowercase(java.util.Locale.US) }
                     t.upgradedHost = null; return false
                 }
                 val up = upgrade(t, uri.toString())

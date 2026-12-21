@@ -24,6 +24,18 @@ import java.io.File
  */
 class Downloads(private val activity: Activity, private val ui: Ui) {
 
+    internal companion object {
+        const val MAX_DATA_URL_BYTES = 25 * 1024 * 1024
+        const val MAX_BLOB_BYTES = 256L * 1024 * 1024
+        const val MAX_BLOB_CHUNK_B64_CHARS = 4 * 1024 * 1024
+
+        fun exceedsDataUrlCap(bodyLength: Int, isBase64: Boolean, maxBytes: Int = MAX_DATA_URL_BYTES): Boolean {
+            if (bodyLength < 0) return true
+            val estimated = if (isBase64) (bodyLength.toLong() * 3L) / 4L else bodyLength.toLong()
+            return estimated > maxBytes.toLong()
+        }
+    }
+
     interface Ui {
         fun askDownload(name: String, go: () -> Unit)
         fun say(text: String)
@@ -48,6 +60,14 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
         synchronized(blobLock) { onBlobDone = null }
+    }
+
+    private fun runIo(task: () -> Unit) {
+        if (io.isShutdown) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
     }
 
     private fun newToken(): String = ByteArray(16).also { rnd.nextBytes(it) }.joinToString("") { "%02x".format(it) }
@@ -255,7 +275,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 if (token.isEmpty() || token != activeToken) return false
                 val out = sink ?: return false
                 return runCatching {
+                    if (b64.length > MAX_BLOB_CHUNK_B64_CHARS) error("chunk too large")
                     val bytes = Base64.decode(b64, Base64.DEFAULT)
+                    if (sinkDone + bytes.size > MAX_BLOB_BYTES) error("file exceeds size limit")
                     out.write(bytes); sinkDone += bytes.size
                     val now = android.os.SystemClock.uptimeMillis()
                     if (now - lastShown > 250) {
@@ -320,12 +342,18 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         if (Build.VERSION.SDK_INT < 29 && !BrowserActivity.ensureStoragePermission(activity)) {
             ui.say("Allow storage access, then try again"); return
         }
-        io.execute {
+        runIo {
             val ok = runCatching {
-                val header = dataUrl.substringBefore(',')
-                val body = dataUrl.substringAfter(',')
+                val comma = dataUrl.indexOf(',')
+                if (comma < 0) error("invalid data url")
+                val header = dataUrl.substring(0, comma)
+                val isBase64 = header.contains(";base64")
+                val bodyLen = dataUrl.length - comma - 1
+                if (exceedsDataUrlCap(bodyLen, isBase64)) error("data url too large")
+                val body = dataUrl.substring(comma + 1)
                 val mime = mimeHint?.takeIf { it.isNotBlank() } ?: header.removePrefix("data:").substringBefore(';').ifBlank { "application/octet-stream" }
-                val bytes = if (header.contains(";base64")) Base64.decode(body, Base64.DEFAULT) else Uri.decode(body).toByteArray()
+                val bytes = if (isBase64) Base64.decode(body, Base64.DEFAULT) else Uri.decode(body).toByteArray()
+                if (bytes.size > MAX_DATA_URL_BYTES) error("data url too large")
                 saveBytes(bytes, name, mime)
             }.isSuccess
             activity.runOnUiThread { ui.say(if (ok) "✓ Saved to Downloads" else "Couldn't save the file") }

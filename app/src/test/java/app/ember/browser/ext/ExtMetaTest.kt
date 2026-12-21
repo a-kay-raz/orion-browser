@@ -409,4 +409,55 @@ class ExtMetaTest {
         assertEquals("webext", effectiveKind(spoofedWx))
         assertEquals(listOf("us2"), supportedRows(listOf(spoofedUs, spoofedWx)).map { it.id })
     }
+
+    @Test fun virtualAssetCallerValidatesOriginAndRefererFallback() {
+        val own = "https://ext1.ext.osiris.invalid"
+        val m = listOf("https://*.example.com/*")
+        val ex = listOf("https://blocked.example.com/*")
+
+        // Concrete Origin matched: allow and echo exact Origin (never "*")
+        assertEquals(
+            true to "https://app.example.com",
+            ExtMeta.checkVirtualAssetCaller("https://app.example.com", null, own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            true to own,
+            ExtMeta.checkVirtualAssetCaller(own, null, own, m, emptyList(), emptyList(), ex),
+        )
+        // Bad Origin rejects even if Referer matches
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller("https://evil.test", "https://app.example.com/page", own, m, emptyList(), emptyList(), ex),
+        )
+        // CRLF in Origin rejected
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller("https://app.example.com\r\nX-Inject: 1", null, own, m, emptyList(), emptyList(), ex),
+        )
+        // Missing or "null" Origin falls back to Referer validation without emitting ACAO
+        assertEquals(
+            true to null,
+            ExtMeta.checkVirtualAssetCaller(null, "https://app.example.com/page", own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            true to null,
+            ExtMeta.checkVirtualAssetCaller("null", own + "/res.png", own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller(null, "https://blocked.example.com/page", own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller(null, "https://evil.test/page", own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller(null, null, own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller("null", null, own, m, emptyList(), emptyList(), ex),
+        )
+    }
 }

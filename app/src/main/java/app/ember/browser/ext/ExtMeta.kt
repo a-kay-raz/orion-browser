@@ -563,6 +563,33 @@ object ExtMeta {
         return rel
     }
 
+    /**
+     * Validate `Origin` (or fallback `Referer` when `Origin` is absent/`null`) for virtual-origin
+     * `@resource` serving. Returns `(allowed, corsOrigin)`; `corsOrigin` is non-null only when a
+     * concrete `Origin` header matched.
+     */
+    fun checkVirtualAssetCaller(
+        originHeader: String?,
+        refererHeader: String?,
+        ownOrigin: String,
+        matches: List<String>,
+        includes: List<String>,
+        excludes: List<String>,
+        excludeMatches: List<String>,
+    ): Pair<Boolean, String?> {
+        val hdrOrigin = originHeader?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        if (hdrOrigin != null) {
+            if (hdrOrigin.any { it == '\r' || it == '\n' }) return false to null
+            val ok = hdrOrigin.equals(ownOrigin, ignoreCase = true) ||
+                matchesUrl("$hdrOrigin/", matches, includes, excludes, excludeMatches)
+            return if (ok) true to hdrOrigin else false to null
+        }
+        val ref = refererHeader?.trim()?.takeIf { it.isNotEmpty() && isHttpUrl(it) } ?: return false to null
+        val ok = sameOrigin(ownOrigin, ref) ||
+            matchesUrl(ref, matches, includes, excludes, excludeMatches)
+        return ok to null
+    }
+
     /** Build a capped UTF-8 JSON object string for storage preload. Values are already JSON-encoded strings. */
     fun capStorageSnapshot(entries: Map<String, String>, maxBytes: Int = SNAPSHOT_MAX_BYTES): Pair<String, Boolean> {
         val sb = StringBuilder(256)

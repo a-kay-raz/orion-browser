@@ -13,6 +13,7 @@ import java.util.concurrent.Executors
 
 /** Search engine logos: fetched once from the engine's own site, cached in filesDir/engines. */
 object EngineIcons {
+    private const val MAX_ICON_BYTES = 512 * 1024
     private val cache = HashMap<SearchEngine, Bitmap?>()
     private val pending = HashMap<SearchEngine, MutableList<() -> Unit>>()
     private val io = Executors.newSingleThreadExecutor()
@@ -30,11 +31,15 @@ object EngineIcons {
             var bmp = if (f.exists()) BitmapFactory.decodeFile(f.path) else null
             if (bmp == null) bmp = runCatching {
                 val c = URL(e.icon).openConnection() as HttpURLConnection
-                c.connectTimeout = 5000; c.readTimeout = 5000
-                val bytes = c.inputStream.use { it.readBytes() }
-                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { b ->
-                    f.parentFile?.mkdirs()
-                    f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                try {
+                    c.connectTimeout = 5000; c.readTimeout = 5000
+                    val bytes = c.inputStream.use { Updater.readBounded(it, MAX_ICON_BYTES) } ?: return@runCatching null
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.also { b ->
+                        f.parentFile?.mkdirs()
+                        f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    }
+                } finally {
+                    c.disconnect()
                 }
             }.getOrNull()
             main.post {

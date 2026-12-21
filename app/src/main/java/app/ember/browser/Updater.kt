@@ -34,6 +34,8 @@ object Updater {
     private const val CHANNEL = "updates"
     private const val JOB_ID = 4201
     private const val NOTIFY_ID = 4202
+    private const val MAX_API_BYTES = 1 * 1024 * 1024
+    internal const val MAX_APK_BYTES = 64L * 1024 * 1024
 
     data class Release(val version: String, val notes: String, val apkUrl: String, val size: Long, val sha256: String? = null)
 
@@ -74,30 +76,57 @@ object Updater {
         return preA > preB
     }
 
+    /** Pick the ABI-matching APK asset index, falling back to a universal APK asset. */
+    internal fun pickAssetIndex(names: List<String>, abi: String): Int {
+        val abiIdx = names.indexOfFirst { it.contains(abi) && it.endsWith(".apk") }
+        if (abiIdx >= 0) return abiIdx
+        return names.indexOfFirst { it.contains("universal") && it.endsWith(".apk") }
+    }
+
+    /** Read up to [maxBytes] from [inp], returning null if the stream exceeds the cap. */
+    internal fun readBounded(inp: java.io.InputStream, maxBytes: Int): ByteArray? {
+        val out = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val n = inp.read(buf)
+            if (n < 0) break
+            total += n
+            if (total > maxBytes) return null
+            out.write(buf, 0, n)
+        }
+        return out.toByteArray()
+    }
+
     /** Latest release if it's newer than what's installed. Blocking: call off the main thread. */
     fun check(c: Context): Release? {
         if (!shouldCheck(c)) return null
         return runCatching {
-        val conn = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
-        conn.connectTimeout = 8000; conn.readTimeout = 8000
-        conn.setRequestProperty("Accept", "application/vnd.github+json")
-        conn.setRequestProperty("User-Agent", "OSIRIS-Updater")
-        val o = JSONObject(conn.inputStream.bufferedReader().use { it.readText() })
-        Prefs.lastUpdateCheck = System.currentTimeMillis()
-        val version = sanitizeVersion(o.getString("tag_name"))
-        if (version.isEmpty() || !isNewer(version, installedVersion(c))) return null
-        val assets = o.getJSONArray("assets")
-        val names = (0 until assets.length()).map { assets.getJSONObject(it) }
-        // the APK built for this CPU, else the universal one
-        val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
-        val pick = names.firstOrNull { it.getString("name").contains(abi) && it.getString("name").endsWith(".apk") }
-            ?: names.firstOrNull { it.getString("name").contains("universal") }
-            ?: return null
-        val apkUrl = pick.getString("browser_download_url")
-        if (!apkUrl.startsWith("https://", ignoreCase = true)) return null
-        val digest = pick.optString("digest").takeIf { it.startsWith("sha256:", ignoreCase = true) }
-            ?.substringAfter(':')?.lowercase(Locale.US)?.takeIf { it.length == 64 }
-        Release(version, o.optString("body"), apkUrl, pick.optLong("size"), digest)
+            val conn = URL("https://api.github.com/repos/$REPO/releases/latest").openConnection() as HttpURLConnection
+            try {
+                conn.connectTimeout = 8000; conn.readTimeout = 8000
+                conn.setRequestProperty("Accept", "application/vnd.github+json")
+                conn.setRequestProperty("User-Agent", "OSIRIS-Updater")
+                val body = conn.inputStream.use { readBounded(it, MAX_API_BYTES) } ?: return@runCatching null
+                val o = JSONObject(String(body, Charsets.UTF_8))
+                Prefs.lastUpdateCheck = System.currentTimeMillis()
+                val version = sanitizeVersion(o.getString("tag_name"))
+                if (version.isEmpty() || !isNewer(version, installedVersion(c))) return@runCatching null
+                val assets = o.getJSONArray("assets")
+                val items = (0 until assets.length()).map { assets.getJSONObject(it) }
+                // the APK built for this CPU, else the universal APK
+                val abi = Build.SUPPORTED_ABIS.firstOrNull() ?: "arm64-v8a"
+                val pickIdx = pickAssetIndex(items.map { it.getString("name") }, abi)
+                if (pickIdx < 0) return@runCatching null
+                val pick = items[pickIdx]
+                val apkUrl = pick.getString("browser_download_url")
+                if (!apkUrl.startsWith("https://", ignoreCase = true)) return@runCatching null
+                val digest = pick.optString("digest").takeIf { it.startsWith("sha256:", ignoreCase = true) }
+                    ?.substringAfter(':')?.lowercase(Locale.US)?.takeIf { it.length == 64 }
+                Release(version, o.optString("body"), apkUrl, pick.optLong("size"), digest)
+            } finally {
+                conn.disconnect()
+            }
         }.getOrNull()
     }
 
@@ -135,17 +164,26 @@ object Updater {
                 if (code != HttpURLConnection.HTTP_OK) return@runCatching null
                 break
             }
-            val total = conn.contentLengthLong.takeIf { it > 0 } ?: r.size
+            val contentLen = conn.contentLengthLong
+            if (contentLen > MAX_APK_BYTES) return@runCatching null
+            val total = contentLen.takeIf { it > 0 } ?: r.size
             val md = MessageDigest.getInstance("SHA-256")
+            var overflow = false
             conn.inputStream.use { input ->
                 out.outputStream().use { o ->
                     val buf = ByteArray(64 * 1024); var done = 0L; var last = 0L
                     while (true) {
                         val n = input.read(buf); if (n < 0) break
-                        o.write(buf, 0, n); md.update(buf, 0, n); done += n
+                        done += n
+                        if (done > MAX_APK_BYTES) { overflow = true; break }
+                        o.write(buf, 0, n); md.update(buf, 0, n)
                         if (total > 0 && done - last > 64 * 1024) { last = done; progress(done.toFloat() / total) }
                     }
                 }
+            }
+            if (overflow) {
+                out.delete()
+                return@runCatching null
             }
             val gotHex = md.digest().joinToString("") { "%02x".format(it) }
             if (r.sha256 != null && !MessageDigest.isEqual(gotHex.toByteArray(Charsets.US_ASCII), r.sha256.toByteArray(Charsets.US_ASCII))) {

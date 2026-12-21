@@ -78,7 +78,8 @@ object Extensions {
     private lateinit var appCtx: Context
     private lateinit var extRoot: File
     private val main = Handler(Looper.getMainLooper())
-    private val rpcIo: ExecutorService = Executors.newCachedThreadPool()
+    private val rpcIo: ExecutorService = Executors.newFixedThreadPool(8)
+    private val abortIo: ExecutorService = Executors.newSingleThreadExecutor()
 
     /** Test toggle to force PAGE_WORLD fallback even on WebViews supporting isolated worlds. */
     @Volatile var forcePageWorldFallback: Boolean = false
@@ -632,14 +633,20 @@ object Extensions {
         val extDir = File(extRoot, id).canonicalFile
         val safeRel = ExtMeta.safeAssetRelPath(u.path, ext.allowedAssetPaths)
             ?: return emptyResp(404, "Not Found")
-        val hdrOrigin = req.requestHeaders["Origin"] ?: req.requestHeaders["origin"]
-        if (hdrOrigin != null && hdrOrigin != "null") {
-            val ownOrigin = "https://$host"
-            if (!hdrOrigin.equals(ownOrigin, ignoreCase = true) &&
-                !ExtMeta.matchesUrl("$hdrOrigin/", ext.matches, ext.includes, ext.excludes, ext.excludeMatches)
-            ) {
-                return emptyResp(403, "Forbidden")
-            }
+        val hdrOrigin = req.requestHeaders.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+        val hdrReferer = req.requestHeaders.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+        val ownOrigin = "https://$host"
+        val (allowed, corsOrigin) = ExtMeta.checkVirtualAssetCaller(
+            originHeader = hdrOrigin,
+            refererHeader = hdrReferer,
+            ownOrigin = ownOrigin,
+            matches = ext.matches,
+            includes = ext.includes,
+            excludes = ext.excludes,
+            excludeMatches = ext.excludeMatches,
+        )
+        if (!allowed) {
+            return emptyResp(403, "Forbidden")
         }
 
         val target = File(extDir, safeRel).canonicalFile
@@ -650,7 +657,10 @@ object Extensions {
         val headers = LinkedHashMap<String, String>().apply {
             put("Cache-Control", "no-store")
             put("X-Content-Type-Options", "nosniff")
-            put("Access-Control-Allow-Origin", "*")
+            if (corsOrigin != null) {
+                put("Access-Control-Allow-Origin", corsOrigin)
+                put("Vary", "Origin")
+            }
         }
         return runCatching {
             WebResourceResponse(mime, encoding, 200, "OK", headers, FileInputStream(target))
@@ -836,7 +846,8 @@ object Extensions {
                 val targetId = args.optLong("callId", 0L)
                 if (targetId > 0L) {
                     activeXhrs["${ext.row.id}:${replyProxy.hashCode()}:$targetId"]?.let { ax ->
-                        rpcIo.execute { ax.cancel() }
+                        ax.cancelled.set(true)
+                        abortIo.execute { ax.cancel() }
                     }
                 }
             }
