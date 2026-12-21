@@ -16,7 +16,7 @@ data class Space(
 
 object Spaces {
     const val DEFAULT_ID = "default"
-    const val DEFAULT_NAME = "Personal"
+    const val DEFAULT_NAME = "OSIRIS"
     const val DEFAULT_COLOR = 0xFF4F8EF7.toInt()
     const val INCOGNITO_PROFILE = "incognito"
     const val SPACE_PROFILE_PREFIX = "space_"
@@ -58,10 +58,10 @@ object Spaces {
         return clean.ifEmpty { "Space" }
     }
 
-    /** Guarantee `"default"` exists at index 0 (non-isolated), drop invalid/duplicate IDs, and cap count. */
+    /** Guarantee `"default"` exists at index 0 named `"OSIRIS"` (non-isolated), drop invalid/duplicate IDs, and cap count. */
     fun sanitizeSpaces(raw: List<Space>): List<Space> {
         val def = raw.firstOrNull { it.id == DEFAULT_ID }?.let {
-            it.copy(name = sanitizeName(it.name), isolated = false)
+            it.copy(name = DEFAULT_NAME, isolated = false)
         } ?: defaultSpace()
         val out = ArrayList<Space>(MAX_SPACES)
         out += def
@@ -115,6 +115,14 @@ object Spaces {
 
     fun <T> filterTabsForSpace(tabs: List<T>, spaceId: String, spaceIdOf: (T) -> String): List<T> =
         tabs.filter { spaceIdOf(it) == spaceId }
+
+    /** Return only unpinned tabs belonging to [spaceId] so close-all never touches other Spaces. */
+    fun <T> unpinnedInSpace(
+        tabs: List<T>,
+        spaceId: String,
+        spaceIdOf: (T) -> String,
+        pinnedOf: (T) -> Boolean,
+    ): List<T> = tabs.filter { spaceIdOf(it) == spaceId && !pinnedOf(it) }
 
     /** Reorder only tabs belonging to [spaceId], preserving every other Space's relative order and slots. */
     fun <T> reorderWithinSpace(

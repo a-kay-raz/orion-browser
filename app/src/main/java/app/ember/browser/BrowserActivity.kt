@@ -924,6 +924,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         current?.let { captureThumb(it) }
         island.rest()
         Kit.lightBars(this, Palette.walletLight)
+        if (spaceTabs(activeSpaceId).isEmpty()) {
+            openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false, load = false, lazy = true)
+        }
         val spTabs = spaceTabs(activeSpaceId)
         val selId = current?.takeIf { it.spaceId == activeSpaceId }?.id ?: spTabs.lastOrNull()?.id ?: -1L
         wallet.show(
@@ -1194,7 +1197,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         activeSpaceId = nextId
         Prefs.activeSpaceId = activeSpaceId
         if (spaceTabs(activeSpaceId).isEmpty()) {
-            openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false, load = false)
+            openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false, load = false, lazy = true)
         }
         // Leave `current` untouched so walletDismissed()/walletPick() calls select() and detaches the old WebView.
         refreshWalletSpaceDeck()
@@ -1209,18 +1212,29 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             ?: spTabs.maxByOrNull { it.lastUsed }?.id ?: -1L
         wallet.setTabs(spTabs.map { cardInfo(it) }, selId, spaceChipInfos(), activeSpaceId)
     }
-    override fun walletCloseAll() {
-        val targetSpace = activeSpaceId
-        val gone = tabs.filter { it.spaceId == targetSpace && !it.pinned }   // pinned tabs in this Space stay
+    override fun walletCloseAll(spaceId: String) {
+        val targetSpace = Spaces.resolveSpaceId(spaceId, spaces)
+        val gone = Spaces.unpinnedInSpace(tabs, targetSpace, { it.spaceId }, { it.pinned })
         if (gone.isEmpty()) { wallet.dismiss(); return }
         val was = current
         val kept = tabs.count { it.spaceId == targetSpace } - gone.size
         wallet.dismiss {
             gone.forEach { closeTab(it, keepThumb = true, selectNext = false) } // keeps other Spaces untouched
             val remainingInSpace = spaceTabs(targetSpace)
-            if (remainingInSpace.isEmpty()) { current = null; openTab(HOME_URL, parent = null, spaceId = targetSpace) }
-            else if (current !in tabs) { current = null; select(remainingInSpace.last()) }
-            else updateIsland()
+            if (remainingInSpace.isEmpty()) {
+                if (activeSpaceId == targetSpace) {
+                    current = null
+                    openTab(HOME_URL, parent = null, spaceId = targetSpace)
+                } else {
+                    openTab(HOME_URL, parent = null, spaceId = targetSpace, select = false, load = false, lazy = true)
+                }
+            } else if (current !in tabs) {
+                current = null
+                select(spaceTabs(activeSpaceId).lastOrNull() ?: remainingInSpace.last())
+            } else {
+                updateIsland()
+            }
+            saveTabs()
             val fresh = current
             island.ask("🗑", "Closed ${gone.size} tabs", if (kept > 0) "Pinned tabs stay" else "Every tab in this space is gone", "OK", "Undo", timeoutMs = 7000) { undo ->
                 if (!undo) { gone.forEach { Thumbs.delete(this, it.key) }; return@ask }
@@ -1320,6 +1334,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         select: Boolean = true,
         load: Boolean = true,
         spaceId: String = parent?.spaceId ?: activeSpaceId,
+        lazy: Boolean = false,
     ): Tab {
         val resolvedSpace = Spaces.resolveSpaceId(spaceId, spaces)
         val t = Tab(nextId++, url, incognito = incognito, parentId = parent?.id, spaceId = resolvedSpace)
@@ -1327,14 +1342,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         t.trail = parent?.webView?.url?.takeIf { it.startsWith("http") && url.startsWith("http") }
         val idx = parent?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
         if (idx != null) tabs.add(idx + 1, t) else tabs.add(t)
-        if (!load) ensureWebView(t, loadUrl = false)
+        if (!load && !lazy) ensureWebView(t, loadUrl = false)
         if (select) {
             if (activeSpaceId != resolvedSpace) {
                 activeSpaceId = resolvedSpace
                 Prefs.activeSpaceId = activeSpaceId
             }
             select(t)
-        } else island.flash("Opened in background")
+        } else if (!lazy) island.flash("Opened in background")
         return t
     }
 
@@ -1998,7 +2013,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             } else {
                 val cur = current
                 if (cur != null && cur.spaceId != sp.id) {
-                    openTab(HOME_URL, parent = null, spaceId = sp.id, select = !wallet.showing, load = !wallet.showing)
+                    openTab(HOME_URL, parent = null, spaceId = sp.id, select = !wallet.showing, load = !wallet.showing, lazy = wallet.showing)
                 }
                 saveTabs()
                 if (wallet.showing) refreshWalletSpaceDeck() else updateIsland()
@@ -2035,10 +2050,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun openEditSpaceSheet(sp: Space) {
-        val s = Sheet(this, sp.name, if (sp.id == Spaces.DEFAULT_ID) "Default space" else "Workspace settings")
+        val isDefault = sp.id == Spaces.DEFAULT_ID
+        val s = Sheet(this, sp.name, if (isDefault) "Default workspace · cannot be deleted" else "Workspace settings")
         val nameInput = Kit.editText(this, "Space name", sp = 15.5f, color = Kit.Colors(this).ink, hintColor = Kit.Colors(this).soft).apply {
             setText(sp.name)
             setSelection(text.length)
+            isEnabled = !isDefault
+            alpha = if (isDefault) 0.65f else 1f
             background = android.graphics.drawable.GradientDrawable().apply {
                 setColor(Kit.Colors(this@BrowserActivity).raised); cornerRadius = dp(14).toFloat()
             }
@@ -2152,7 +2170,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         runIo { Db.remapHistorySpace(sp.id, Spaces.DEFAULT_ID) }
         if (current == null || current !in tabs) {
             val target = spaceTabs(activeSpaceId).maxByOrNull { it.lastUsed }
-                ?: openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false)
+                ?: openTab(HOME_URL, parent = null, spaceId = activeSpaceId, select = false, load = false, lazy = true)
             if (!wallet.showing) select(target)
         }
         saveTabs()
@@ -2163,25 +2181,58 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun moveTabToSpace(t: Tab, targetSpace: Space) {
         if (t.incognito || t.spaceId == targetSpace.id) return
         val fromSpace = spaceById(t.spaceId)
+        val fromIdx = spaces.indexOfFirst { it.id == fromSpace.id }
+        val toIdx = spaces.indexOfFirst { it.id == targetSpace.id }
+        val dir = if (fromIdx >= 0 && toIdx >= 0 && fromIdx != toIdx) toIdx.compareTo(fromIdx) else 1
         val rebuild = Spaces.needsWebViewRebuild(fromSpace, targetSpace, t.incognito, multiProfileOk)
-        t.spaceId = targetSpace.id
-        if (rebuild) {
-            t.webView?.let { destroyWebView(it) }
-            t.webView = null
-            t.saved = null
-            t.trail = null
-            t.upgradedHost = null
+
+        fun applyMove() {
+            t.spaceId = targetSpace.id
+            if (rebuild) {
+                t.webView?.let { destroyWebView(it) }
+                t.webView = null
+                t.saved = null
+                t.trail = null
+                t.upgradedHost = null
+            }
+            activeSpaceId = targetSpace.id
+            saveSpaces()
+            saveTabs()
+            if (rebuild && t === current && t.internal == null) {
+                val w = ensureWebView(t, loadUrl = true)
+                if (w.parent == null) webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+                w.onResume()
+            }
+            updateIsland()
+            island.flash("Moved to ${targetSpace.name}")
         }
-        activeSpaceId = targetSpace.id
-        saveSpaces()
-        saveTabs()
-        if (rebuild && t === current && t.internal == null) {
-            val w = ensureWebView(t, loadUrl = true)
-            if (w.parent == null) webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
-            w.onResume()
+
+        if (t === current && !wallet.showing && webContainer.width > 0) {
+            val shift = dp(34).toFloat()
+            webContainer.stopSprings()
+            webContainer.animate().cancel()
+            webContainer.animate()
+                .translationX(-dir * shift)
+                .scaleX(0.94f)
+                .scaleY(0.94f)
+                .alpha(0.2f)
+                .setDuration(130)
+                .setInterpolator(Kit.EASE)
+                .withEndAction {
+                    applyMove()
+                    webContainer.translationX = dir * shift
+                    webContainer.scaleX = 0.94f
+                    webContainer.scaleY = 0.94f
+                    webContainer.alpha = 0.4f
+                    webContainer.spring(Spring.TX, 0f, 360f, 0.78f)
+                    webContainer.spring(Spring.SCALE_X, 1f, 360f, 0.78f)
+                    webContainer.spring(Spring.SCALE_Y, 1f, 360f, 0.78f)
+                    webContainer.spring(Spring.ALPHA, 1f, 400f, 1f)
+                }
+                .start()
+        } else {
+            applyMove()
         }
-        updateIsland()
-        island.flash("Moved to ${targetSpace.name}")
     }
 
     private fun openMoveTabToSpaceSheet(t: Tab) {

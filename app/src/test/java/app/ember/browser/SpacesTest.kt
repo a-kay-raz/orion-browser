@@ -41,11 +41,24 @@ class SpacesTest {
         )
         val out = Spaces.sanitizeSpaces(bad)
         assertEquals(listOf(Spaces.DEFAULT_ID, work.id, "deadbeef01"), out.map { it.id })
-        assertEquals("Main Space", out[0].name)
+        assertEquals(Spaces.DEFAULT_NAME, out[0].name)
         assertFalse(out[0].isolated)
         assertEquals(Spaces.MAX_NAME_LEN, out[2].name.length)
         assertFalse(Spaces.canDelete(Spaces.DEFAULT_ID))
         assertTrue(Spaces.canDelete(work.id))
+    }
+
+    @Test fun unpinnedInSpaceLeavesOtherSpacesAndPinnedUntouched() {
+        data class Item(val id: Long, val sp: String, val pinned: Boolean)
+        val all = listOf(
+            Item(1, "default", false),
+            Item(2, "default", true),
+            Item(3, work.id, false),
+            Item(4, work.id, true),
+            Item(5, read.id, false),
+        )
+        assertEquals(listOf(3L), Spaces.unpinnedInSpace(all, work.id, { it.sp }, { it.pinned }).map { it.id })
+        assertEquals(listOf(1L), Spaces.unpinnedInSpace(all, "default", { it.sp }, { it.pinned }).map { it.id })
     }
 
     @Test fun unknownSpaceFallsBackToDefault() {

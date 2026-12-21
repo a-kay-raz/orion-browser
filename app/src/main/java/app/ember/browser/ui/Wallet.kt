@@ -57,8 +57,8 @@ interface WalletHost {
     fun walletNew(incognito: Boolean)
     fun walletReorder(ids: List<Long>)
     fun walletDismissed()
-    /** Every tab was swiped away at once (from the gathered deck). */
-    fun walletCloseAll()
+    /** Every unpinned tab in [spaceId] was swiped away at once (from the gathered deck). */
+    fun walletCloseAll(spaceId: String)
     /** The deck covers the whole screen (true) or is about to uncover it (false). */
     fun walletCovers(on: Boolean)
     fun walletSelectSpace(id: String)
@@ -520,6 +520,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     }
 
     private fun closeAll(dir: Int) {
+        val targetSpace = activeSpaceId
         Haptics.reject(this)
         gathered = null
         cards.forEachIndexed { i, v ->
@@ -528,7 +529,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             v.animate().translationX(dir * width * 1.1f).rotation(dir * 24f).setStartDelay(min(i, 6) * 12L)
                 .setInterpolator(android.view.animation.AccelerateInterpolator()).setDuration(240).start()
         }
-        main.postDelayed({ host.walletCloseAll() }, 260)
+        main.postDelayed({ host.walletCloseAll(targetSpace) }, 260)
     }
 
     /** The card at the top of the screen in the deck. */
@@ -596,6 +597,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             fadeBg(255, dur = 160) { if (showing) host.walletCovers(true) }
             header.animate().alpha(1f).translationY(0f).setStartDelay(0).setDuration(190).setInterpolator(Kit.EASE).start()
             bottom.animate().alpha(1f).translationY(0f).setStartDelay(40).setDuration(220).setInterpolator(Kit.EASE).start()
+            if (cards.isEmpty()) return@post
             // Front card emerges straight OUT of the bottom pill (expanding from pill scale/position),
             // and the rest of the deck fans gracefully out behind it in true z-order.
             val pillAnchorY = (area.height - dp(12f) - cardH).coerceAtLeast(target(cards[ci]).y + dp(120f))
@@ -765,25 +767,19 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         lastOff = offset
         updateTitles()
         showNearThumbs()
-        cards.forEachIndexed { i, v ->
+        cards.forEach { v ->
             val t = target(v)
             v.translationZ = t.z
-            v.translationY = if (dir == 0) t.y + dp(20f) else t.y
+            v.translationY = if (dir == 0) t.y + dp(18f) else t.y
             v.translationX = if (dir != 0) dir * slidePx else 0f
-            v.scaleX = t.scale * 0.95f
-            v.scaleY = t.scale * 0.95f
-            v.alpha = 0f
-            val startDelay = (abs(i - ci).coerceAtMost(4)) * 16L
-            val animateIn = {
-                if (showing && v in cards) {
-                    v.spring(Spring.TX, 0f, 340f, 0.80f)
-                    v.spring(Spring.TY, t.y, 340f, 0.80f)
-                    v.spring(Spring.SCALE_X, t.scale, 360f, 0.82f)
-                    v.spring(Spring.SCALE_Y, t.scale, 360f, 0.82f)
-                    v.spring(Spring.ALPHA, t.alpha, 400f, 1f)
-                }
-            }
-            if (startDelay == 0L) animateIn() else main.postDelayed({ animateIn() }, startDelay)
+            v.scaleX = t.scale * 0.96f
+            v.scaleY = t.scale * 0.96f
+            v.alpha = t.alpha * 0.35f
+            v.spring(Spring.TX, 0f, 360f, 0.80f)
+            v.spring(Spring.TY, t.y, 360f, 0.80f)
+            v.spring(Spring.SCALE_X, t.scale, 380f, 0.82f)
+            v.spring(Spring.SCALE_Y, t.scale, 380f, 0.82f)
+            v.spring(Spring.ALPHA, t.alpha, 420f, 1f)
         }
     }
 

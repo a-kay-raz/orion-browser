@@ -263,7 +263,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val dlTitle = label(13.5f, Palette.SOFT, true)
     private val dlPct = label(15f, Palette.INK, true)
     // flash
-    private val flashText = label(13.5f, Palette.INK, true).apply { gravity = Gravity.CENTER }
+    private val flashText = label(13f, Palette.INK, true).apply {
+        gravity = Gravity.CENTER
+        typeface = Kit.FUNKY
+        letterSpacing = 0.01f
+    }
     private val flashIcon = icon(R.drawable.ic_check, 17f)
     // ask
     private val askIcon = FrameLayout(ctx)
@@ -1114,8 +1118,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /** Show a subtle colored dot when browsing in a non-default Space (null hides it). */
     fun setSpaceColor(color: Int?) {
+        val changed = color != activeSpaceColor
         activeSpaceColor = color
         refreshSpaceDot()
+        if (changed && color != null) {
+            spaceDot.scaleX = 1.75f; spaceDot.scaleY = 1.75f
+            spaceDot.spring(Spring.SCALE_X, 1f, 460f, 0.52f)
+            spaceDot.spring(Spring.SCALE_Y, 1f, 460f, 0.52f)
+        }
     }
 
     private fun refreshSpaceDot() {
