@@ -2,4 +2,6 @@
 <paths>
     <!-- downloaded files only (Android 8/9 plain-file downloads) -->
     <external-path name="downloads" path="Download/" />
+    <!-- temporary camera captures shared via FileProvider -->
+    <cache-path name="camera" path="camera/" />
 </paths>

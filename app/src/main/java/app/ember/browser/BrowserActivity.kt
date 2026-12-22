@@ -24,6 +24,11 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.provider.MediaStore
+import android.text.SpannableStringBuilder
+import android.text.Spanned
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import android.util.Rational
 import android.view.Gravity
 import android.view.MotionEvent
@@ -48,6 +53,7 @@ import android.webkit.WebViewClient
 import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.LinearLayout
+import androidx.core.content.FileProvider
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import androidx.webkit.ProfileStore
 import androidx.webkit.WebViewCompat
@@ -77,6 +83,7 @@ import app.ember.browser.ui.WalletHost
 import org.json.JSONArray
 import org.json.JSONObject
 import org.json.JSONTokener
+import java.io.File
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
@@ -96,6 +103,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         private const val PERM_GEO = 11
         private const val PERM_STORAGE = 12
         private const val PERM_NOTIF = 13
+        private const val PERM_CAMERA_FILE = 14
         private const val INCOGNITO_PROFILE = "incognito"
 
         fun ensureStoragePermission(a: Activity): Boolean {
@@ -145,7 +153,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
     private var fileCallback: ValueCallback<Array<Uri>>? = null
-    private var pendingPermission: Triple<PermissionRequest, String, Boolean>? = null
+    private var pendingCameraFile: File? = null
+    private var pendingCameraUri: Uri? = null
+    private var pendingFileParams: WebChromeClient.FileChooserParams? = null
+    private val pendingPermissions = ArrayDeque<Triple<PermissionRequest, String, Boolean>>()
     private var pendingGeo: PendingGeo? = null
 
     private data class PendingGeo(val origin: String, val host: String, val incognito: Boolean, val cb: GeolocationPermissions.Callback)
@@ -493,7 +504,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.stop(this) }
         // answer every callback the page is still waiting on, or its renderer hangs on
         fileCallback?.onReceiveValue(null); fileCallback = null
-        pendingPermission?.first?.deny(); pendingPermission = null
+        pendingPermissions.forEach { it.first.deny() }; pendingPermissions.clear()
         pendingGeo?.let { it.cb.invoke(it.origin, false, false) }; pendingGeo = null
         peekTab?.webView?.let { destroyWebView(it) }; peekTab = null; peek = null
         main.removeCallbacksAndMessages(null)
@@ -750,8 +761,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 add(Action("translate", "Translate", R.drawable.ic_translate))
                 add(Action("pdf", "Save PDF", R.drawable.ic_pdf))
                 add(Action("shield", "Shield", if (Prefs.isAdblockDisabledFor(t!!.host)) R.drawable.ic_shield_off else R.drawable.ic_shield))
-                if (t.bottomBar > 0 || Prefs.liftFor(t.host) == false)
-                    add(Action("lift", if (liftPx > 0) "Pill down" else "Pill up", if (liftPx > 0) R.drawable.ic_lift_down else R.drawable.ic_lift_up))
+                val docked = Prefs.liftFor(t.host) ?: true
+                add(Action("lift", if (docked) "Pill down" else "Pill up", if (docked) R.drawable.ic_lift_down else R.drawable.ic_lift_up))
                 add(Action("reload", "Reload", R.drawable.ic_reload))
             }
             if (t?.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
@@ -839,6 +850,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         if (face == Face.ADDRESS) suggestions.commands = commands()
         blurPage(dim)
+        updateLift()
     }
 
     /** One UI blurs what's behind an open panel. Android 12+ only; older phones just dim. */
@@ -1074,7 +1086,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "copy" -> t?.let { copy(it.url) }
             "share" -> t?.let { share(it.url, it.title) }
             "lift" -> t?.let {
-                val on = liftPx == 0
+                val on = !(Prefs.liftFor(it.host) ?: true)
                 it.host?.let { h -> Prefs.setLiftFor(h, on) }
                 updateLift()
                 island.flash(if (on) "⤒ Page sits above the pill on this site" else "⤓ Pill stays over the page on this site")
@@ -1659,7 +1671,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = !t.incognito || WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
-            mediaPlaybackRequiresUserGesture = true
+            // Allow live camera getUserMedia <video> streams to play after async permission prompts.
+            mediaPlaybackRequiresUserGesture = false
             setSupportZoom(true)
             builtInZoomControls = true
             displayZoomControls = false
@@ -2002,8 +2015,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setReadProgress(p)
         val dy = y - oldY
         if (island.face.big || !Prefs.shrinkWhileReading) return
-        if (dy > dp(6) && y > dp(120) && !island.isReading) island.setReading(true)
-        else if (dy < -dp(10) && island.isReading) island.setReading(false)
+        val atBottom = p >= 0.96f
+        if (dy > dp(6) && y > dp(120) && !atBottom && !island.isReading) {
+            island.setReading(true)
+            updateLift()
+        } else if ((dy < -dp(10) || atBottom || y <= 0) && island.isReading) {
+            island.setReading(false)
+            updateLift()
+        }
     }
 
     private fun load(t: Tab, url: String) {
@@ -2365,15 +2384,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private inner class ScrollBridge(val t: Tab) {
         @JavascriptInterface fun top(b: Boolean) { t.atTop = b }
-        /** Height (CSS px) of page buttons fixed along the bottom, 0 if none. */
-        @JavascriptInterface fun bar(h: Int) {
-            runOnUiThread {
-                main.removeCallbacks(barOff)
-                if (h > 0) { t.bottomBar = h; if (t === current) updateLift() }
-                // wait a moment before dropping back, so bars that blink don't make the pill jump
-                else if (t.bottomBar > 0) { barOffTab = t; main.postDelayed(barOff, 1200) }
-            }
-        }
         @JavascriptInterface fun barColor(css: String) {
             val col = parseCssColor(css) ?: return
             runOnUiThread {
@@ -2400,14 +2410,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
-    private var barOffTab: Tab? = null
-    private val barOff = Runnable { barOffTab?.let { it.bottomBar = 0; it.bottomBarColor = null; if (it === current) updateLift() } }
-
     /**
-     * Settle mode: only when a page has a compact real bottom bar (nav, chat input, cookie bar —
-     * detected by scroll.js; modals/sheets are ignored), we reserve a sleek pill-height strip
-     * colored to match the site's bottom background so the webpage sits cleanly above the pill.
-     * No bar -> no strip, webpage runs edge-to-edge under the floating pill.
+     * Docked by default, collapse while reading: reserve a sleek 60dp strip colored to match
+     * the page's bottom edge whenever the pill is at rest, and collapse to edge-to-edge while
+     * scrolling down to read. Per-site override via Prefs.liftFor().
      */
     private var liftPx = 0
     private var barInsetPx = 0
@@ -2416,13 +2422,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var bottomStripAnim: android.animation.ValueAnimator? = null
     private var imeOpen = false
     private fun updateLift() {
-        // While the keyboard is open the viewport is shrunk by the IME, so bar readings are
-        // measured against the wrong height — and animating the inset now would resize the
-        // WebView under the IME (sites blur their editor on every such resize). Freeze the
-        // inset as-is until the keyboard goes away; scroll.js re-reports on the resize back.
+        // While the keyboard is open, freeze the inset as-is so the WebView isn't resized
+        // under the IME (some editors blur on every resize).
         if (imeOpen) return
         val t = current
-        val on = t != null && !t.isHome && t.internal == null && customView == null && (Prefs.liftFor(t.host) ?: true) && t.bottomBar > 0
+        val on = t != null &&
+            !t.isHome &&
+            t.internal == null &&
+            customView == null &&
+            !island.isReading &&
+            (Prefs.liftFor(t.host) ?: true)
         // Keep the reserved strip compact & balanced around the 38dp pill (12dp bottom + 10dp top = 60dp).
         val want = if (on) dp(60) else 0
         updateBottomStripColor(on)
@@ -2589,10 +2598,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (!sameHost) { t.favicon = favicon; t.color = Palette.forHost(t.host); view.settings.textZoom = Prefs.textZoomFor(t.host) }
             t.reader = false
             t.readMinutes = 0
-            // a new page starts with no bottom bar: the last page's bar must not keep the pill up
-            if (t.bottomBar > 0 || t.bottomBarColor != null) {
-                t.bottomBar = 0; t.bottomBarColor = null
-                if (barOffTab === t) main.removeCallbacks(barOff)
+            // a new page starts with a fresh bottom-edge color
+            if (t.bottomBarColor != null) {
+                t.bottomBarColor = null
                 if (t === current) updateLift()
             }
             if (t === mediaTab) { mediaTab = null; mediaPlaying = false; updateMediaIsland() }
@@ -2612,7 +2620,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
                 if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null)
                 app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
-            if (t === current) { island.setReading(false); updateIsland() }
+            if (t === current) { island.setReading(false); updateIsland(); updateLift() }
             if (t === peekTab) updatePeek()
         }
 
@@ -2863,25 +2871,30 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             requestedOrientation = if (t.videoW > 0 && t.videoH > t.videoW)
                 ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
             else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            updateLift()
         }
 
         override fun onHideCustomView() = exitFullscreen()
 
         override fun onShowFileChooser(view: WebView, cb: ValueCallback<Array<Uri>>, params: FileChooserParams): Boolean {
             fileCallback?.onReceiveValue(null)
+            clearPendingCamera(deleteFile = true)
+            pendingFileParams = null
             fileCallback = cb
-            return try {
-                startActivityForResult(Intent.createChooser(params.createIntent(), "Choose a file"), REQ_FILE); true
-            } catch (e: ActivityNotFoundException) {
-                fileCallback = null; false
-            }
+            val ok = launchFileChooser(params, allowCamera = true)
+            if (!ok) fileCallback = null
+            return ok
         }
 
         override fun onPermissionRequest(request: PermissionRequest) = runOnUiThread { askWebPermission(request, t.incognito) }
 
+        override fun onPermissionRequestCanceled(request: PermissionRequest) = runOnUiThread {
+            pendingPermissions.removeAll { it.first === request }
+        }
+
         override fun onGeolocationPermissionsShowPrompt(origin: String, callback: GeolocationPermissions.Callback) {
             val host = Uri.parse(origin).host ?: origin
-            val decide = { ok: Boolean ->
+            val decide: (Boolean) -> Unit = { ok ->
                 if (!ok) { blockedPerms += "${if (t.incognito) "i" else "n"}:geo:$host"; callback.invoke(origin, false, false) }
                 else {
                     val perms = arrayOf(Manifest.permission.ACCESS_FINE_LOCATION, Manifest.permission.ACCESS_COARSE_LOCATION)
@@ -2918,6 +2931,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         cb?.onCustomViewHidden()
         setSystemBars(!Prefs.fullscreen)
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        updateLift()
         root.requestApplyInsets()
     }
 
@@ -3423,48 +3437,141 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         val host = req.origin.host ?: req.origin.toString()
         val kinds = wanted.map { when (it) { PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "cam"; PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "mic"; else -> "drm" } }
-        val decide = { ok: Boolean ->
-            if (!ok) { kinds.forEach { blockedPerms += "${if (incognito) "i" else "n"}:$it:$host" }; req.deny() }
-            else {
+        val decide: (Boolean) -> Unit = { ok ->
+            if (!ok) {
+                kinds.forEach { blockedPerms += "${if (incognito) "i" else "n"}:$it:$host" }
+                runCatching { req.deny() }
+            } else {
                 val need = ArrayList<String>()
                 if (cam) need += Manifest.permission.CAMERA
                 if (mic) need += Manifest.permission.RECORD_AUDIO
                 val missing = need.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
                 if (missing.isEmpty()) {
                     if (!incognito) kinds.forEach { Prefs.allowPerm(host, it) }
-                    req.grant(wanted.toTypedArray())
+                    runCatching { req.grant(wanted.toTypedArray()) }
                 } else {
-                    if (pendingPermission?.first !== req) pendingPermission?.first?.deny()
-                    pendingPermission = Triple(req, host, incognito)
-                    requestPermissions(missing.toTypedArray(), PERM_WEB)
+                    val wasEmpty = pendingPermissions.isEmpty()
+                    pendingPermissions += Triple(req, host, incognito)
+                    if (wasEmpty) requestPermissions(missing.toTypedArray(), PERM_WEB)
                 }
             }
         }
         when {
             !incognito && kinds.all { Prefs.permAllowed(host, it) } -> decide(true)
-            kinds.any { "${if (incognito) "i" else "n"}:$it:$host" in blockedPerms } -> req.deny()
+            kinds.any { "${if (incognito) "i" else "n"}:$it:$host" in blockedPerms } -> runCatching { req.deny() }
             else -> island.ask(icon, host, what, "Block", "Allow", cb = decide)
+        }
+    }
+
+    private fun clearPendingCamera(deleteFile: Boolean) {
+        if (deleteFile) runCatching { pendingCameraFile?.delete() }
+        pendingCameraFile = null
+        pendingCameraUri = null
+    }
+
+    private fun createCameraIntent(video: Boolean): Intent? = runCatching {
+        val dir = File(cacheDir, "camera").apply { mkdirs() }
+        val cutoff = System.currentTimeMillis() - 3_600_000L
+        dir.listFiles()?.forEach { if (it.lastModified() < cutoff) it.delete() }
+        val file = File.createTempFile(if (video) "vid_" else "img_", if (video) ".mp4" else ".jpg", dir)
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
+        pendingCameraFile = file
+        pendingCameraUri = uri
+        Intent(if (video) MediaStore.ACTION_VIDEO_CAPTURE else MediaStore.ACTION_IMAGE_CAPTURE).apply {
+            putExtra(MediaStore.EXTRA_OUTPUT, uri)
+            clipData = ClipData.newRawUri("", uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION)
+        }
+    }.getOrNull()
+
+    private fun launchFileChooser(params: WebChromeClient.FileChooserParams, allowCamera: Boolean): Boolean {
+        val accepts = params.acceptTypes.orEmpty().map { it.lowercase() }
+        val wantsImage = accepts.any { it.contains("image/") || it.endsWith(".jpg") || it.endsWith(".jpeg") || it.endsWith(".png") || it.endsWith(".webp") }
+        val wantsVideo = accepts.any { it.contains("video/") || it.endsWith(".mp4") || it.endsWith(".webm") }
+        val wantsAny = accepts.all { it.isBlank() } || accepts.any { it == "*/*" }
+        val mediaWanted = wantsImage || wantsVideo || wantsAny
+        val isVideo = wantsVideo && !wantsImage
+        val hasCamPerm = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+        if (allowCamera && params.isCaptureEnabled && mediaWanted) {
+            if (!hasCamPerm) {
+                pendingFileParams = params
+                requestPermissions(arrayOf(Manifest.permission.CAMERA), PERM_CAMERA_FILE)
+                return true
+            }
+            val camIntent = createCameraIntent(isVideo)
+            if (camIntent != null) {
+                try {
+                    startActivityForResult(camIntent, REQ_FILE)
+                    return true
+                } catch (_: ActivityNotFoundException) {
+                    clearPendingCamera(deleteFile = true)
+                }
+            }
+        }
+        return try {
+            val chooser = Intent.createChooser(params.createIntent(), "Choose a file")
+            if (allowCamera && hasCamPerm && mediaWanted) {
+                createCameraIntent(isVideo)?.let {
+                    chooser.putExtra(Intent.EXTRA_INITIAL_INTENTS, arrayOf(it))
+                }
+            }
+            startActivityForResult(chooser, REQ_FILE)
+            true
+        } catch (_: ActivityNotFoundException) {
+            clearPendingCamera(deleteFile = true)
+            false
         }
     }
 
     override fun onRequestPermissionsResult(code: Int, perms: Array<out String>, results: IntArray) {
         super.onRequestPermissionsResult(code, perms, results)
         when (code) {
-            PERM_WEB -> pendingPermission?.let { (req, host, incognito) ->
+            PERM_WEB -> {
+                val asked = perms.toSet()
+                val batch = pendingPermissions.toList()
+                pendingPermissions.clear()
                 val ok = HashSet<String>()
                 if (checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED) ok += PermissionRequest.RESOURCE_VIDEO_CAPTURE
                 if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ok += PermissionRequest.RESOURCE_AUDIO_CAPTURE
                 ok += PermissionRequest.RESOURCE_PROTECTED_MEDIA_ID
-                val grant = req.resources.filter { it in ok }
-                if (grant.isEmpty()) req.deny()
-                else {
-                    if (!incognito) grant.forEach {
-                        val k = when (it) { PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "cam"; PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "mic"; else -> "drm" }
-                        Prefs.allowPerm(host, k)
+                val nextMissing = LinkedHashSet<String>()
+                for (entry in batch) {
+                    val (req, host, incognito) = entry
+                    val stillNeeded = buildList {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in req.resources &&
+                            checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED &&
+                            Manifest.permission.CAMERA !in asked) add(Manifest.permission.CAMERA)
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in req.resources &&
+                            checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED &&
+                            Manifest.permission.RECORD_AUDIO !in asked) add(Manifest.permission.RECORD_AUDIO)
                     }
-                    req.grant(grant.toTypedArray())
+                    if (stillNeeded.isNotEmpty()) {
+                        pendingPermissions += entry
+                        nextMissing += stillNeeded
+                        continue
+                    }
+                    val grant = req.resources.filter { it in ok }
+                    runCatching {
+                        if (grant.isEmpty()) req.deny()
+                        else {
+                            if (!incognito) grant.forEach {
+                                val k = when (it) { PermissionRequest.RESOURCE_VIDEO_CAPTURE -> "cam"; PermissionRequest.RESOURCE_AUDIO_CAPTURE -> "mic"; else -> "drm" }
+                                Prefs.allowPerm(host, k)
+                            }
+                            req.grant(grant.toTypedArray())
+                        }
+                    }
                 }
-                pendingPermission = null
+                if (nextMissing.isNotEmpty()) requestPermissions(nextMissing.toTypedArray(), PERM_WEB)
+            }
+            PERM_CAMERA_FILE -> {
+                val params = pendingFileParams ?: return
+                pendingFileParams = null
+                val granted = checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                if (!launchFileChooser(params, allowCamera = granted)) {
+                    fileCallback?.onReceiveValue(null)
+                    fileCallback = null
+                }
             }
             PERM_GEO -> pendingGeo?.let { g ->
                 val granted = results.any { it == PackageManager.PERMISSION_GRANTED }
@@ -3589,7 +3696,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 resultCode != RESULT_OK -> null
                 clip != null -> Array(clip.itemCount) { clip.getItemAt(it).uri }
                 else -> WebChromeClient.FileChooserParams.parseResult(resultCode, data)
+                    ?: pendingCameraUri?.takeIf { (pendingCameraFile?.length() ?: 0L) > 0L }?.let { arrayOf(it) }
             }
+            clearPendingCamera(deleteFile = uris == null || uris.firstOrNull() != pendingCameraUri)
             cb.onReceiveValue(uris)
         }
     }
