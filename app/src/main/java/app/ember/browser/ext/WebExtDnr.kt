@@ -247,6 +247,7 @@ object WebExtDnr {
         resourceType: String,
         method: String? = null,
         tabId: Int = -1,
+        extAllowed: (String) -> Boolean = { true },
     ): Decision {
         if (index.all.isEmpty()) return Decision.None
         val reqUri = runCatching { URI(requestUrl) }.getOrNull() ?: return Decision.None
@@ -261,6 +262,7 @@ object WebExtDnr {
         val deadline = System.nanoTime() + 40_000_000L
         var checked = 0
         index.forEachCandidate(reqHost, initHost) { r ->
+            if (!extAllowed(r.extId)) return@forEachCandidate true
             if ((++checked and 0xFF) == 0 && System.nanoTime() > deadline) return@forEachCandidate false
             if (r.requiredLiteral != null && r.requiredLiteral !in urlLower) return@forEachCandidate true
             if (!matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId)) {

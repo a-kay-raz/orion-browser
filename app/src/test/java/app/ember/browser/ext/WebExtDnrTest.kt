@@ -63,5 +63,12 @@ class WebExtDnrTest {
         )
         val d4First = WebExtDnr.evaluate(rules, "https://tracker.net/p.js", "https://www.tracker.net/", "script")
         assertEquals(WebExtDnr.Decision.None, d4First)
+
+        // User site-access: a disallowed extension's rules never match.
+        val denied = WebExtDnr.evaluate(
+            WebExtDnr.IndexedRules(rules),
+            "https://sub.ads.example.com/banner.js", "https://news.site/", "script",
+        ) { extId -> extId != "ext42" }
+        assertEquals(WebExtDnr.Decision.None, denied)
     }
 }

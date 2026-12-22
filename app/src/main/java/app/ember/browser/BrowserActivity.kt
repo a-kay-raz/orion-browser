@@ -321,6 +321,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 created ?: org.json.JSONObject().put("url", url)
             }
         }
+        app.ember.browser.ext.Extensions.onAutoUpdated = { extId -> onExtensionsChanged(extId, fromSettings = false) }
         app.ember.browser.ext.Extensions.onWxOpenExtPage = { ext, path ->
             runOnUiThread {
                 val open = Runnable { openExtPopup(ext, path) }

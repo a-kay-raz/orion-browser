@@ -101,6 +101,7 @@ object Extensions {
     var onWxSearchQuery: ((text: String, disposition: String) -> Unit)? = null
     /** Evaluate JS in a tab and report the raw evaluateJavascript result. */
     var onWxEvalInTab: ((tabId: Long, js: String, cb: (String?) -> Unit) -> Unit)? = null
+    var onAutoUpdated: ((extId: String) -> Unit)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -310,6 +311,38 @@ object Extensions {
             }
         }
         reloadFromDb()
+        checkAutoUpdates()
+    }
+
+    /** Silent update check for extensions with auto-update on and a known source. */
+    private fun checkAutoUpdates() {
+        val due = loadedList.filter {
+            it.row.enabled && !it.row.sourceUrl.isNullOrBlank() && config(it.row.id).autoUpdate
+        }
+        if (due.isEmpty()) return
+        rpcIo.execute {
+            for (ext in due) {
+                runCatching {
+                    val url = ext.row.sourceUrl ?: return@runCatching
+                    if (ext.kind == "webext" || WebExtPkg.isPackageName(url)) {
+                        val prev = preparePackageInstall(fetchPackageBytes(url), url, ext.webExt?.storeId)
+                        val acc = prev.result as? WebExtPkg.ParseResult.Accepted
+                        if (acc != null && acc.manifest.version.isNotBlank() &&
+                            acc.manifest.version != ext.row.version) {
+                            commitPackageInstall(prev, incognito = ext.row.incognito)
+                            main.post { onAutoUpdated?.invoke(ext.row.id) }
+                        } else discardPackagePreview(prev)
+                    } else {
+                        val (text, isStyle) = fetchInstallText(url)
+                        val prev = prepareInstall(text, url, isStyle)
+                        if (prev.meta.version.isNotBlank() && prev.meta.version != ext.row.version) {
+                            commitInstall(prev, incognito = ext.row.incognito)
+                            main.post { onAutoUpdated?.invoke(ext.row.id) }
+                        }
+                    }
+                }
+            }
+        }
     }
 
     fun isIsolatedWorldSupported(): Boolean =
@@ -331,6 +364,7 @@ object Extensions {
             idMap[r.id] = ext
             secMap[sec] = ext
         }
+        configCache.clear()
         byId = idMap
         bySecret = secMap
         loadedList = list
@@ -340,6 +374,11 @@ object Extensions {
             if (ext.row.enabled && ext.kind == "webext") {
                 if (ext.webExt?.background != null) WebExtBgHost.ensureStarted(ext)
                 rescheduleAlarms(ext)
+            } else {
+                // Disabled: no alarm may wake it; background sync above stops the host.
+                wxAlarmRunnables.keys.filter { it.startsWith("${ext.row.id}|") }.forEach { k ->
+                    wxAlarmRunnables.remove(k)?.let { main.removeCallbacks(it) }
+                }
             }
         }
     }
@@ -424,6 +463,7 @@ object Extensions {
         val incog = ArrayList<WebExtDnr.Rule>()
         for (ext in loadedList) {
             if (!ext.row.enabled || ext.kind != "webext") continue
+            if (config(ext.row.id).siteAccess == "click") continue
             val rules = ArrayList<WebExtDnr.Rule>()
             rules += dnrStaticRules(ext)
             rules += parsedDnrJson(ext.row.id, dnrDynamicRules(ext), 30_000, "_dynamic")
@@ -471,6 +511,133 @@ object Extensions {
 
     private fun registeredScripts(ext: LoadedExt): JSONArray =
         readWxState(ext.row.id).optJSONArray("registeredScripts") ?: JSONArray()
+
+    // ---------- user configuration (settings UI; persisted in wx-state "config") ----------
+
+    /** Chrome-style per-extension configuration the user controls from the details sheet. */
+    data class ExtConfig(
+        /** "all" = every site the extension matches, "specific" = only [siteHosts], "click" = only when tapped. */
+        val siteAccess: String = "all",
+        val siteHosts: List<String> = emptyList(),
+        val deniedHosts: List<String> = emptyList(),
+        val pinned: Boolean = false,
+        val revokedPerms: List<String> = emptyList(),
+        val revokedOrigins: List<String> = emptyList(),
+        val autoUpdate: Boolean = true,
+    )
+
+    private val configCache = ConcurrentHashMap<String, ExtConfig>()
+
+    fun config(extId: String): ExtConfig = configCache.getOrPut(extId) {
+        val c = readWxState(extId).optJSONObject("config") ?: return@getOrPut ExtConfig()
+        fun arr(k: String) = c.optJSONArray(k)?.let { a ->
+            (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+        }.orEmpty()
+        ExtConfig(
+            siteAccess = c.optString("siteAccess", "all").takeIf { it in setOf("all", "specific", "click") } ?: "all",
+            siteHosts = arr("siteHosts"), deniedHosts = arr("deniedHosts"),
+            pinned = c.optBoolean("pinned", false),
+            revokedPerms = arr("revokedPerms"), revokedOrigins = arr("revokedOrigins"),
+            autoUpdate = c.optBoolean("autoUpdate", true),
+        )
+    }
+
+    fun saveConfig(extId: String, cfg: ExtConfig) {
+        configCache[extId] = cfg
+        updateWxState(extId) { st ->
+            st.put("config", JSONObject()
+                .put("siteAccess", cfg.siteAccess)
+                .put("siteHosts", JSONArray(cfg.siteHosts))
+                .put("deniedHosts", JSONArray(cfg.deniedHosts))
+                .put("pinned", cfg.pinned)
+                .put("revokedPerms", JSONArray(cfg.revokedPerms))
+                .put("revokedOrigins", JSONArray(cfg.revokedOrigins))
+                .put("autoUpdate", cfg.autoUpdate))
+        }
+        bundleCache.keys.removeIf { it.startsWith("$extId|") }
+        refreshDnrRules()
+    }
+
+    private fun hostIn(host: String, list: List<String>): Boolean =
+        list.any { h -> val d = h.lowercase(Locale.US).removePrefix("*."); host == d || host.endsWith(".$d") }
+
+    /** True when the user's site-access setting lets [ext] run on [host] (null host = extension page). */
+    fun siteAllowed(ext: LoadedExt, host: String?): Boolean {
+        if (host.isNullOrBlank()) return true
+        val cfg = config(ext.row.id)
+        if (hostIn(host, cfg.deniedHosts)) return false
+        return when (cfg.siteAccess) {
+            "specific" -> hostIn(host, cfg.siteHosts)
+            "click" -> false
+            else -> true
+        }
+    }
+
+    /** JS guard prefixed to content bundles so site-access is honoured per page, not per tab. */
+    private fun siteGuardJs(ext: LoadedExt): String {
+        val cfg = config(ext.row.id)
+        if (cfg.siteAccess == "all" && cfg.deniedHosts.isEmpty()) return ""
+        fun arr(l: List<String>) = l.joinToString(",") { JSONObject.quote(it) }
+        return "(function(){try{var h=(location.hostname||'').toLowerCase();" +
+            "var den=[${arr(cfg.deniedHosts)}],only=[${arr(cfg.siteHosts)}];" +
+            "function hit(l){return l.some(function(d){d=d.replace(/^\*\./,'');return h===d||h.endsWith('.'+d);});}" +
+            "if(hit(den))return false;" +
+            if (cfg.siteAccess == "specific") "return hit(only);}catch(e){return false;}})()" else "return true;}catch(e){return true;}})()"
+    }
+
+    private fun wrapSiteGuard(ext: LoadedExt, js: String): String {
+        val g = siteGuardJs(ext)
+        if (g.isEmpty()) return js
+        // siteGuardJs returns a boolean expression; only run the bundle when allowed.
+        return "if($g){\n$js\n}"
+    }
+
+    /** Storage + package bytes on disk for the details sheet. */
+    fun storageUsageBytes(extId: String): Long {
+        var total = runCatching { Db.extStorageBytes(extId) }.getOrDefault(0L)
+        runCatching {
+            File(extRoot, extId).walkTopDown().forEach { if (it.isFile) total += it.length() }
+        }
+        return total
+    }
+
+    /** Clear saved extension data (storage areas + session), keeping install + user configuration. */
+    fun clearExtData(extId: String) {
+        runCatching { Db.extClear(extId) }
+        incogStorage.remove(extId)
+        wxSessionStorage.remove(extId to false)
+        wxSessionStorage.remove(extId to true)
+        updateWxState(extId) { st ->
+            // Runtime state the extension rebuilds; user config + grants stay.
+            st.remove("dnrDynamic"); st.remove("dnrEnabled")
+        }
+        dnrSessionRules.remove(extId)
+        bundleCache.keys.removeIf { it.startsWith("$extId|") }
+        refreshDnrRules()
+    }
+
+    fun clearRuntimeLog(extId: String) {
+        runtimeMissingApis.remove(extId)
+        runtimeErrors.remove(extId)
+    }
+
+    /** Editable source for userscripts/userstyles (null for WebExtensions). */
+    fun scriptSource(ext: LoadedExt): String? {
+        if (ext.kind == "webext") return null
+        val f = File(File(extRoot, ext.row.id), ext.row.entryPath)
+        return if (f.isFile) runCatching { f.readText() }.getOrNull() else null
+    }
+
+    /** Effective permissions after user revocation (manifest + granted - revoked). */
+    fun effectivePerms(ext: LoadedExt): Pair<List<String>, List<String>> {
+        val (gp, go) = grantedPerms(ext)
+        val cfg = config(ext.row.id)
+        val perms = ((ext.webExt?.permissions.orEmpty()) + gp).distinct().filter { it !in cfg.revokedPerms }
+        val origins = ((ext.webExt?.hostPermissions.orEmpty()) + go).distinct().filter { it !in cfg.revokedOrigins }
+        return perms to origins
+    }
+
+    fun isPermRevoked(ext: LoadedExt, perm: String): Boolean = perm in config(ext.row.id).revokedPerms
 
 
     // ---------- WebExtension extra APIs (tabs/cookies/downloads/menus/alarms/…) ----------
@@ -874,6 +1041,8 @@ object Extensions {
             val ext = byId[extId] ?: continue
             if (!ext.row.enabled || ext.kind != "webext") continue
             if (incognito && !ext.row.incognito) continue
+            if (!siteAllowed(ext, hostOf(pageUrl) ?: hostOf(urlStr))) continue
+            if (isPermRevoked(ext, "webRequestBlocking")) continue
             for (stage in listOf("onBeforeRequest", "onBeforeSendHeaders", "onHeadersReceived")) {
                 val regs = stages[stage] ?: continue
                 val reg = (0 until regs.length()).mapNotNull { regs.optJSONObject(it) }
@@ -1985,6 +2154,11 @@ object Extensions {
                 installedAt = existing?.row?.installedAt ?: now,
                 updatedAt = now,
             )
+            // User config/grants/dynamic rules live in wx-state.json: carry across the swap.
+            runCatching {
+                val oldState = File(oldDir, "wx-state.json")
+                if (oldState.isFile) oldState.copyTo(File(dir, "wx-state.json"), overwrite = true)
+            }
             Db.upsertExtension(row)
             oldDir.deleteRecursively()
             reloadFromDb()
@@ -2058,6 +2232,10 @@ object Extensions {
                 if (hadExistingDir) oldDir.renameTo(dir)
                 throw IllegalStateException("Failed to activate staged extension directory")
             }
+            runCatching {
+                val oldState = File(oldDir, "wx-state.json")
+                if (oldState.isFile) oldState.copyTo(File(dir, "wx-state.json"), overwrite = true)
+            }
             try {
                 Db.upsertExtension(row)
             } catch (t: Throwable) {
@@ -2098,6 +2276,7 @@ object Extensions {
         wxSessionStorage.remove(id to true)
         wxPendingMsgs.keys.removeIf { it.startsWith("$id:") }
         wxPorts.keys.removeIf { it.startsWith("$id:") }
+        configCache.remove(id)
         wxActionBadges.remove(id)
         wxActionTitles.remove(id)
         notifyLastMs.remove(id)
@@ -2489,7 +2668,7 @@ object Extensions {
         if (!urlStr.startsWith("http://", true) && !urlStr.startsWith("https://", true)) return DnrOutcome.None
         if (!req.isForMainFrame && isAdblockSessionAllowed(tabId, pageUrl)) return DnrOutcome.Allow
         val resType = guessDnrResourceType(req, urlStr)
-        return when (val d = WebExtDnr.evaluate(rules, urlStr, pageUrl, resType, req.method, tabId.toInt())) {
+        return when (val d = WebExtDnr.evaluate(rules, urlStr, pageUrl, resType, req.method, tabId.toInt()) { extId -> byId[extId]?.let { siteAllowed(it, hostOf(pageUrl) ?: hostOf(urlStr)) } ?: false }) {
             is WebExtDnr.Decision.None -> DnrOutcome.None
             is WebExtDnr.Decision.Allow -> {
                 recordDnrMatch(d.extId, d.ruleId, d.rulesetId, tabId)
@@ -2683,6 +2862,22 @@ object Extensions {
             bySecret[sec] ?: return@WebMessageListener
         }
         if (!ext.row.enabled || (incognito && !ext.row.incognito)) return@WebMessageListener
+        // User-revoked permissions: the matching API refuses, like Chrome after revocation.
+        val revokedGate = when {
+            op.startsWith("wx.cookies.") -> "cookies"
+            op.startsWith("wx.downloads.") -> "downloads"
+            op.startsWith("wx.notifications.") -> "notifications"
+            op.startsWith("wx.alarms.") -> "alarms"
+            op.startsWith("wx.contextMenus.") -> "contextMenus"
+            op.startsWith("wx.scripting.") -> "scripting"
+            op.startsWith("wx.dnr.") -> "declarativeNetRequest"
+            op.startsWith("wx.webRequest.") -> "webRequest"
+            else -> null
+        }
+        if (revokedGate != null && isPermRevoked(ext, revokedGate)) {
+            replyErr(replyProxy, callId, "Permission '$revokedGate' was revoked by the user")
+            return@WebMessageListener
+        }
 
         val frameKey = "$tabId:${replyProxy.hashCode()}"
         val extProxies = proxies.getOrPut(ext.row.id) { ConcurrentHashMap() }
@@ -3248,8 +3443,7 @@ object Extensions {
             "wx.permissions.contains", "wx.permissions.getAll", "wx.permissions.request" ->
                 if (ext.kind == "webext" && ext.webExt != null) {
                     val (grantedP, grantedO) = grantedPerms(ext)
-                    val allP = (ext.webExt.permissions + grantedP).distinct()
-                    val allO = (ext.webExt.hostPermissions + grantedO).distinct()
+                    val (allP, allO) = effectivePerms(ext)
                     when (op) {
                         "wx.permissions.getAll" -> replyOk(
                             replyProxy, callId,
@@ -3284,6 +3478,13 @@ object Extensions {
                             updateWxState(ext.row.id) { st ->
                                 st.put("grantedPerms", JSONArray((grantedP + reqP).distinct()))
                                 st.put("grantedOrigins", JSONArray((grantedO + reqO).distinct()))
+                            }
+                            val cfg0 = config(ext.row.id)
+                            if (cfg0.revokedPerms.any { it in reqP } || cfg0.revokedOrigins.any { it in reqO }) {
+                                saveConfig(ext.row.id, cfg0.copy(
+                                    revokedPerms = cfg0.revokedPerms.filter { it !in reqP },
+                                    revokedOrigins = cfg0.revokedOrigins.filter { it !in reqO },
+                                ))
                             }
                             pushToExtContexts(
                                 ext, JSONObject().put("push", "wx.permissions.added")
@@ -3856,7 +4057,7 @@ object Extensions {
         val m = ext.webExt ?: return null
         val registeredArr = registeredScripts(ext)
         val cacheKey = ext.row.id + "|" + ext.row.version + "|" + worldFilter + "|" +
-            includeApiShim + "|" + registeredArr.toString().hashCode()
+            includeApiShim + "|" + registeredArr.toString().hashCode() + "|" + config(ext.row.id).hashCode()
         bundleCache[cacheKey]?.let { return it }
         // Manifest content_scripts plus dynamically registered ones (scripting API;
         // uBO Lite registers all of its cosmetic/scriptlet scripts this way).
@@ -3918,8 +4119,9 @@ object Extensions {
             includeApiShim = includeApiShim,
         )
         if (bundleCache.size > 64) bundleCache.clear()
-        bundleCache[cacheKey] = built
-        return built
+        val guarded = wrapSiteGuard(ext, built)
+        bundleCache[cacheKey] = guarded
+        return guarded
     }
 
     private fun replyErr(proxy: JavaScriptReplyProxy, callId: Long, err: String) {
@@ -3943,6 +4145,7 @@ object Extensions {
         if (!entryFile.isFile) return null
         val body = entryFile.readText()
         val codeSb = StringBuilder(body.length + 1024)
+        siteGuardJs(ext).takeIf { it.isNotEmpty() }?.let { codeSb.append("if(!").append(it).append(")return;\n") }
         for (req in ext.requires) {
             val rf = File(dir, req.localFile)
             if (rf.isFile) codeSb.append(rf.readText()).append("\n;\n")

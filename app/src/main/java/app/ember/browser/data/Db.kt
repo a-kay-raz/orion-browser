@@ -282,6 +282,15 @@ object Db {
         }
     }
 
+    fun extClear(extId: String) =
+        h.writableDatabase.delete("ext_storage", "ext_id=?", arrayOf(extId))
+
+    fun extStorageBytes(extId: String): Long =
+        h.readableDatabase.rawQuery(
+            "SELECT COALESCE(SUM(LENGTH(CAST(k AS BLOB))+LENGTH(CAST(v AS BLOB))),0) FROM ext_storage WHERE ext_id=?",
+            arrayOf(extId),
+        ).use { c -> if (c.moveToFirst()) c.getLong(0) else 0L }
+
     fun extRemove(extId: String, keys: List<String>) {
         if (keys.isEmpty()) return
         val db = h.writableDatabase

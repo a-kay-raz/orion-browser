@@ -17,6 +17,8 @@ import app.ember.browser.ext.WebExtPkg
 object ExtUi {
 
     private const val MAX_IMPORT_BYTES = 8 * 1024 * 1024
+    private val io = java.util.concurrent.Executors.newCachedThreadPool()
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
 
     fun openManagerSheet(
         act: Activity,
@@ -33,7 +35,7 @@ object ExtUi {
             onOpenStore(siteHost)
         }
         s.option("Import from device", "Pick a local .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
-        for (ext in list) {
+        for (ext in list.sortedByDescending { Extensions.config(it.row.id).pinned }) {
             val rules = when {
                 "*://*/*" in ext.matches || "<all_urls>" in ext.matches -> "All sites"
                 ext.matches.isNotEmpty() -> "${ext.matches.size} site rule${if (ext.matches.size == 1) "" else "s"}"
@@ -41,9 +43,10 @@ object ExtUi {
             }
             val ver = ext.row.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
             val inc = if (ext.row.incognito) " · Incognito" else ""
+            val pin = if (Extensions.config(ext.row.id).pinned) " · Pinned" else ""
             val st = if (ext.row.enabled) "On" else "Off"
-            s.option(ext.row.name, "$ver$rules · $st$inc", R.drawable.ic_extensions, selected = ext.row.enabled) {
-                openDetailSheet(act, ext, tabs, onChanged)
+            s.option(ext.row.name, "$ver$rules · $st$inc$pin", R.drawable.ic_extensions, selected = ext.row.enabled) {
+                openDetailSheet(act, ext, tabs, onChanged, siteHost)
             }
         }
         s.show()
@@ -54,47 +57,319 @@ object ExtUi {
         ext: Extensions.LoadedExt,
         tabs: List<Tab>,
         onChanged: (reloadExtId: String?) -> Unit,
+        siteHost: String? = null,
     ) {
         val live = Extensions.list().firstOrNull { it.row.id == ext.row.id } ?: ext
+        val cfg = Extensions.config(live.row.id)
+        val kindLabel = when (live.kind) {
+            "webext" -> "WebExtension MV${live.webExt?.manifestVersion ?: 3}"
+            "userstyle" -> "UserStyle"
+            else -> "Userscript"
+        }
+        val ver = live.row.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
         val desc = live.row.description.ifBlank { (live.matches + live.includes).take(3).joinToString(", ") }
-        val s = Sheet(act, live.row.name, desc)
-        var enabled = live.row.enabled
-        var incog = live.row.incognito
-        s.check("Enabled", enabled) { on ->
-            enabled = on
+        val s = Sheet(act, live.row.name, "$ver$kindLabel" + if (desc.isNotBlank()) "\n$desc" else "")
+        val curHost = siteHost?.takeIf { it.isNotBlank() }
+            ?: tabs.firstOrNull { it.url.startsWith("http") }?.host
+                ?.removePrefix("www.")?.takeIf { it.isNotBlank() }
+
+        s.check("Enabled", live.row.enabled) { on ->
             Extensions.setEnabled(live.row.id, on)
             onChanged(live.row.id)
         }
-        s.check("Allow in Incognito", incog) { on ->
-            incog = on
+        s.check("Allow in Incognito", live.row.incognito) { on ->
             Extensions.setIncognito(live.row.id, on)
             onChanged(live.row.id)
         }
+        s.check("Pin to toolbar", cfg.pinned) { on ->
+            Extensions.saveConfig(live.row.id, Extensions.config(live.row.id).copy(pinned = on))
+            onChanged(live.row.id)
+        }
+        if (!live.row.sourceUrl.isNullOrBlank()) {
+            s.check("Auto-update", cfg.autoUpdate) { on ->
+                Extensions.saveConfig(live.row.id, Extensions.config(live.row.id).copy(autoUpdate = on))
+            }
+        }
+
+        // Site access (Chrome-style): all / specific / on click, plus per-site block.
+        val accessLabel = when (cfg.siteAccess) {
+            "specific" -> "Specific sites (${cfg.siteHosts.size})"
+            "click" -> "On click only"
+            else -> "All sites it matches"
+        }
+        s.option("Site access", accessLabel, R.drawable.ic_globe) {
+            openSiteAccessSheet(act, live, curHost, onChanged)
+        }
+        if (curHost != null) {
+            s.check("Run on $curHost", curHost !in cfg.deniedHosts && Extensions.siteAllowed(live, curHost)) { on ->
+                val c0 = Extensions.config(live.row.id)
+                val next = if (on) {
+                    c0.copy(
+                        deniedHosts = c0.deniedHosts - curHost,
+                        siteHosts = if (c0.siteAccess == "specific") (c0.siteHosts + curHost).distinct() else c0.siteHosts,
+                        siteAccess = if (c0.siteAccess == "click") "specific" else c0.siteAccess,
+                    )
+                } else c0.copy(deniedHosts = (c0.deniedHosts + curHost).distinct())
+                Extensions.saveConfig(live.row.id, next)
+                onChanged(live.row.id)
+            }
+        }
+
         if (live.kind == "webext") {
+            val popup = live.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+            val options = live.webExt?.optionsPage?.takeIf(String::isNotBlank)
+            val badge = Extensions.actionBadge(live.row.id)
+            if (popup != null) {
+                s.option("Open popup", if (badge.isNotBlank()) "Badge: $badge" else null, R.drawable.ic_extensions) {
+                    Extensions.onWxOpenExtPage?.invoke(live, popup)
+                }
+            }
+            if (options != null) {
+                s.option("Extension options", "Its own settings page", R.drawable.ic_settings) {
+                    Extensions.onWxOpenExtPage?.invoke(live, options)
+                }
+            }
+            // Permissions with plain-language meaning; tap toggles revoke/grant.
+            val m = live.webExt
+            if (m != null && (m.permissions.isNotEmpty() || m.optionalPermissions.isNotEmpty())) {
+                addInfoRow(act, s, R.drawable.ic_shield, s.col.accent,
+                    "Permissions — tap one to revoke or allow it again. Revoked APIs refuse to run.")
+                val allPerms = (m.permissions + m.optionalPermissions).distinct()
+                for (perm in allPerms) {
+                    val revoked = perm in cfg.revokedPerms
+                    val optional = perm in m.optionalPermissions && perm !in m.permissions
+                    s.option(
+                        perm + if (revoked) " (revoked)" else "",
+                        permissionMeaning(perm) + if (optional) " · optional" else "",
+                        R.drawable.ic_lock, selected = !revoked,
+                    ) {
+                        val c0 = Extensions.config(live.row.id)
+                        Extensions.saveConfig(live.row.id, c0.copy(
+                            revokedPerms = if (revoked) c0.revokedPerms - perm else (c0.revokedPerms + perm).distinct(),
+                        ))
+                        onChanged(live.row.id)
+                        openDetailSheet(act, live, tabs, onChanged)
+                    }
+                }
+            }
+            if (m != null && (m.hostPermissions.isNotEmpty() || m.optionalHostPermissions.isNotEmpty())) {
+                addInfoRow(act, s, R.drawable.ic_globe, s.col.accent,
+                    "Site permissions:\n" + (m.hostPermissions + m.optionalHostPermissions).distinct()
+                        .joinToString("\n") { "• $it" + if (it in cfg.revokedOrigins) " (revoked)" else "" })
+            }
+            if (m != null && m.commands.isNotEmpty()) {
+                addInfoRow(act, s, R.drawable.ic_info, s.col.soft,
+                    "Keyboard shortcuts:\n" + m.commands.entries.joinToString("\n") { "• ${it.key}" + if (it.value.isNotBlank()) " — ${it.value}" else "" } +
+                        "\n(No hardware keyboard shortcuts on phone; commands still work from the extension.)")
+            }
             val (missing, errs) = Extensions.runtimeReport(live.row.id)
             when {
                 missing.isNotEmpty() || errs.isNotEmpty() -> {
                     val lines = buildList {
-                        if (missing.isNotEmpty()) add("Missing APIs called: ${missing.take(6).joinToString(", ")}" + if (missing.size > 6) " +${missing.size - 6}" else "")
-                        if (errs.isNotEmpty()) add("Runtime errors:\n• ${errs.take(3).joinToString("\n• ")}")
+                        if (missing.isNotEmpty()) add("Missing APIs called: ${missing.joinToString(", ")}")
+                        if (errs.isNotEmpty()) add("Runtime errors:\n• ${errs.joinToString("\n• ")}")
                     }
                     addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF59E0B.toInt()), lines.joinToString("\n"))
+                    s.option("Clear error log", null, R.drawable.ic_trash) {
+                        Extensions.clearRuntimeLog(live.row.id)
+                        openDetailSheet(act, live, tabs, onChanged)
+                    }
                 }
                 else -> addInfoRow(act, s, R.drawable.ic_check, compatColor(s, 0xFF2FBF71.toInt()),
-                    "Experimental WebExtension · no missing APIs or errors seen yet")
+                    "No missing APIs or errors seen yet")
+            }
+        } else {
+            // Userscript / UserStyle configuration.
+            val caps = describeCapabilities(live.grants, live.kind)
+            val info = buildList {
+                if (live.matches.isNotEmpty()) add("Runs on:\n" + live.matches.joinToString("\n") { "• $it" })
+                if (live.includes.isNotEmpty()) add("Includes:\n" + live.includes.joinToString("\n") { "• $it" })
+                if (live.excludes.isNotEmpty() || live.excludeMatches.isNotEmpty())
+                    add("Never on:\n" + (live.excludes + live.excludeMatches).joinToString("\n") { "• $it" })
+                if (live.grants.isNotEmpty()) add("Grants: " + live.grants.joinToString(", "))
+                if (caps.isNotEmpty()) add("Capabilities: " + caps.joinToString(" · "))
+                if (live.connects.isNotEmpty()) add("Connects to: " + live.connects.joinToString(", "))
+                add("Run at: ${live.runAt}")
+            }
+            addInfoRow(act, s, R.drawable.ic_info, s.col.soft, info.joinToString("\n"))
+            s.option("Edit code", "Change the script/style source", R.drawable.ic_edit) {
+                openEditSheet(act, live, tabs, onChanged)
             }
         }
+
         if (live.warnings.isNotEmpty()) {
             addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), live.warnings.joinToString("\n"))
         }
-        s.option("Remove", "Deletes script and saved extension storage", R.drawable.ic_trash) {
-            Sheet(act, "Remove ${live.row.name}?", "This removes the script and its stored data.")
+
+        // Storage + dates + source.
+        val fmt = java.text.SimpleDateFormat("d MMM yyyy", java.util.Locale.US)
+        val metaLines = buildList {
+            add("Storage used: ${formatBytes(Extensions.storageUsageBytes(live.row.id))}")
+            add("Installed: ${fmt.format(java.util.Date(live.row.installedAt))}")
+            if (live.row.updatedAt > live.row.installedAt) add("Updated: ${fmt.format(java.util.Date(live.row.updatedAt))}")
+            live.row.sourceUrl?.takeIf { it.isNotBlank() }?.let { add("Source: $it") }
+        }
+        addInfoRow(act, s, R.drawable.ic_info, s.col.soft, metaLines.joinToString("\n"))
+
+        if (!live.row.sourceUrl.isNullOrBlank()) {
+            s.option("Check for update", "Fetch the latest version from its source", R.drawable.ic_refresh) {
+                checkUpdate(act, live, onChanged)
+            }
+        }
+        s.option("Clear data", "Saved storage and settings the extension made", R.drawable.ic_trash) {
+            Sheet(act, "Clear data for ${live.row.name}?", "Its saved storage is deleted. The extension and your settings stay.")
+                .buttons("Cancel", "Clear") {
+                    Extensions.clearExtData(live.row.id)
+                    onChanged(live.row.id)
+                }.show()
+        }
+        s.option("Remove", "Deletes the extension and its saved data", R.drawable.ic_trash) {
+            Sheet(act, "Remove ${live.row.name}?", "This removes the extension and its stored data.")
                 .buttons("Cancel", "Remove") {
                     Extensions.uninstall(live.row.id)
                     onChanged(live.row.id)
                 }.show()
         }
         s.show()
+    }
+
+    private fun openSiteAccessSheet(
+        act: Activity,
+        live: Extensions.LoadedExt,
+        curHost: String?,
+        onChanged: (reloadExtId: String?) -> Unit,
+    ) {
+        val cfg = Extensions.config(live.row.id)
+        val s = Sheet(act, "Site access", live.row.name)
+        fun pick(mode: String) {
+            Extensions.saveConfig(live.row.id, Extensions.config(live.row.id).copy(siteAccess = mode))
+            onChanged(live.row.id)
+        }
+        s.option("All sites it matches", "Runs wherever its rules say", R.drawable.ic_globe,
+            selected = cfg.siteAccess == "all") { pick("all") }
+        s.option("Specific sites", "Only the sites listed below", R.drawable.ic_lock,
+            selected = cfg.siteAccess == "specific") { pick("specific") }
+        s.option("On click only", "Never runs by itself; popup still opens", R.drawable.ic_eye_off,
+            selected = cfg.siteAccess == "click") { pick("click") }
+        if (curHost != null && curHost !in cfg.siteHosts) {
+            s.option("Add $curHost", "Allow this site in Specific mode", R.drawable.ic_plus) {
+                val c0 = Extensions.config(live.row.id)
+                Extensions.saveConfig(live.row.id, c0.copy(
+                    siteAccess = "specific",
+                    siteHosts = (c0.siteHosts + curHost).distinct(),
+                    deniedHosts = c0.deniedHosts - curHost,
+                ))
+                onChanged(live.row.id)
+            }
+        }
+        for (host in cfg.siteHosts) {
+            s.option(host, "Tap to remove from allowed sites", R.drawable.ic_check) {
+                val c0 = Extensions.config(live.row.id)
+                Extensions.saveConfig(live.row.id, c0.copy(siteHosts = c0.siteHosts - host))
+                onChanged(live.row.id)
+            }
+        }
+        for (host in cfg.deniedHosts) {
+            s.option("Blocked: $host", "Tap to unblock", R.drawable.ic_shield_off) {
+                val c0 = Extensions.config(live.row.id)
+                Extensions.saveConfig(live.row.id, c0.copy(deniedHosts = c0.deniedHosts - host))
+                onChanged(live.row.id)
+            }
+        }
+        s.show()
+    }
+
+    private fun openEditSheet(
+        act: Activity,
+        live: Extensions.LoadedExt,
+        tabs: List<Tab>,
+        onChanged: (reloadExtId: String?) -> Unit,
+    ) {
+        val src = Extensions.scriptSource(live)
+        if (src == null) {
+            showErrorSheet(act, "Cannot edit", "Source file not found.")
+            return
+        }
+        val s = Sheet(act, "Edit ${live.row.name}", "Saved code replaces the current version")
+        val editor = Kit.editText(act, "", src, 13f, s.col.ink, s.col.soft).apply {
+            gravity = Gravity.TOP
+            isSingleLine = false
+            minLines = 10
+            maxLines = 18
+            typeface = android.graphics.Typeface.MONOSPACE
+        }
+        s.add(editor, LinearLayout.LayoutParams(-1, -2).apply {
+            marginStart = act.dp(16f).toInt(); marginEnd = act.dp(16f).toInt()
+        })
+        s.buttons("Cancel", "Save") {
+            val text = editor.text.toString()
+            io.execute {
+                val res = runCatching {
+                    val prev = Extensions.prepareInstall(text, sourceUrl = live.row.sourceUrl,
+                        isStyleHint = live.kind == "userstyle")
+                    Extensions.commitInstall(prev, incognito = live.row.incognito)
+                }
+                main.post {
+                    if (act.isFinishing || act.isDestroyed) return@post
+                    res.onFailure { showErrorSheet(act, "Save failed", it.message ?: "Invalid code") }
+                        .onSuccess { onChanged(it.row.id) }
+                }
+            }
+        }
+        s.show()
+    }
+
+    private fun checkUpdate(
+        act: Activity,
+        live: Extensions.LoadedExt,
+        onChanged: (reloadExtId: String?) -> Unit,
+    ) {
+        val url = live.row.sourceUrl?.takeIf { it.isNotBlank() } ?: return
+        val onError: (String) -> Unit = { showErrorSheet(act, "Update failed", it) }
+        val onInstalled: (Extensions.LoadedExt) -> Unit = { onChanged(it.row.id) }
+        if (live.kind == "webext" || WebExtPkg.isPackageName(url)) {
+            installPackageFromUrl(act, io, main, url, storeId = live.webExt?.storeId, onError, onInstalled)
+        } else {
+            installFromUrl(act, io, main, url, onError, onInstalled)
+        }
+    }
+
+    private fun formatBytes(n: Long): String = when {
+        n < 1024 -> "$n B"
+        n < 1024 * 1024 -> "${n / 1024} KB"
+        else -> String.format(java.util.Locale.US, "%.1f MB", n / (1024.0 * 1024.0))
+    }
+
+    private fun permissionMeaning(perm: String): String = when (perm) {
+        "tabs" -> "See open tabs and their addresses"
+        "activeTab" -> "Access the current tab when tapped"
+        "storage" -> "Save its own data"
+        "cookies" -> "Read and change cookies"
+        "scripting" -> "Run code on pages"
+        "declarativeNetRequest", "declarativeNetRequestWithHostAccess" -> "Block or change network requests"
+        "declarativeNetRequestFeedback" -> "See which requests it blocked"
+        "webRequest" -> "Watch network requests"
+        "webRequestBlocking" -> "Block or change network requests"
+        "contextMenus" -> "Add long-press menu items"
+        "alarms" -> "Run on a timer"
+        "notifications" -> "Show notifications"
+        "downloads" -> "Download files"
+        "history" -> "Read browsing history"
+        "bookmarks" -> "Read and change bookmarks"
+        "topSites" -> "See most-visited sites"
+        "sessions" -> "See recently closed tabs"
+        "management" -> "See and manage other extensions"
+        "clipboardRead" -> "Read the clipboard"
+        "clipboardWrite" -> "Write the clipboard"
+        "geolocation" -> "Use your location"
+        "identity" -> "Sign-in identity"
+        "offscreen" -> "Hidden background page"
+        "userScripts" -> "Run user scripts"
+        "sidePanel" -> "Side panel page"
+        "unlimitedStorage" -> "Unlimited saved data"
+        "webNavigation" -> "Watch page navigation"
+        "commands" -> "Keyboard shortcuts"
+        else -> "Extension permission"
     }
 
     fun openTabSheet(
@@ -109,7 +384,7 @@ object ExtUi {
         val url = tab?.url ?: ""
         val cmds = if (tab != null) Extensions.menuCommands(tab.id) else emptyList()
         val popupExts = if (onOpenPopup != null) {
-            Extensions.list().filter { ext ->
+            Extensions.list().sortedByDescending { Extensions.config(it.row.id).pinned }.filter { ext ->
                 ext.row.enabled && ext.kind == "webext" &&
                     (tab == null || !tab.incognito || ext.row.incognito) &&
                     (!ext.webExt?.action?.defaultPopup.isNullOrBlank() || !ext.webExt?.optionsPage.isNullOrBlank())
@@ -118,6 +393,7 @@ object ExtUi {
         val matching = if (tab != null && url.startsWith("http")) {
             Extensions.list().filter { ext ->
                 (!tab.incognito || ext.row.incognito) &&
+                    Extensions.siteAllowed(ext, tab.host) &&
                     ExtMeta.matchesUrl(url, ext.matches, ext.includes, ext.excludes, ext.excludeMatches)
             }
         } else emptyList()
@@ -179,7 +455,7 @@ object ExtUi {
             addInfoRow(act, s, R.drawable.ic_info, s.col.soft, m.description)
         }
         preview.compat?.let { addCompatRow(act, s, it) }
-        val caps = describeCapabilities(m)
+        val caps = describeCapabilities(m.grants, m.kind)
         if (caps.isNotEmpty()) {
             addInfoRow(act, s, R.drawable.ic_shield, s.col.accent, "Capabilities:\n" + caps.joinToString(" · "))
         }
@@ -271,6 +547,7 @@ object ExtUi {
     private fun addInfoRow(act: Activity, s: Sheet, iconRes: Int, iconTint: Int, text: String) {
         val row = LinearLayout(act).apply {
             gravity = Gravity.TOP
+            isSingleLine = false
             setPadding(act.dp(16f).toInt(), act.dp(8f).toInt(), act.dp(16f).toInt(), act.dp(8f).toInt())
         }
         row.addView(Kit.icon(act, iconRes, iconTint, 18f),
@@ -279,9 +556,9 @@ object ExtUi {
         s.add(row)
     }
 
-    private fun describeCapabilities(m: ExtMeta.ParsedMeta): List<String> {
+    private fun describeCapabilities(grants: List<String>, kind: String): List<String> {
         val out = LinkedHashSet<String>()
-        for (g in m.grants) {
+        for (g in grants) {
             when {
                 g.startsWith("GM_getValue") || g.startsWith("GM.getValue") || g.startsWith("GM_setValue") || g.startsWith("GM.setValue") -> out += "Store extension data"
                 g.contains("xmlhttpRequest", ignoreCase = true) -> out += "Cross-site requests"
@@ -294,7 +571,7 @@ object ExtUi {
                 g == "unsafeWindow" -> out += "Page JS global access"
             }
         }
-        if (m.kind == "userstyle") out += "Inject CSS styles"
+        if (kind == "userstyle") out += "Inject CSS styles"
         return out.toList()
     }
 
@@ -442,7 +719,8 @@ object ExtUi {
                 }
                 r.compat?.let { addCompatRow(act, s, it) }
                 if (m.permissions.isNotEmpty()) {
-                    addInfoRow(act, s, R.drawable.ic_shield, s.col.accent, "Permissions:\n" + m.permissions.joinToString(" · "))
+                    addInfoRow(act, s, R.drawable.ic_shield, s.col.accent,
+                        "Permissions:\n" + m.permissions.joinToString("\n") { "• $it — ${permissionMeaning(it)}" })
                 }
                 if (m.hostPermissions.isNotEmpty()) {
                     addInfoRow(act, s, R.drawable.ic_globe, s.col.accent, "Site access:\n" + m.hostPermissions.take(4).joinToString(", "))
