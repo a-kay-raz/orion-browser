@@ -42,6 +42,19 @@ object Prefs {
             p.edit().putBoolean("homeOnStart", false).putBoolean("restoreTabs", true)
                 .putBoolean("lastTabFix1", true).commit()
         }
+        // Pill position used to be per-site ("lift"/"nolift" host sets); it is one global
+        // setting now, remembered on every tab/window/site. Carry the old choice over
+        // once — a set "pill down" anywhere wins, else a set "pill up" — then drop the
+        // per-site data so nothing stale can bring a different position back.
+        if (p.contains("lift") || p.contains("nolift")) {
+            val e = p.edit().remove("lift").remove("nolift")
+            if (!p.contains("pillUp")) {
+                val down = p.getStringSet("nolift", emptySet()).orEmpty().isNotEmpty()
+                val up = p.getStringSet("lift", emptySet()).orEmpty().isNotEmpty()
+                if (down || up) e.putBoolean("pillUp", !down)
+            }
+            e.commit()
+        }
     }
 
     var searchEngine: SearchEngine
@@ -349,23 +362,16 @@ object Prefs {
         e.apply()
     }
 
-    /** Per-site pill position the user set: true = pill up, false = pill down, null = auto.
-     *  www.x and x are the same site, so a www<->apex redirect keeps the set position. */
-    fun liftFor(host: String?): Boolean? = when {
-        host == null -> null
-        hostSet("lift").any { normHost(it) == normHost(host) } -> true
-        hostSet("nolift").any { normHost(it) == normHost(host) } -> false
-        else -> null
-    }
-    @Synchronized
-    fun setLiftFor(host: String, v: Boolean) {
-        val up = HashSet(hostSet("lift")); val down = HashSet(hostSet("nolift"))
-        up.removeAll { normHost(it) == normHost(host) }
-        down.removeAll { normHost(it) == normHost(host) }
-        (if (v) up else down).add(normHost(host))
-        // One committed write: the set position survives an immediate kill/restart.
-        p.edit().putStringSet("lift", up).putStringSet("nolift", down).commit()
-    }
+    /** Global pill position the user set: true = pill up, false = pill down, null = auto
+     *  (never set — docked, collapsing while reading). One setting for every tab, window
+     *  and site, incognito included; committed so it survives an immediate kill/restart. */
+    var pillUp: Boolean?
+        get() = if (p.contains("pillUp")) p.getBoolean("pillUp", true) else null
+        set(v) {
+            val e = p.edit()
+            if (v == null) e.remove("pillUp") else e.putBoolean("pillUp", v)
+            e.commit()
+        }
 
     /** Text size per site, in percent (100 = the site's own). */
     fun textZoomFor(host: String?): Int = if (host == null) 100 else p.getInt("zoom_$host", 100)

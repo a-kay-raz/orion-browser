@@ -785,8 +785,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 add(Action("translate", "Translate", R.drawable.ic_translate))
                 add(Action("pdf", "Save PDF", R.drawable.ic_pdf))
                 add(Action("shield", "Shield", if (Prefs.isAdblockDisabledFor(t!!.host)) R.drawable.ic_shield_off else R.drawable.ic_shield))
-                val docked = Prefs.liftFor(t.host) ?: true
-                add(Action("lift", if (docked) "Pill down" else "Pill up", if (docked) R.drawable.ic_lift_down else R.drawable.ic_lift_up))
+            }
+            // Global position, so the toggle is offered on every tab, home included.
+            val docked = Prefs.pillUp ?: true
+            add(Action("lift", if (docked) "Pill down" else "Pill up", if (docked) R.drawable.ic_lift_down else R.drawable.ic_lift_up))
+            if (onPage) {
                 add(Action("reload", "Reload", R.drawable.ic_reload))
             }
             if (t?.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
@@ -1109,11 +1112,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         when (id) {
             "copy" -> t?.let { copy(it.url) }
             "share" -> t?.let { share(it.url, it.title) }
-            "lift" -> t?.let {
-                val on = !(Prefs.liftFor(it.host) ?: true)
-                it.host?.let { h -> Prefs.setLiftFor(h, on) }
+            "lift" -> {
+                val on = !(Prefs.pillUp ?: true)
+                Prefs.pillUp = on
                 updateLift()
-                island.flash(if (on) "⤒ Page sits above the pill on this site" else "⤓ Pill stays over the page on this site")
+                island.flash(if (on) "⤒ Pill up on all tabs" else "⤓ Pill down on all tabs")
             }
             "reload" -> t?.webView?.reload()
             "translate" -> t?.let { translate(it) }
@@ -2548,7 +2551,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /**
      * Docked by default, collapse while reading: reserve a sleek 60dp strip colored to match
      * the page's bottom edge whenever the pill is at rest, and collapse to edge-to-edge while
-     * scrolling down to read. Per-site override via Prefs.liftFor().
+     * scrolling down to read. A position set in the menu (Prefs.pillUp) is global — the same
+     * on every tab, window and site — and reading-collapse never overrides it.
      */
     private var liftPx = 0
     private var barInsetPx = 0
@@ -2561,10 +2565,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // under the IME (some editors blur on every resize). Closing it re-runs this.
         if (imeOpen) return
         val t = current
-        // A position the user set for this site is fixed: reading-collapse must not
+        // A position the user set is fixed everywhere: reading-collapse must not
         // override it (that was the pill jumping down on scroll and back up after).
-        // Only sites never set keep the auto dock/collapse behaviour.
-        val set = t?.let { Prefs.liftFor(it.host) }
+        // Only when never set does the auto dock/collapse behaviour run.
+        val set = Prefs.pillUp
         val on = t != null &&
             !t.isHome &&
             t.internal == null &&
