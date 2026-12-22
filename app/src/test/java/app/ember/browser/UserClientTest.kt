@@ -10,19 +10,20 @@ class UserClientTest {
     private val mobileUa = "Mozilla/5.0 (Linux; Android 15; SM-S931B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private val chrome = "Chrome/131.0.0.0"
 
-    @Test fun resolvesMobileViewportIndependentlyOfPreset() {
+    @Test fun resolvesMobileAndPromotesDefaultDesktopToWindows() {
         val mob = UserClient.resolve("default", desktopToggle = false, customUa = null, mobileUa = mobileUa, chromeVersion = chrome)
         assertEquals(mobileUa, mob.userAgent)
         assertFalse(mob.desktopViewport)
         assertTrue(mob.mobileHint)
         assertEquals("Android", mob.platform)
 
-        // Desktop toggle wins the viewport only; the UA stays the chosen preset's.
+        // DEFAULT + Desktop ON is the one coupled case: desktop Chrome UA (Mobile ?0)
+        // alongside desktopViewport, so the plain Desktop button loads real desktop sites.
         val desk = UserClient.resolve("default", desktopToggle = true, customUa = null, mobileUa = mobileUa, chromeVersion = chrome)
-        assertEquals(mobileUa, desk.userAgent)
+        assertTrue(desk.userAgent.contains("Windows NT 10.0; Win64; x64"))
         assertTrue(desk.desktopViewport)
-        assertTrue(desk.mobileHint)
-        assertEquals("Android", desk.platform)
+        assertFalse(desk.mobileHint)
+        assertEquals("Windows", desk.platform)
     }
 
     @Test fun resolvesPresetsAndSanitizesCustomUa() {

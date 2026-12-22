@@ -478,6 +478,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onDownloadRequest = null
         app.ember.browser.ext.Extensions.onNotificationRequest = null
         if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.onSeek = null; MediaService.stop(this, owner = this) }
+        main.removeCallbacks(liftRetry)
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
         suggestions.destroy()

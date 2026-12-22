@@ -106,10 +106,14 @@ object UserClient {
         mobileUa: String,
         chromeVersion: String,
     ): Resolved {
-        // UA identity and viewport width are independent choices: the preset only picks the
-        // User-Agent (+ Sec-CH-UA hints); the Desktop toggle alone controls desktopViewport.
+        // UA identity and viewport width are independent choices: an explicit preset only picks
+        // the User-Agent (+ Sec-CH-UA hints); the Desktop toggle alone controls desktopViewport.
+        // Sole exception: the DEFAULT preset with Desktop ON promotes to a desktop Chrome UA
+        // (Sec-CH-UA-Mobile ?0) so the plain Desktop button still gets real desktop sites from
+        // UA-sniffing servers (YouTube, Wikipedia, Amazon).
         val rawPreset = Preset.fromId(presetId)
-        return when (rawPreset) {
+        val effective = if (desktopToggle && rawPreset == Preset.DEFAULT) Preset.WINDOWS else rawPreset
+        return when (effective) {
             Preset.DEFAULT -> Resolved(
                 preset = Preset.DEFAULT,
                 userAgent = mobileUa,
