@@ -47,6 +47,7 @@ object Db {
         override fun onCreate(db: SQLiteDatabase) {
             db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT, visits INTEGER DEFAULT 1, last INTEGER, parent TEXT, space_id TEXT NOT NULL DEFAULT 'default')")
             db.execSQL("CREATE INDEX history_last ON history(last)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS history_space_last ON history(space_id, last)")
             db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT, folder TEXT DEFAULT '', created INTEGER)")
             createExtTables(db)
         }
@@ -57,7 +58,10 @@ object Db {
             // v3: installed extensions + key/value storage (userscripts and userstyles; legacy webext rows preserved on disk)
             if (o < 3) createExtTables(db)
             // v4: tag history entries with their Space ID (default = 'default')
-            if (o < 4) db.execSQL("ALTER TABLE history ADD COLUMN space_id TEXT NOT NULL DEFAULT 'default'")
+            if (o < 4) {
+                db.execSQL("ALTER TABLE history ADD COLUMN space_id TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS history_space_last ON history(space_id, last)")
+            }
         }
 
         private fun createExtTables(db: SQLiteDatabase) {

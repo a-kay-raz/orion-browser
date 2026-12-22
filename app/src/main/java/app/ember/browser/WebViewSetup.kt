@@ -78,6 +78,29 @@ object WebViewSetup {
     const val ADAPTIVE_ICON_PX = 216 // 108dp @ 2x
     private const val CONNECT_TIMEOUT_MS = 8_000
     private const val READ_TIMEOUT_MS = 10_000
+    val BLOCKED_NAV_SCHEMES = setOf("file", "data", "javascript", "vbscript", "content", "blob", "about", "orion")
+
+    fun sslCertSha256(error: android.net.http.SslError): String = runCatching {
+        val cert = error.certificate?.x509Certificate ?: return@runCatching "no-cert"
+        java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
+    }.getOrDefault("no-cert")
+
+    fun sslBypassKey(errUrl: String, spaceId: String, incognito: Boolean, error: android.net.http.SslError): String? {
+        val u = runCatching { Uri.parse(errUrl) }.getOrNull() ?: return null
+        val host = u.host?.lowercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
+        val scheme = u.scheme?.lowercase(java.util.Locale.US) ?: "https"
+        val port = if (u.port > 0) u.port else if (scheme == "http") 80 else 443
+        return "${Spaces.scopeKeyFor(spaceId, incognito)}|$scheme|$host|$port|${error.primaryError}|${sslCertSha256(error)}"
+    }
+
+    /** Same document? Compares scheme/host/path (query and fragment can differ across redirects). */
+    fun sslSameUrl(a: String?, b: String?): Boolean {
+        if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
+        val ua = runCatching { Uri.parse(a) }.getOrNull() ?: return a == b
+        val ub = runCatching { Uri.parse(b) }.getOrNull() ?: return a == b
+        return ua.scheme == ub.scheme && ua.host != null && ua.host == ub.host &&
+            (ua.path ?: "") == (ub.path ?: "")
+    }
 
     fun isMultiProfileSupported(): Boolean =
         WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
@@ -214,51 +237,101 @@ object WebViewSetup {
         profileName: String?,
         userAgent: String? = null,
     ): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val ok = fetchToStreamBounded(
+            startUrl = startUrl,
+            maxBytes = maxBytes,
+            output = out,
+            cookieOrigin = pageOrigin,
+            profileName = profileName,
+            userAgent = userAgent,
+            referer = null,
+            maxRedirects = WebApps.MAX_REDIRECTS,
+            strictPwaUrl = true,
+            readTimeoutMs = READ_TIMEOUT_MS,
+        )
+        return if (ok) out.toByteArray() else null
+    }
+
+    /**
+     * Bounded, manual-redirect `http`/`https` fetcher that strips `Cookie` on cross-origin
+     * redirects and rejects HTTPS -> HTTP downgrades.
+     */
+    fun fetchToStreamBounded(
+        startUrl: String,
+        maxBytes: Int,
+        output: java.io.OutputStream,
+        cookieOrigin: String?,
+        profileName: String?,
+        userAgent: String? = null,
+        referer: String? = null,
+        maxRedirects: Int = 5,
+        strictPwaUrl: Boolean = false,
+        readTimeoutMs: Int = 20_000,
+        allowEmpty: Boolean = false,
+    ): Boolean {
+        val startScheme = runCatching { java.net.URI(startUrl).scheme?.lowercase(java.util.Locale.US) }.getOrNull()
         var cur = startUrl
         var redirects = 0
-        while (redirects <= WebApps.MAX_REDIRECTS) {
-            if (!WebApps.isInstallableUrl(cur)) return null
-            val conn = runCatching { URL(cur).openConnection() as HttpURLConnection }.getOrNull() ?: return null
+        while (redirects <= maxRedirects) {
+            val schemeOk = if (strictPwaUrl) {
+                WebApps.isInstallableUrl(cur)
+            } else {
+                cur.startsWith("https://", true) || (startScheme == "http" && cur.startsWith("http://", true))
+            }
+            if (!schemeOk) return false
+            val conn = runCatching { URL(cur).openConnection() as HttpURLConnection }.getOrNull() ?: return false
             try {
                 conn.instanceFollowRedirects = false
-                conn.connectTimeout = CONNECT_TIMEOUT_MS
-                conn.readTimeout = READ_TIMEOUT_MS
+                conn.connectTimeout = 10_000
+                conn.readTimeout = readTimeoutMs
                 conn.useCaches = true
                 if (!userAgent.isNullOrBlank()) conn.setRequestProperty("User-Agent", userAgent)
-                // Attach Space cookies ONLY to same-origin requests; strip on cross-origin redirects/CDNs.
-                if (WebApps.shouldAttachCookies(cur, pageOrigin)) {
+                if (!referer.isNullOrBlank() && WebApps.shouldAttachCookies(cur, cookieOrigin)) {
+                    conn.setRequestProperty("Referer", referer)
+                }
+                if (WebApps.shouldAttachCookies(cur, cookieOrigin)) {
                     runCatching { cookieManagerFor(profileName).getCookie(cur) }.getOrNull()
                         ?.takeIf { it.isNotBlank() }
                         ?.let { conn.setRequestProperty("Cookie", it) }
                 }
                 val code = conn.responseCode
                 if (code in 300..399) {
-                    val loc = conn.getHeaderField("Location") ?: return null
-                    cur = WebApps.resolveSafeUrl(loc, cur) ?: return null
+                    val loc = conn.getHeaderField("Location") ?: return false
+                    val next = runCatching { java.net.URI(cur).resolve(loc).toASCIIString() }.getOrNull() ?: return false
+                    if (strictPwaUrl) {
+                        if (!WebApps.isInstallableUrl(next)) return false
+                    } else {
+                        val curS = runCatching { java.net.URI(cur).scheme?.lowercase(java.util.Locale.US) }.getOrNull()
+                        val nextS = runCatching { java.net.URI(next).scheme?.lowercase(java.util.Locale.US) }.getOrNull()
+                        if (nextS != "https" && !(curS == "http" && nextS == "http")) return false
+                    }
+                    cur = next
                     redirects++
                     continue
                 }
-                if (code !in 200..299) return null
+                if (code !in 200..299) return false
                 val len = conn.contentLengthLong
-                if (len > maxBytes.toLong()) return null
-                val buf = ByteArray(8192)
-                val out = ByteArrayOutputStream()
+                if (len > maxBytes.toLong()) return false
+                val buf = ByteArray(16 * 1024)
+                var total = 0
                 conn.inputStream.use { input ->
                     while (true) {
                         val n = input.read(buf)
                         if (n <= 0) break
-                        if (out.size() + n > maxBytes) return null
-                        out.write(buf, 0, n)
+                        total += n
+                        if (total > maxBytes) return false
+                        output.write(buf, 0, n)
                     }
                 }
-                return out.toByteArray()
+                return allowEmpty || total > 0
             } catch (_: Exception) {
-                return null
+                return false
             } finally {
                 runCatching { conn.disconnect() }
             }
         }
-        return null
+        return false
     }
 
     /** Decode image bytes safely with dimension bounds (prevents decompression bombs). */

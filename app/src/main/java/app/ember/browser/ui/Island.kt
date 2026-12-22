@@ -889,6 +889,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // ------------------------------------------------------------------ gestures (small faces)
 
     private var sx = 0f; private var sy = 0f; private var moved = false; private var crossed = false
+    private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var navTouch = false; private var navCrossedDir = 0; private var navHoldFired = false
     private var fanArmed = false; private var fanActive = false
     private var fanAnchorX = 0f; private var fanAnchorY = 0f
@@ -932,9 +933,16 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         navBack.spring(Spring.TX, 0f, Spring.STIFF, Spring.SMOOTH)
     }
 
+    private fun pointerRawXY(e: MotionEvent, index: Int): Pair<Float, Float> {
+        val ox = e.rawX - e.x
+        val oy = e.rawY - e.y
+        return (e.getX(index) + ox) to (e.getY(index) + oy)
+    }
+
     private fun gesture(e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
+                activePointerId = e.getPointerId(0)
                 sx = e.rawX; sy = e.rawY; moved = false; crossed = false
                 fanArmed = false; fanActive = false
                 fanAnchorX = e.rawX; fanAnchorY = e.rawY
@@ -952,10 +960,26 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 main.postDelayed(longPress, 430)
                 card.spring(Spring.SCALE_X, 0.97f); card.spring(Spring.SCALE_Y, 0.97f)
             }
+            MotionEvent.ACTION_POINTER_DOWN -> return // Ignore secondary fingers so rawX/rawY never jump.
+            MotionEvent.ACTION_POINTER_UP -> {
+                val upId = e.getPointerId(e.actionIndex)
+                if (upId != activePointerId) return
+                val nextIdx = if (e.actionIndex == 0) 1 else 0
+                if (nextIdx >= e.pointerCount) return
+                val (nx, ny) = pointerRawXY(e, nextIdx)
+                activePointerId = e.getPointerId(nextIdx)
+                sx = nx - (fanLastX - sx)
+                sy = ny - (fanLastY - sy)
+                fanLastX = nx; fanLastY = ny
+                return
+            }
             MotionEvent.ACTION_MOVE -> {
+                val pIdx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) e.findPointerIndex(activePointerId) else 0
+                if (pIdx < 0) return
+                val (curX, curY) = pointerRawXY(e, pIdx)
                 if (navTouch) {
                     if (navHoldFired) return
-                    val dx = e.rawX - sx; val dy = e.rawY - sy
+                    val dx = curX - sx; val dy = curY - sy
                     if (!moved && hypot(dx, dy) > slop) { moved = true; main.removeCallbacks(navHold) }
                     val maxDrag = dp(18f)
                     navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
@@ -973,12 +997,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     return
                 }
                 vt?.addMovement(e)
-                fanLastX = e.rawX; fanLastY = e.rawY
+                fanLastX = curX; fanLastY = curY
                 if (fanActive) {
-                    host.islandSpaceFanMove(e.rawX, e.rawY)
+                    host.islandSpaceFanMove(curX, curY)
                     return
                 }
-                val dx = e.rawX - sx; val dy = e.rawY - sy
+                val dx = curX - sx; val dy = curY - sy
                 if (!moved && hypot(dx, dy) > slop) { moved = true; main.removeCallbacks(longPress) }
                 if (moved && abs(dx) > abs(dy)) {
                     fanArmed = false; main.removeCallbacks(fanDwell)
@@ -992,9 +1016,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     if (verticalUp && host.islandCanSpaceFan()) {
                         card.translationY = (dy * 0.14f).coerceAtLeast(-dp(10f))
                         if (dy < -dp(36f) && abs(dy) > abs(dx) * 1.2f) {
-                            if (!fanArmed || hypot(e.rawX - fanAnchorX, e.rawY - fanAnchorY) > dp(10f)) {
+                            if (!fanArmed || hypot(curX - fanAnchorX, curY - fanAnchorY) > dp(10f)) {
                                 fanArmed = true
-                                fanAnchorX = e.rawX; fanAnchorY = e.rawY
+                                fanAnchorX = curX; fanAnchorY = curY
                                 main.removeCallbacks(fanDwell)
                                 main.postDelayed(fanDwell, 180)
                             }
@@ -1008,6 +1032,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                val pIdx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) e.findPointerIndex(activePointerId) else 0
+                val (endX, endY) = if (pIdx >= 0) pointerRawXY(e, pIdx) else (fanLastX to fanLastY)
+                activePointerId = MotionEvent.INVALID_POINTER_ID
                 if (navTouch) {
                     main.removeCallbacks(navHold)
                     navTouch = false
@@ -1036,10 +1063,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 if (fanActive) {
                     fanActive = false
                     brL.hot = false; brR.hot = false
-                    host.islandSpaceFanEnd(e.rawX, e.rawY, e.actionMasked == MotionEvent.ACTION_CANCEL)
+                    host.islandSpaceFanEnd(endX, endY, e.actionMasked == MotionEvent.ACTION_CANCEL)
                     return
                 }
-                val dx = e.rawX - sx; val dy = e.rawY - sy
+                val dx = endX - sx; val dy = endY - sy
                 if (e.actionMasked == MotionEvent.ACTION_CANCEL) { brL.hot = false; brR.hot = false; return }
                 val fling = dp(900f)
                 takeover?.let { f ->

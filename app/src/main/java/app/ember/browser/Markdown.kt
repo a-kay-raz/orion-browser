@@ -45,6 +45,11 @@ object Markdown {
         }
     }
 
+    private fun safeImageUrl(raw: String): String? {
+        val u = raw.trim()
+        return if (u.startsWith("https://", true) || u.startsWith("http://", true)) u else null
+    }
+
     private fun safeUrl(raw: String): String? {
         val u = raw.trim()
         return if (
@@ -194,7 +199,7 @@ object Markdown {
         s = escapeHtml(s)
         s = IMAGE.replace(s) { m ->
             val alt = m.groupValues[1]
-            val url = safeUrl(unescapeMinimal(m.groupValues[2])) ?: return@replace m.value
+            val url = safeImageUrl(unescapeMinimal(m.groupValues[2])) ?: return@replace alt
             "<img alt=\"$alt\" src=\"${escapeHtml(url)}\">"
         }
         s = LINK.replace(s) { m ->
@@ -232,6 +237,7 @@ object Markdown {
         val body = toHtmlBody(source)
         return """<!doctype html><html><head><meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; font-src file:; img-src https: http:;">
 <title>${escapeHtml(title)}</title>
 <style>
 @font-face{font-family:U;src:url(fonts/Unbounded.ttf)}

@@ -100,6 +100,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
     private var mediaPosMs = 0L
     private var mediaDurMs = 0L
     private var mediaRate = 1f
+    private var cachedIconBmp: Bitmap? = null
     private var inScope = true
     private var insetTop = 0
     private var insetBottom = 0
@@ -114,6 +115,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
         val resolved = resolveApp(intent)
         if (resolved == null) { finish(); return }
         app = resolved
+        cachedIconBmp = WebViewSetup.loadIconBitmap(this, app)
         val spaces = Spaces.decodeJson(Prefs.spacesJson)
         space = Spaces.findSpace(app.spaceId, spaces)
         profileName = WebViewSetup.profileNameForSpace(space.id, incognito = false, spaces = spaces)
@@ -146,6 +148,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
         val next = resolveApp(intent) ?: return
         if (next.id != app.id) return
         app = next
+        cachedIconBmp = WebViewSetup.loadIconBitmap(this, app)
         applyTaskDescription()
     }
 
@@ -158,7 +161,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
     }
 
     private fun applyTaskDescription() {
-        val bmp = WebViewSetup.loadIconBitmap(this, app)
+        val bmp = cachedIconBmp
         val color = (app.themeColor or 0xFF000000.toInt())
         if (Build.VERSION.SDK_INT >= 28) {
             setTaskDescription(ActivityManager.TaskDescription(app.name, bmp, color))
@@ -467,19 +470,30 @@ class WebAppActivity : Activity(), Downloads.Ui {
             val uri = req.url
             val scheme = uri.scheme?.lowercase(Locale.US)
             if (req.isForMainFrame) t.mainNavUrl = uri.toString()
-            if (scheme in setOf("javascript", "file", "content", "vbscript", "data")) return true
+            if (scheme in WebViewSetup.BLOCKED_NAV_SCHEMES) return true
             if (scheme == "http" || scheme == "https") {
                 if (isPopup) popupDomain.text = uri.host?.removePrefix("www.") ?: uri.toString()
                 return false
             }
-            // External app scheme (tel:, mailto:, intent://, etc.)
-            runCatching {
-                val parsed = if (scheme == "intent") Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
+            // Only prompt external app schemes on explicit user gesture (prevents silent hijack redirects).
+            if (!req.hasGesture()) return true
+            val parsed = runCatching {
+                if (scheme == "intent") Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
                 else Intent(Intent.ACTION_VIEW, uri)
-                parsed.addCategory(Intent.CATEGORY_BROWSABLE)
-                parsed.component = null
-                startActivity(parsed)
-            }.onFailure { flash("No app can open this link") }
+            }.getOrNull() ?: return true
+            parsed.addCategory(Intent.CATEGORY_BROWSABLE)
+            parsed.component = null
+            parsed.selector = null
+            parsed.removeFlags(
+                Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
+                    Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION,
+            )
+            val label = parsed.resolveActivityInfo(packageManager, 0)?.loadLabel(packageManager)?.toString()
+                ?.takeIf { it.isNotBlank() } ?: (scheme ?: "external app")
+            Sheet(this@WebAppActivity, "Open external app?", "Leave ${app.name} and open $label?")
+                .buttons("Stay", "Open") {
+                    runCatching { startActivity(parsed) }.onFailure { flash("No app can open this link") }
+                }.show()
             return true
         }
 
@@ -522,10 +536,11 @@ class WebAppActivity : Activity(), Downloads.Ui {
         override fun onReceivedSslError(view: WebView, handler: SslErrorHandler, error: SslError) {
             val errUrl = error.url ?: ""
             val host = runCatching { Uri.parse(errUrl).host }.getOrNull() ?: ""
-            val key = "${space.id}:$host:${error.primaryError}"
-            if (key in sslBypass) { handler.proceed(); return }
+            val key = WebViewSetup.sslBypassKey(errUrl, space.id, false, error)
+            if (key != null && key in sslBypass) { handler.proceed(); return }
             handler.cancel()
-            if (errUrl != t.mainNavUrl && errUrl != view.url) return
+            val isMain = WebViewSetup.sslSameUrl(errUrl, t.mainNavUrl) || WebViewSetup.sslSameUrl(errUrl, view.url)
+            if (!isMain || key == null) return
             Sheet(this@WebAppActivity, "Not safe", "The certificate for $host couldn't be verified.")
                 .buttons("Back", "Proceed") {
                     sslBypass += key
@@ -592,19 +607,28 @@ class WebAppActivity : Activity(), Downloads.Ui {
         override fun onPermissionRequest(request: PermissionRequest) = runOnUiThread {
             val host = request.origin.host ?: request.origin.toString()
             var decided = false
-            val perms = buildList {
+            val neededPerms = buildList {
                 if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources) add(Manifest.permission.CAMERA)
                 if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources) add(Manifest.permission.RECORD_AUDIO)
             }
-            if (perms.isEmpty()) { request.deny(); return@runOnUiThread }
+            if (neededPerms.isEmpty()) { request.deny(); return@runOnUiThread }
             Sheet(this@WebAppActivity, host, "Requests camera or microphone access")
                 .buttons("Block", "Allow") {
                     decided = true
-                    if (perms.all { checkSelfPermission(it) == PackageManager.PERMISSION_GRANTED }) {
-                        request.grant(request.resources)
+                    val grantedRes = buildList {
+                        if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in request.resources &&
+                            checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                        ) add(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                        if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in request.resources &&
+                            checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                        ) add(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                    }
+                    val missing = neededPerms.filter { checkSelfPermission(it) != PackageManager.PERMISSION_GRANTED }
+                    if (missing.isEmpty()) {
+                        if (grantedRes.isNotEmpty()) request.grant(grantedRes.toTypedArray()) else request.deny()
                     } else {
                         pendingPerm = request to true
-                        requestPermissions(perms.toTypedArray(), 1002)
+                        requestPermissions(missing.toTypedArray(), 1002)
                     }
                 }
                 .onDismiss { if (!decided) request.deny() }
@@ -660,7 +684,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
                     title = mediaTitle,
                     site = app.name,
                     playing = true,
-                    art = WebViewSetup.loadIconBitmap(this@WebAppActivity, app),
+                    art = cachedIconBmp,
                     positionMs = mediaPosMs,
                     durationMs = mediaDurMs,
                     playbackRate = mediaRate,
@@ -776,8 +800,15 @@ class WebAppActivity : Activity(), Downloads.Ui {
         if (requestCode == 1002) {
             val req = pendingPerm?.first; pendingPerm = null
             if (req != null) {
-                if (grantResults.any { it == PackageManager.PERMISSION_GRANTED }) req.grant(req.resources)
-                else req.deny()
+                val allowed = buildList {
+                    if (PermissionRequest.RESOURCE_VIDEO_CAPTURE in req.resources &&
+                        checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED
+                    ) add(PermissionRequest.RESOURCE_VIDEO_CAPTURE)
+                    if (PermissionRequest.RESOURCE_AUDIO_CAPTURE in req.resources &&
+                        checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED
+                    ) add(PermissionRequest.RESOURCE_AUDIO_CAPTURE)
+                }
+                if (allowed.isNotEmpty()) req.grant(allowed.toTypedArray()) else req.deny()
             }
         } else if (requestCode == 1003) {
             val g = pendingGeo; pendingGeo = null
@@ -809,6 +840,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
 
     override fun onDestroy() {
         main.removeCallbacksAndMessages(null)
+        fileCallback?.onReceiveValue(null); fileCallback = null
         Adblock.removeEngineChangedListener(engineListener)
         if (::tab.isInitialized) Extensions.onTabClosed(tab.id)
         if (::downloads.isInitialized) downloads.destroy()

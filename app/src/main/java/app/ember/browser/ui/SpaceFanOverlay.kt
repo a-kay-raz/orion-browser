@@ -46,6 +46,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
     private var hitRadius: Float = ctx.dp(36f)
     private val orbSizePx: Float = ctx.dp(46f)
     private val gapPx: Float = ctx.dp(18f)
+    private var dismissCleanup: Runnable? = null
 
     init {
         visibility = GONE
@@ -63,6 +64,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
         dragStartRawY: Float,
     ) {
         if (spaces.size < 2) return
+        dismissCleanup?.let { removeCallbacks(it) }; dismissCleanup = null
         this.spaces = spaces
         this.currentSpaceId = currentSpaceId
         this.mode = mode
@@ -265,17 +267,21 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
                 v.spring(Spring.TY, originY - c.y, 480f, 0.85f)
             }
         }
-        postDelayed({
+        val cleanup = Runnable {
             if (!showing) {
                 visibility = GONE
                 views.forEach { it.stopSprings(); it.animate().cancel(); removeView(it) }
                 if (orbViews === views) orbViews = emptyList()
             }
-        }, 160)
+        }
+        dismissCleanup?.let { removeCallbacks(it) }
+        dismissCleanup = cleanup
+        postDelayed(cleanup, 160)
     }
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        dismissCleanup?.let { removeCallbacks(it) }; dismissCleanup = null
         scrim.animate().cancel()
         previewPill.stopSprings(); previewPill.animate().cancel()
         orbViews.forEach { it.stopSprings(); it.animate().cancel() }

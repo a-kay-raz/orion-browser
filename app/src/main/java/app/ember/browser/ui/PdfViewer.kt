@@ -38,6 +38,29 @@ class PdfViewer(
     private val onAction: ((String) -> Unit)? = null,
 ) : Screen(act, host) {
 
+    companion object {
+        const val MAX_RENDER_WIDTH = 1440
+        const val MAX_RENDER_HEIGHT = 4096
+        const val MAX_RENDER_PIXELS = 8_000_000L
+        const val MAX_EAGER_RATIO_PAGES = 50
+
+        /** Compute bounded ARGB_8888 output dimensions so extreme aspect ratios cannot OOM. */
+        internal fun computeRenderSize(pageW: Int, pageH: Int, targetW: Int): Pair<Int, Int> {
+            val safeW = pageW.coerceAtLeast(1)
+            val safeH = pageH.coerceAtLeast(1)
+            val baseW = targetW.coerceIn(320, MAX_RENDER_WIDTH)
+            var scale = baseW.toDouble() / safeW.toDouble()
+            if (safeH * scale > MAX_RENDER_HEIGHT) {
+                scale = MAX_RENDER_HEIGHT.toDouble() / safeH.toDouble()
+            }
+            val estPixels = (safeW * scale) * (safeH * scale)
+            if (estPixels > MAX_RENDER_PIXELS.toDouble()) {
+                scale *= kotlin.math.sqrt(MAX_RENDER_PIXELS.toDouble() / estPixels)
+            }
+            return (safeW * scale).toInt().coerceAtLeast(1) to (safeH * scale).toInt().coerceAtLeast(1)
+        }
+    }
+
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val renderLock = Any()
@@ -214,10 +237,13 @@ class PdfViewer(
                     else -> error("no pdf source")
                 }
                 val r = PdfRenderer(fd)
+                val probeCount = minOf(r.pageCount, MAX_EAGER_RATIO_PAGES)
                 val ratios = FloatArray(r.pageCount) { i ->
-                    r.openPage(i).use { p ->
-                        if (p.width > 0) p.height.toFloat() / p.width.toFloat() else 1.414f
-                    }
+                    if (i < probeCount) {
+                        r.openPage(i).use { p ->
+                            if (p.width > 0) p.height.toFloat() / p.width.toFloat() else 1.414f
+                        }
+                    } else 1.414f
                 }
                 Triple(fd, r, ratios)
             }
@@ -255,16 +281,17 @@ class PdfViewer(
         synchronized(inFlight) {
             if (!inFlight.add(index)) return
         }
-        val maxW = targetW.coerceIn(320, 1440)
+        val maxW = targetW.coerceIn(320, MAX_RENDER_WIDTH)
         io.execute {
             val bmp = runCatching {
                 synchronized(renderLock) {
                     val r = renderer ?: return@synchronized null
                     if (closed || index < 0 || index >= r.pageCount) return@synchronized null
                     r.openPage(index).use { p ->
-                        val scale = maxW.toFloat() / p.width.coerceAtLeast(1)
-                        val w = (p.width * scale).toInt().coerceAtLeast(1)
-                        val h = (p.height * scale).toInt().coerceAtLeast(1)
+                        if (p.width > 0 && index < pageRatios.size) {
+                            pageRatios[index] = p.height.toFloat() / p.width.toFloat()
+                        }
+                        val (w, h) = computeRenderSize(p.width, p.height, maxW)
                         Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { b ->
                             b.eraseColor(Color.WHITE)
                             p.render(b, null, null, PdfRenderer.Page.RENDER_MODE_FOR_DISPLAY)

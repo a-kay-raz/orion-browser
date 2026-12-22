@@ -1865,27 +1865,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** SSL error exceptions chosen via "Proceed anyway" (session only, scoped by origin+port, Space/mode, error, cert SHA-256). */
     private val sslBypassHosts = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
-    private fun sslCertSha256(error: SslError): String = runCatching {
-        val cert = error.certificate?.x509Certificate ?: return@runCatching "no-cert"
-        java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
-    }.getOrDefault("no-cert")
-
-    private fun sslBypassKey(errUrl: String, spaceId: String, incognito: Boolean, error: SslError): String? {
-        val u = runCatching { Uri.parse(errUrl) }.getOrNull() ?: return null
-        val host = u.host?.lowercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
-        val scheme = u.scheme?.lowercase(java.util.Locale.US) ?: "https"
-        val port = if (u.port > 0) u.port else if (scheme == "http") 80 else 443
-        return "${Spaces.scopeKeyFor(spaceId, incognito)}|$scheme|$host|$port|${error.primaryError}|${sslCertSha256(error)}"
-    }
+    private fun sslBypassKey(errUrl: String, spaceId: String, incognito: Boolean, error: SslError): String? =
+        WebViewSetup.sslBypassKey(errUrl, spaceId, incognito, error)
 
     /** Same document? Compares scheme/host/path (query and fragment can differ across redirects). */
-    private fun sslSameUrl(a: String?, b: String?): Boolean {
-        if (a.isNullOrEmpty() || b.isNullOrEmpty()) return false
-        val ua = runCatching { Uri.parse(a) }.getOrNull() ?: return a == b
-        val ub = runCatching { Uri.parse(b) }.getOrNull() ?: return a == b
-        return ua.scheme == ub.scheme && ua.host != null && ua.host == ub.host &&
-            (ua.path ?: "") == (ub.path ?: "")
-    }
+    private fun sslSameUrl(a: String?, b: String?): Boolean =
+        WebViewSetup.sslSameUrl(a, b)
 
     private fun sslProblemLine(error: SslError): String = when (error.primaryError) {
         SslError.SSL_EXPIRED -> "This site's security certificate has expired."
@@ -2214,7 +2199,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 iconTint = 0xFFFF453A.toInt(),
             ) {
                 val pwaCount = WebApps.decodeJson(Prefs.webAppsJson).count { it.spaceId == sp.id }
-                val pwaNote = if (pwaCount > 0) " $pwaCount web app${if (pwaCount == 1) "" else "s"} will move to ${spaceById(Spaces.DEFAULT_ID).name}." else ""
+                val pwaNote = when {
+                    pwaCount > 0 && sp.isolated -> " $pwaCount web app${if (pwaCount == 1) "" else "s"} will move to ${spaceById(Spaces.DEFAULT_ID).name}. Close any open web app in this space to finish wiping its cookies."
+                    pwaCount > 0 -> " $pwaCount web app${if (pwaCount == 1) "" else "s"} will move to ${spaceById(Spaces.DEFAULT_ID).name}."
+                    else -> ""
+                }
                 val sub = (if (sp.isolated) "Its tabs close and its isolated cookies/storage are deleted." else "Tabs in ${sp.name} will close. History moves to ${spaceById(Spaces.DEFAULT_ID).name}.") + pwaNote
                 // Use a Sheet instead of island.ask so confirmation stays visible above Wallet.
                 Sheet(this, "Delete ${sp.name}?", sub)
@@ -3501,25 +3490,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun openMarkdownUrlInTab(sourceTab: Tab, url: String, name: String, ua: String?, profileName: String?) {
         val cleanName = FileNames.clean(name) ?: "Document.md"
         island.flash("Opening Markdown…")
-        val cm = if (profileName != null && multiProfileOk) {
-            runCatching { ProfileStore.getInstance().getProfile(profileName)?.cookieManager }.getOrNull()
-        } else CookieManager.getInstance()
-        val cookie = cm?.getCookie(url)
         val targetTab = if (sourceTab.webView?.copyBackForwardList()?.size == 0 && sourceTab.parentId != null) sourceTab else null
+        val cookieOrigin = WebApps.originOf(url)
         runIo {
-            val text = runCatching {
-                val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                try {
-                    c.connectTimeout = 10_000; c.readTimeout = 15_000
-                    c.instanceFollowRedirects = true
-                    ua?.let { c.setRequestProperty("User-Agent", it) }
-                    cookie?.let { c.setRequestProperty("Cookie", it) }
-                    if (c.responseCode !in 200..299) error("http ${c.responseCode}")
-                    c.inputStream.use { readBounded(it, 4 * 1024 * 1024)?.toString(Charsets.UTF_8) }
-                } finally {
-                    c.disconnect()
-                }
-            }.getOrNull()
+            val out = java.io.ByteArrayOutputStream()
+            val ok = WebViewSetup.fetchToStreamBounded(
+                startUrl = url,
+                maxBytes = 4 * 1024 * 1024,
+                output = out,
+                cookieOrigin = cookieOrigin,
+                profileName = profileName,
+                userAgent = ua,
+                readTimeoutMs = 15_000,
+                allowEmpty = true,
+            )
+            val text = if (ok) out.toString(Charsets.UTF_8.name()) else null
             main.post {
                 if (isDestroyed || isFinishing) return@post
                 if (text == null) { island.flash("Couldn't open Markdown"); return@post }
@@ -3901,10 +3886,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val cleanName = FileNames.clean(name)?.let { if (it.endsWith(".pdf", true)) it else "$it.pdf" } ?: "Document.pdf"
         island.flash("Opening PDF…")
         val referer = sourceTab.webView?.url?.takeIf { it.startsWith("http") }
-        val cm = if (profileName != null && multiProfileOk) {
-            runCatching { ProfileStore.getInstance().getProfile(profileName)?.cookieManager }.getOrNull()
-        } else CookieManager.getInstance()
-        val cookie = cm?.getCookie(url)
+        val cookieOrigin = WebApps.originOf(url)
         val incognito = sourceTab.incognito
         val parentSpace = sourceTab.spaceId
         val targetTab = if (sourceTab.webView?.copyBackForwardList()?.size == 0 && sourceTab.parentId != null) sourceTab else null
@@ -3912,31 +3894,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val outDir = File(cacheDir, "pdfs").apply { mkdirs() }
             val outFile = File(outDir, "pdf_${System.currentTimeMillis()}_${java.util.UUID.randomUUID().toString().take(8)}.pdf")
             val ok = runCatching {
-                val c = java.net.URL(url).openConnection() as java.net.HttpURLConnection
-                try {
-                    c.connectTimeout = 10_000; c.readTimeout = 20_000
-                    c.instanceFollowRedirects = true
-                    ua?.let { c.setRequestProperty("User-Agent", it) }
-                    referer?.let { c.setRequestProperty("Referer", it) }
-                    cookie?.let { c.setRequestProperty("Cookie", it) }
-                    if (c.responseCode !in 200..299) error("http ${c.responseCode}")
-                    val maxBytes = 64 * 1024 * 1024
-                    var total = 0
-                    c.inputStream.use { inp ->
-                        outFile.outputStream().use { out ->
-                            val buf = ByteArray(16 * 1024)
-                            while (true) {
-                                val n = inp.read(buf)
-                                if (n < 0) break
-                                total += n
-                                if (total > maxBytes) error("pdf too large")
-                                out.write(buf, 0, n)
-                            }
-                        }
-                    }
-                    total > 0
-                } finally {
-                    c.disconnect()
+                outFile.outputStream().use { out ->
+                    WebViewSetup.fetchToStreamBounded(
+                        startUrl = url,
+                        maxBytes = 64 * 1024 * 1024,
+                        output = out,
+                        cookieOrigin = cookieOrigin,
+                        profileName = profileName,
+                        userAgent = ua,
+                        referer = referer,
+                        readTimeoutMs = 20_000,
+                    )
                 }
             }.getOrDefault(false)
             if (!ok) outFile.delete()

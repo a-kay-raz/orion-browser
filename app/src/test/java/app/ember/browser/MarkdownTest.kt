@@ -48,4 +48,21 @@ class MarkdownTest {
         assertTrue(Markdown.isMarkdownMime("text/x-markdown"))
         assertFalse(Markdown.isMarkdownMime("text/plain"))
     }
+
+    @Test fun documentIncludesStrictCspAndRestrictsImagesToHttp() {
+        val doc = Markdown.toDocument(
+            title = "Test",
+            source = "![bad](mailto:a@b.com) ![frag](#x) ![ok](https://example.com/a.png)",
+            bgColor = 0xFF000000.toInt(),
+            inkColor = 0xFFFFFFFF.toInt(),
+            softColor = 0xFFAAAAAA.toInt(),
+            raisedColor = 0xFF222222.toInt(),
+            accentColor = 0xFF4F8EF7.toInt(),
+        )
+        assertTrue(doc.contains("http-equiv=\"Content-Security-Policy\""))
+        assertTrue(doc.contains("default-src 'none'"))
+        assertFalse(doc.contains("src=\"mailto:"))
+        assertFalse(doc.contains("src=\"#x\""))
+        assertTrue(doc.contains("src=\"https://example.com/a.png\""))
+    }
 }
