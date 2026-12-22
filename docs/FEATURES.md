@@ -32,6 +32,7 @@ Living master list of **everything currently implemented** in OSIRIS (`app.ember
 - **Shrink while reading** — collapses into a compact reading capsule with progress fill while scrolling down.
 - **Space indicator dot** — colored dot on the pill tile when browsing in a non-default Space (with pop spring on switch).
 - **Swipe-up-and-hold Space fan** (`ui/SpaceFanOverlay.kt`) — quick flick opens Wallet; holding `180ms` after pulling up `36dp` blooms Space orbs (uppercase initial + isolated shield badge) to move the current tab or switch Spaces.
+- **Versioned Gesture Guide overlay** (`GestureGuide.kt`, `ui/GestureGuideOverlay.kt`) — zero-asset Canvas spotlight + animated thumb trail anchored to the real pill (`PILL`, `CHEVRON`, `PLUS`). Fresh installs get the full 8-step tour (replacing the old static intro sheet); upgrading users only see new unseen gestures after *What's new* closes. Skipping/Back marks the current queue seen; replay anytime via **Settings → Gesture guide**.
 
 ## Tabs, Wallet Deck & Spaces
 - **Wallet-style stacked tab deck** (`ui/Wallet.kt`) — drag-to-reorder, swipe-to-close, undoable Space-scoped Close All, Read Later shelf, live thumbnails (`Thumbs.kt`), and playing indicator.

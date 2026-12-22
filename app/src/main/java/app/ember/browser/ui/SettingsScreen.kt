@@ -125,6 +125,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_tabs, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
         row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
         row(R.drawable.ic_globe, "Web apps", webAppsSummary()) { openWebApps() }
+        row(R.drawable.ic_sparkles, "Gesture guide", "Replay the pill tour") { (act as? BrowserActivity)?.replayGestureGuide() }
         row(R.drawable.ic_download, "Updates", if (Prefs.updateNotify) "Notify me" else "Off") { pickUpdates() }
 
         // about: the OSIRIS mark, then one quiet line

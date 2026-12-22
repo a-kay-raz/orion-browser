@@ -1686,6 +1686,43 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         setFace(restingFace())
     }
 
+    /** Screen-space bounds of the spotlighted target for [GestureGuideOverlay]. */
+    fun guideAnchorRect(target: app.ember.browser.GestureAnchor, out: android.graphics.Rect): Boolean {
+        if (card.width <= 0 || card.height <= 0) return false
+        val cardLoc = IntArray(2); card.getLocationOnScreen(cardLoc)
+        when (target) {
+            app.ember.browser.GestureAnchor.PILL -> {
+                out.set(cardLoc[0], cardLoc[1], cardLoc[0] + card.width, cardLoc[1] + card.height)
+            }
+            app.ember.browser.GestureAnchor.CHEVRON -> {
+                if (navTile.visibility == VISIBLE && navTile.width > 0 && navTile.height > 0) {
+                    val nl = IntArray(2); navTile.getLocationOnScreen(nl)
+                    out.set(nl[0], nl[1], nl[0] + navTile.width, nl[1] + navTile.height)
+                } else {
+                    // Home hides navTile: spotlight the right end where the chevron appears on webpages.
+                    val w = dpi(TILE_W).coerceAtMost(card.width)
+                    out.set(
+                        cardLoc[0] + card.width - w - dpi(5f),
+                        cardLoc[1] + dpi(5f),
+                        cardLoc[0] + card.width - dpi(5f),
+                        cardLoc[1] + card.height - dpi(5f),
+                    )
+                }
+            }
+            app.ember.browser.GestureAnchor.PLUS -> {
+                if (plus.visibility == VISIBLE && plus.width > 0 && plus.height > 0) {
+                    val pl = IntArray(2); plus.getLocationOnScreen(pl)
+                    out.set(pl[0], pl[1], pl[0] + plus.width, pl[1] + plus.height)
+                } else {
+                    val sz = dpi(PILL_H)
+                    val x = (cardLoc[0] + card.width + dpi(8f)).coerceAtMost(resources.displayMetrics.widthPixels - sz - dpi(8f))
+                    out.set(x, cardLoc[1], x + sz, cardLoc[1] + sz)
+                }
+            }
+        }
+        return true
+    }
+
     private fun hideIme() {
         imm.hideSoftInputFromWindow(windowToken, 0)
         addressInput.clearFocus(); findInput.clearFocus()

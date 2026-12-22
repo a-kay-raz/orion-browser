@@ -122,6 +122,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private lateinit var bottomStripLine: View
     private lateinit var island: Island
     private lateinit var spaceFan: app.ember.browser.ui.SpaceFanOverlay
+    private lateinit var gestureGuide: app.ember.browser.ui.GestureGuideOverlay
+    private var pendingGestureGuide = false
+    private var pendingGuideFromIntro = false
     private lateinit var wallet: Wallet
 
     // ---- state ----
@@ -226,6 +229,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         spaceFan = app.ember.browser.ui.SpaceFanOverlay(this)
         root.addView(spaceFan, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))
+        gestureGuide = app.ember.browser.ui.GestureGuideOverlay(this)
+        root.addView(gestureGuide, root.indexOfChild(island) + 1, FrameLayout.LayoutParams(-1, -1))
         wallet = Wallet(this, this)
         wallet.elevation = resources.displayMetrics.density * 14
         root.addView(wallet, FrameLayout.LayoutParams(-1, -1))
@@ -403,6 +408,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!introOpen) askNotifications()
         // widgets may have been switched on/off in Settings
         current?.takeIf { it.isHome }?.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
+        if (pendingGestureGuide) main.postDelayed({ maybeShowGestureGuide() }, 280)
     }
 
     private var introOpen = false
@@ -1737,54 +1743,109 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     // ---- reader view, translate, text size
 
-    /** Once after an update: what changed, as a sheet of glowing tiles. A fresh install just remembers the version. */
+    /** Once after an update: show What's new, then any unseen Gesture Guide steps. Fresh installs get the full tour. */
     private fun whatsNew() {
         val info = runCatching { packageManager.getPackageInfo(packageName, 0) }.getOrNull() ?: return
         val v = info.versionName ?: return
-        val seen = Prefs.seenVersion
+        // Capture prior state BEFORE overwriting Prefs.seenVersion so existing users are classified accurately.
+        val priorSeen = Prefs.seenVersion
+        val isExistingUser = priorSeen.isNotEmpty() ||
+            info.firstInstallTime != info.lastUpdateTime ||
+            Prefs.savedTabs.isNotBlank() ||
+            Prefs.totalBlocked > 0 ||
+            Prefs.favs.isNotEmpty() ||
+            Prefs.readLater.isNotEmpty()
+        val isFresh = priorSeen != v && !isExistingUser
+
+        val (seeded, seededSet) = GestureGuide.seedIfNeeded(Prefs.gesturesSeeded, Prefs.seenGestures, isExistingUser)
+        Prefs.gesturesSeeded = seeded
+        Prefs.seenGestures = seededSet
         Prefs.seenVersion = v
-        val fresh = seen != v && info.firstInstallTime == info.lastUpdateTime
-        if (!fresh && introOpen) { introOpen = false; askNotifications() }
-        if (seen == v || isFinishing) return
-        // a fresh install (installed = last updated) has nothing "new": show how OSIRIS works instead
-        if (fresh) {
-            tileSheet("How OSIRIS works", "One pill does it all", "Got it", listOf(
-                Triple(R.drawable.ic_search, "Tap the pill", "Search or type an address"),
-                Triple(R.drawable.ic_tabs, "Swipe it sideways", "Switch between your tabs"),
-                Triple(R.drawable.ic_more, "Hold it", "Quick actions: share, reader, find, shield"),
-                Triple(R.drawable.ic_bookmark, "Swipe it down", "Save the page to read later"),
-            )) { introOpen = false; askNotifications() }
+
+        if (!isFresh && introOpen) { introOpen = false; askNotifications() }
+        if (isFinishing || isDestroyed) return
+        if (priorSeen == v) {
+            if (GestureGuide.pendingSteps(Prefs.seenGestures).isNotEmpty()) {
+                pendingGestureGuide = true
+                maybeShowGestureGuide()
+            }
             return
         }
-        app.ember.browser.ui.Changelog.show(this, v)
+        if (isFresh) {
+            pendingGuideFromIntro = true
+            pendingGestureGuide = true
+            maybeShowGestureGuide()
+            return
+        }
+        app.ember.browser.ui.Changelog.show(this, v, onClose = {
+            if (GestureGuide.pendingSteps(Prefs.seenGestures).isNotEmpty()) {
+                pendingGestureGuide = true
+                main.postDelayed({ maybeShowGestureGuide() }, 260)
+            }
+        })
         Haptics.confirm(island)
     }
 
-    /** A sheet of icon tiles, each a step further along the sky gradient (What's new, first-run intro). */
-    private fun tileSheet(title: String, subtitle: String, button: String, items: List<Triple<Int, String, String>>, closed: () -> Unit = {}) {
-        val sky = Kit.sky(); val col = Kit.Colors(this)
-        val s = Sheet(this, title, subtitle)
-        items.forEachIndexed { i, (icon, title, sub) ->
-            val row = LinearLayout(this).apply {
-                gravity = Gravity.CENTER_VERTICAL; setPadding(dp(12), dp(8), dp(12), dp(8))
-                val tile = Kit.tile(this@BrowserActivity, icon, 0, 44f)
-                // each tile a step further along the sky gradient
-                val k = i / (items.size - 1f)
-                val c1 = android.graphics.Color.HSVToColor(FloatArray(3).also { android.graphics.Color.colorToHSV(sky[0], it); it[0] = (it[0] + k * 60f) % 360f })
-                tile.background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TL_BR, intArrayOf(c1, sky[1])).apply { cornerRadius = dp(14).toFloat() }
-                addView(tile, LinearLayout.LayoutParams(dp(44), dp(44)))
-                addView(LinearLayout(this@BrowserActivity).apply {
-                    orientation = LinearLayout.VERTICAL; setPadding(dp(14), 0, 0, 0)
-                    addView(Kit.text(this@BrowserActivity, title, 15f, col.ink, Kit.FUNKY))
-                    addView(Kit.text(this@BrowserActivity, sub, 13f, col.soft), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(3) })
-                }, LinearLayout.LayoutParams(0, -2, 1f))
+    private fun canShowGestureGuide(): Boolean {
+        if (isFinishing || isDestroyed || gestureGuide.showing) return false
+        if (wallet.showing || spaceFan.showing || peek != null || customView != null || imeOpen) return false
+        if (island.face != Face.IDLE) return false
+        val t = current ?: return false
+        if (t.isHome) return !t.incognito
+        if (t.incognito || t.internal != null || t.pdfFile != null || t.pdfUri != null) return false
+        if (Markdown.isMarkdownName(t.title) || Markdown.isMarkdownName(t.url)) return false
+        return true
+    }
+
+    private fun maybeShowGestureGuide(replayAll: Boolean = false) {
+        if (!canShowGestureGuide()) {
+            if (!replayAll && pendingGuideFromIntro && introOpen) {
+                // Keep intro notification prompt from being stuck forever if launched directly into PDF/Incognito.
+                introOpen = false
+                askNotifications()
             }
-            s.add(row)
+            return
         }
-        s.buttons(null, button) {}
-        s.onClose(closed)
-        s.show()
-        Haptics.confirm(island)
+        val steps = GestureGuide.pendingSteps(Prefs.seenGestures, replayAll = replayAll)
+        if (steps.isEmpty()) {
+            pendingGestureGuide = false
+            if (pendingGuideFromIntro) {
+                pendingGuideFromIntro = false
+                introOpen = false
+                askNotifications()
+            }
+            return
+        }
+        pendingGestureGuide = false
+        val isUpgradeHint = !replayAll && steps.size < GestureGuide.ALL_STEPS.size && Prefs.seenGestures.isNotEmpty()
+        gestureGuide.show(
+            steps = steps,
+            isUpgradeHint = isUpgradeHint,
+            anchorProvider = { target, out -> island.guideAnchorRect(target, out) },
+            onFinished = { queueIds, _ ->
+                Prefs.seenGestures = GestureGuide.markSeen(Prefs.seenGestures, queueIds)
+                if (pendingGuideFromIntro) {
+                    pendingGuideFromIntro = false
+                    introOpen = false
+                    askNotifications()
+                }
+            },
+        )
+    }
+
+    /** Replay the full Gesture Guide from Settings → Gesture guide. */
+    fun replayGestureGuide() {
+        val eligible = spaceTabs().lastOrNull {
+            !it.incognito && it.internal == null && it.pdfFile == null && it.pdfUri == null &&
+                !Markdown.isMarkdownName(it.title) && !Markdown.isMarkdownName(it.url)
+        }
+        if (eligible != null) {
+            select(eligible)
+        } else {
+            openTab(HOME_URL, parent = null)
+        }
+        island.rest()
+        main.postDelayed({ maybeShowGestureGuide(replayAll = true) }, 220)
     }
 
     /** A failed page, Orion style: one big word, one line, one button. */
@@ -4093,6 +4154,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val t = current
         when {
             customView != null -> exitFullscreen()
+            gestureGuide.showing -> { gestureGuide.skip(); Unit }
             peek != null -> peek?.leave(0)
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()

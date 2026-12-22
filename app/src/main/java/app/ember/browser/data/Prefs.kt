@@ -137,6 +137,16 @@ object Prefs {
         get() = p.getString("seenVersion", "") ?: ""
         set(v) = p.edit().putString("seenVersion", v).apply()
 
+    /** True once initial gesture-guide seeding ran (fresh vs. upgrading user). */
+    var gesturesSeeded: Boolean
+        get() = p.getBoolean("gesturesSeeded", false)
+        set(v) = p.edit().putBoolean("gesturesSeeded", v).apply()
+
+    /** Per-gesture IDs the user has already seen or skipped (always copied to avoid SharedPrefs mutation). */
+    var seenGestures: Set<String>
+        get() = p.getStringSet("seenGestures", emptySet())?.toSet() ?: emptySet()
+        set(v) = p.edit().putStringSet("seenGestures", HashSet(v)).apply()
+
     /** Orion always runs full screen: status and navigation bars hidden (an edge swipe shows them for a moment). */
     var fullscreen: Boolean
         get() = p.getBoolean("fullscreen", false)
