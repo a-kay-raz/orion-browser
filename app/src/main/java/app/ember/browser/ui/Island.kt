@@ -11,6 +11,7 @@ import android.graphics.Path
 import android.graphics.PathMeasure
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
+import android.graphics.PorterDuffXfermode
 import android.graphics.RectF
 import android.graphics.RenderEffect
 import android.graphics.RenderNode
@@ -934,6 +935,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val jellyShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
         colorFilter = PorterDuffColorFilter(0x33000000, PorterDuff.Mode.SRC_IN)
     }
+    private val jellyClearPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        xfermode = PorterDuffXfermode(PorterDuff.Mode.CLEAR)
+    }
+    private val jellyClipPath = Path()
     private val JELLY_X = Spring.prop<Island>("jellyX", { it.jellyPullX }, { v, x -> v.jellyPullX = x; v.invalidate() })
     private val JELLY_Y = Spring.prop<Island>("jellyY", { it.jellyPullY }, { v, y -> v.jellyPullY = y; v.invalidate() })
     private val JELLY_BX = Spring.prop<Island>("jellyBX", { it.jellyBlurX }, { v, x -> v.jellyBlurX = x.coerceAtLeast(0f); v.invalidate() })
@@ -958,6 +963,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             Bitmap.createBitmap(card.width, card.height, Bitmap.Config.ARGB_8888).also { b ->
                 val bc = Canvas(b)
                 card.draw(bc)
+                // clipToOutline is hardware-only; mask the software snapshot with an AA capsule so
+                // FillView (reading/download progress) and corners stay smoothly rounded during drag.
+                val w = card.width.toFloat()
+                val h = card.height.toFloat()
+                val rad = card.bg.cornerRadius.takeIf { it > 0f } ?: (h / 2f)
+                jellyClipPath.reset()
+                jellyClipPath.fillType = Path.FillType.INVERSE_WINDING
+                jellyClipPath.addRoundRect(0f, 0f, w, h, rad, rad, Path.Direction.CW)
+                bc.drawPath(jellyClipPath, jellyClearPaint)
             }
         } catch (_: Throwable) {
             fills.forEachIndexed { i, f -> f.alpha = savedFillAlphas[i] }
