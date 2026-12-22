@@ -84,6 +84,17 @@ object Extensions {
     /** Test toggle to force PAGE_WORLD fallback even on WebViews supporting isolated worlds. */
     @Volatile var forcePageWorldFallback: Boolean = false
 
+    /** Optional UI hook bundle registered by [WebAppActivity] so it never overwrites [BrowserActivity]'s callbacks. */
+    class UiHooks(
+        val onOpenTab: ((url: String, active: Boolean) -> Unit)? = null,
+        val onDownload: ((tabId: Long, url: String, filename: String?) -> Unit)? = null,
+        val onNotify: ((title: String, text: String) -> Unit)? = null,
+        val onConnectConfirm: ((extName: String, targetHost: String, pageHost: String?, callback: (Boolean) -> Unit) -> Unit)? = null,
+    )
+    private val uiHooksByTab = java.util.concurrent.ConcurrentHashMap<Long, UiHooks>()
+    fun registerTabUiHooks(tabId: Long, hooks: UiHooks) { uiHooksByTab[tabId] = hooks }
+    fun unregisterTabUiHooks(tabId: Long) { uiHooksByTab.remove(tabId) }
+
     var onDocStartStorageChanged: ((String, Boolean) -> Unit)? = null
     var onOpenTabRequest: ((url: String, active: Boolean) -> Unit)? = null
     var onStylusCompiled: ((extId: String) -> Unit)? = null
@@ -436,8 +447,8 @@ object Extensions {
         return runCatching { WebViewCompat.addDocumentStartJavaScript(w, STORE_HELPER_JS, STORE_ORIGINS) }.getOrNull()
     }
 
-    fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
-        val profileName = profileNameResolver?.invoke(tab)
+    fun attach(w: WebView, tab: Tab, docStartSupported: Boolean, profileNameOverride: String? = null) {
+        val profileName = profileNameOverride ?: profileNameResolver?.invoke(tab)
         // Pre-read extension bundles and storage outside `lock` so I/O never stalls other tabs/detach.
         val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
         val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
@@ -515,6 +526,7 @@ object Extensions {
     }
 
     fun onTabClosed(tabId: Long) {
+        uiHooksByTab.remove(tabId)
         menus.remove(tabId)
         for (extMap in proxies.values) {
             ExtMeta.pruneProxiesByTab(extMap, tabId) { it.tabId }
@@ -805,7 +817,8 @@ object Extensions {
                 val target = args.optString("url")
                 if (target.startsWith("http://") || target.startsWith("https://")) {
                     val active = args.optBoolean("active", true)
-                    main.post { onOpenTabRequest?.invoke(target, active) }
+                    val cb = uiHooksByTab[tabId]?.onOpenTab ?: onOpenTabRequest
+                    main.post { cb?.invoke(target, active) }
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 } else replyErr(replyProxy, callId, "Invalid URL scheme")
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -823,7 +836,8 @@ object Extensions {
                 val dlUrl = args.optString("url").trim()
                 val dlName = ExtMeta.sanitizeDownloadFilename(args.optString("name"))
                 if (ExtMeta.isHttpUrl(dlUrl)) {
-                    main.post { onDownloadRequest?.invoke(tabId, dlUrl, dlName) }
+                    val cb = uiHooksByTab[tabId]?.onDownload ?: onDownloadRequest
+                    main.post { cb?.invoke(tabId, dlUrl, dlName) }
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 } else replyErr(replyProxy, callId, "Invalid download URL")
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -841,7 +855,8 @@ object Extensions {
                     val fallbackTitle = ExtMeta.sanitizeNotifyText(ext.row.name, 60)
                     val title = ExtMeta.sanitizeNotifyText(args.optString("title"), 60).ifEmpty { fallbackTitle }
                     val text = ExtMeta.sanitizeNotifyText(args.optString("text"), 140)
-                    main.post { onNotificationRequest?.invoke(title, text) }
+                    val cb = uiHooksByTab[tabId]?.onNotify ?: onNotificationRequest
+                    main.post { cb?.invoke(title, text) }
                 }
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -874,6 +889,7 @@ object Extensions {
                         executeXhr(
                             ext = ext, pageUrl = verifiedPageUrl, incognito = incognito,
                             profileName = profileName,
+                            tabId = tabId,
                             url = targetUrl, method = method, reqHeaders = reqHeaders,
                             bodyData = bodyStr, responseType = respType, anonymous = anonymous,
                             timeoutMs = timeoutMs, replyProxy = replyProxy, callId = callId,
@@ -1219,6 +1235,7 @@ object Extensions {
         pageUrl: String?,
         incognito: Boolean,
         activeXhr: ActiveXhr,
+        tabId: Long = -1L,
     ) {
         val u = URL(curUrl)
         val proto = u.protocol.lowercase(Locale.US)
@@ -1242,7 +1259,7 @@ object Extensions {
         val allowed = synchronized(hostLock) {
             val cached = ExtMeta.readConnectDecision(ext.row.id, tHost, incognito, incogConnectDecisions, Prefs::extConnectDecision)
             if (cached != null) return@synchronized cached
-            val prompt = onConnectConfirmRequest ?: return@synchronized false
+            val prompt = uiHooksByTab[tabId]?.onConnectConfirm ?: onConnectConfirmRequest ?: return@synchronized false
             val latch = CountDownLatch(1)
             var result = false
             val pageHost = pageUrl?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
@@ -1288,6 +1305,7 @@ object Extensions {
         replyProxy: JavaScriptReplyProxy,
         callId: Long,
         activeXhr: ActiveXhr,
+        tabId: Long = -1L,
     ) {
         if (!ExtMeta.isAllowedHttpMethod(method)) {
             throw SecurityException("Unsupported HTTP method: $method")
@@ -1307,7 +1325,7 @@ object Extensions {
         var curBody = bodyData
 
         for (hop in 0..MAX_REDIRECTS) {
-            checkOrConfirmConnect(ext, curUrl, pageUrl, incognito, activeXhr)
+            checkOrConfirmConnect(ext, curUrl, pageUrl, incognito, activeXhr, tabId)
             val u = URL(curUrl)
             val host = u.host ?: throw SecurityException("Missing host")
             val candidates = resolveVerifiedIps(host)

@@ -124,6 +124,18 @@
             </intent-filter>
         </activity>
 
+        <!-- Standalone PWA host. Exported with NO intent-filter so home-screen launchers can
+             start pinned shortcuts while rejecting arbitrary external URLs (validated by pwa_id). -->
+        <activity
+            android:name=".WebAppActivity"
+            android:exported="true"
+            android:documentLaunchMode="intoExisting"
+            android:taskAffinity=""
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density"
+            android:supportsPictureInPicture="true"
+            android:resizeableActivity="true"
+            android:windowSoftInputMode="adjustResize" />
+
         <service
             android:name=".MediaService"
             android:exported="false"

@@ -6,6 +6,13 @@ import android.util.Patterns
 import android.webkit.WebView
 import app.ember.browser.data.Prefs
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/** Process-wide monotonic tab IDs so BrowserActivity and WebAppActivity never collide in Extensions. */
+object TabIds {
+    private val next = AtomicLong(1L)
+    fun next(): Long = next.getAndIncrement()
+}
 
 const val HOME_URL = "file:///android_asset/home.html"
 /** Orion's own pages live at orion://settings, orion://history… */

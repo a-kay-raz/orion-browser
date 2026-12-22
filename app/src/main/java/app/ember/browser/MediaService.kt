@@ -38,6 +38,10 @@ class MediaService : Service() {
         /** The browser: seeks in the active media element (target position in milliseconds). */
         var onSeek: ((Long) -> Unit)? = null
 
+        private var activeOwner: Any? = null
+        private var ownerAction: ((String) -> Unit)? = null
+        private var ownerSeek: ((Long) -> Unit)? = null
+
         private var session: MediaSession? = null
         private var wakeLock: PowerManager.WakeLock? = null
 
@@ -58,7 +62,15 @@ class MediaService : Service() {
             positionMs: Long = this.positionMs,
             durationMs: Long = this.durationMs,
             playbackRate: Float = this.playbackRate,
+            owner: Any? = null,
+            actionCb: ((String) -> Unit)? = null,
+            seekCb: ((Long) -> Unit)? = null,
         ) {
+            if (owner != null) {
+                activeOwner = owner
+                ownerAction = actionCb
+                ownerSeek = seekCb
+            }
             this.title = title; this.site = site; this.playing = playing; this.art = art
             this.positionMs = positionMs.coerceAtLeast(0L)
             this.durationMs = durationMs.coerceAtLeast(0L)
@@ -77,7 +89,8 @@ class MediaService : Service() {
             } else c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
         }
 
-        fun updateProgress(c: Context, positionMs: Long, durationMs: Long, playbackRate: Float) {
+        fun updateProgress(c: Context, positionMs: Long, durationMs: Long, playbackRate: Float, owner: Any? = null) {
+            if (owner != null && activeOwner != null && activeOwner !== owner) return
             val s = session ?: return
             this.positionMs = positionMs.coerceAtLeast(0L)
             this.durationMs = durationMs.coerceAtLeast(0L)
@@ -88,7 +101,11 @@ class MediaService : Service() {
             }
         }
 
-        fun stop(c: Context) {
+        fun stop(c: Context, owner: Any? = null) {
+            if (owner != null && activeOwner != null && activeOwner !== owner) return
+            if (owner == null || activeOwner === owner) {
+                activeOwner = null; ownerAction = null; ownerSeek = null
+            }
             releaseWakeLock()
             releaseSession()
             if (running) {
@@ -111,16 +128,16 @@ class MediaService : Service() {
             return session ?: MediaSession(appCtx, "orion").also { s ->
                 session = s
                 s.setCallback(object : MediaSession.Callback() {
-                    override fun onPlay() { onAction?.invoke("play") }
-                    override fun onPause() { onAction?.invoke("pause") }
-                    override fun onSkipToNext() { onAction?.invoke("nexttrack") }
-                    override fun onSkipToPrevious() { onAction?.invoke("previoustrack") }
-                    override fun onStop() { onAction?.invoke("pause") }
+                    override fun onPlay() { (ownerAction ?: onAction)?.invoke("play") }
+                    override fun onPause() { (ownerAction ?: onAction)?.invoke("pause") }
+                    override fun onSkipToNext() { (ownerAction ?: onAction)?.invoke("nexttrack") }
+                    override fun onSkipToPrevious() { (ownerAction ?: onAction)?.invoke("previoustrack") }
+                    override fun onStop() { (ownerAction ?: onAction)?.invoke("pause") }
                     override fun onSeekTo(pos: Long) {
                         val clamped = if (durationMs > 0L) pos.coerceIn(0L, durationMs) else pos.coerceAtLeast(0L)
                         positionMs = clamped
                         applyMetadataAndState(s)
-                        onSeek?.invoke(clamped)
+                        (ownerSeek ?: onSeek)?.invoke(clamped)
                     }
                 })
             }

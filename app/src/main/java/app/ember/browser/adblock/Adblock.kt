@@ -65,8 +65,11 @@ object Adblock {
         private set
     val ready get() = handle != 0L
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+    private val engineListeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     /** Called (main thread) after a new engine is in use, e.g. to refresh injected scriptlets. */
     @Volatile var onEngineChanged: (() -> Unit)? = null
+    fun addEngineChangedListener(l: () -> Unit) { engineListeners.addIfAbsent(l) }
+    fun removeEngineChangedListener(l: () -> Unit) { engineListeners.remove(l) }
 
     fun onStatusChange(l: () -> Unit) { listeners.addIfAbsent(l) }
     fun offStatusChange(l: () -> Unit) { listeners.remove(l) }
@@ -217,7 +220,10 @@ object Adblock {
     private fun swap(h: Long) {
         val old = lock.write { val o = handle; handle = h; o }
         if (old != 0L) AdblockNative.destroy(old)
-        main.post { onEngineChanged?.invoke() }
+        main.post {
+            onEngineChanged?.invoke()
+            engineListeners.forEach { it() }
+        }
     }
 
     // ------------------------------------------------------------------ network blocking

@@ -347,6 +347,11 @@ object Prefs {
         e.apply()
     }
 
+    /** Installed standalone web apps (PWAs) serialized via [app.ember.browser.WebApps]. */
+    var webAppsJson: String
+        get() = p.getString("webAppsJson", "") ?: ""
+        set(v) = p.edit().putString("webAppsJson", v).apply()
+
     fun isValidCustomSearch(raw: String): Boolean {
         val v = raw.trim()
         if (!v.contains("%s")) return false
