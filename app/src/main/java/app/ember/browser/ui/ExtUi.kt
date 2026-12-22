@@ -46,7 +46,7 @@ object ExtUi {
             val pin = if (Extensions.config(ext.row.id).pinned) " · Pinned" else ""
             val st = if (ext.row.enabled) "On" else "Off"
             s.option(ext.row.name, "$ver$rules · $st$inc$pin", R.drawable.ic_extensions, selected = ext.row.enabled) {
-                openDetailSheet(act, ext, tabs, onChanged, siteHost)
+                openDetailSheet(act, ext, tabs, siteHost, onChanged)
             }
         }
         s.show()
@@ -56,8 +56,8 @@ object ExtUi {
         act: Activity,
         ext: Extensions.LoadedExt,
         tabs: List<Tab>,
-        onChanged: (reloadExtId: String?) -> Unit,
         siteHost: String? = null,
+        onChanged: (reloadExtId: String?) -> Unit,
     ) {
         val live = Extensions.list().firstOrNull { it.row.id == ext.row.id } ?: ext
         val cfg = Extensions.config(live.row.id)
@@ -148,7 +148,7 @@ object ExtUi {
                             revokedPerms = if (revoked) c0.revokedPerms - perm else (c0.revokedPerms + perm).distinct(),
                         ))
                         onChanged(live.row.id)
-                        openDetailSheet(act, live, tabs, onChanged)
+                        openDetailSheet(act, live, tabs, onChanged = onChanged)
                     }
                 }
             }
@@ -172,7 +172,7 @@ object ExtUi {
                     addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF59E0B.toInt()), lines.joinToString("\n"))
                     s.option("Clear error log", null, R.drawable.ic_trash) {
                         Extensions.clearRuntimeLog(live.row.id)
-                        openDetailSheet(act, live, tabs, onChanged)
+                        openDetailSheet(act, live, tabs, onChanged = onChanged)
                     }
                 }
                 else -> addInfoRow(act, s, R.drawable.ic_check, compatColor(s, 0xFF2FBF71.toInt()),
@@ -547,7 +547,6 @@ object ExtUi {
     private fun addInfoRow(act: Activity, s: Sheet, iconRes: Int, iconTint: Int, text: String) {
         val row = LinearLayout(act).apply {
             gravity = Gravity.TOP
-            isSingleLine = false
             setPadding(act.dp(16f).toInt(), act.dp(8f).toInt(), act.dp(16f).toInt(), act.dp(8f).toInt())
         }
         row.addView(Kit.icon(act, iconRes, iconTint, 18f),

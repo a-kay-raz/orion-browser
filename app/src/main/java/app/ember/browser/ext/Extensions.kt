@@ -580,7 +580,7 @@ object Extensions {
         fun arr(l: List<String>) = l.joinToString(",") { JSONObject.quote(it) }
         return "(function(){try{var h=(location.hostname||'').toLowerCase();" +
             "var den=[${arr(cfg.deniedHosts)}],only=[${arr(cfg.siteHosts)}];" +
-            "function hit(l){return l.some(function(d){d=d.replace(/^\*\./,'');return h===d||h.endsWith('.'+d);});}" +
+            "function hit(l){return l.some(function(d){d=d.replace(/^\\*\\./,'');return h===d||h.endsWith('.'+d);});}" +
             "if(hit(den))return false;" +
             if (cfg.siteAccess == "specific") "return hit(only);}catch(e){return false;}})()" else "return true;}catch(e){return true;}})()"
     }
