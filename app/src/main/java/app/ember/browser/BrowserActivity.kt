@@ -731,8 +731,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 add(Action("translate", "Translate", R.drawable.ic_translate))
                 add(Action("pdf", "Save PDF", R.drawable.ic_pdf))
                 add(Action("shield", "Shield", if (Prefs.isAdblockDisabledFor(t!!.host)) R.drawable.ic_shield_off else R.drawable.ic_shield))
-                val docked = Prefs.liftFor(t.host) ?: true
-                add(Action("lift", if (docked) "Pill down" else "Pill up", if (docked) R.drawable.ic_lift_down else R.drawable.ic_lift_up))
                 add(Action("reload", "Reload", R.drawable.ic_reload))
             }
             if (t?.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
@@ -768,7 +766,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val s = Sheet(this, "Your menu", "Hold the pill to open it · most used come first")
         val names = linkedMapOf("bookmark" to "Bookmark", "pin" to "Pin tab", "desktop" to "Desktop site", "reader" to "Reader",
             "share" to "Share", "copy" to "Copy link", "find" to "Find on page", "translate" to "Translate", "pdf" to "Save as PDF",
-            "shield" to "Shield", "client" to "User client", "webapp" to "Add to Home", "extensions" to "Extensions", "lift" to "Pill up / down", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
+            "shield" to "Shield", "client" to "User client", "webapp" to "Add to Home", "extensions" to "Extensions", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
             "incognito" to "Incognito tab", "bookmarks" to "Bookmarks", "history" to "History", "downloads" to "Downloads",
             "passwords" to "Passwords", "settings" to "Settings")
         names.forEach { (id, label) -> s.check(label, id !in hidden) { on -> if (on) hidden -= id else hidden += id; Prefs.hiddenActions = hidden.toSet() } }
@@ -950,7 +948,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandCanSpaceFan(): Boolean = peek == null && !wallet.showing
 
-    override fun islandSpaceFanStart(): Boolean {
+    override fun islandSpaceFanStart(fingerRawX: Float, fingerRawY: Float): Boolean {
         if (peek != null || wallet.showing) return false
         val t = current
         val mode = SpaceFanMath.fanModeFor(
@@ -958,8 +956,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             isInternal = t?.internal != null,
             incognito = t?.incognito == true,
         )
-        val anchorLoc = IntArray(2); island.card.getLocationOnScreen(anchorLoc)
-        spaceFan.show(spaces, activeSpaceId, mode, island.card, anchorLoc[1].toFloat())
+        spaceFan.show(spaces, activeSpaceId, mode, island.card, fingerRawX, fingerRawY)
         return true
     }
 

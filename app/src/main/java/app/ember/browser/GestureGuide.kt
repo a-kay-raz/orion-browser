@@ -91,7 +91,7 @@ object GestureGuide {
         GestureStep(
             id = "swipe_up_hold_space_fan",
             title = "Space fan",
-            desc = "Pull up & hold to switch or create Spaces.",
+            desc = "Pull up to switch or create Spaces.",
             anchor = GestureAnchor.PILL,
             anim = GestureAnim.SWIPE_UP_HOLD,
             isBaseline = false,

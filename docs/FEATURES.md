@@ -24,14 +24,14 @@ Living master list of **everything currently implemented** in OSIRIS (`app.ember
 - **Single dual-function nav chevron** — tap or swipe left for Back; swipe right or hold (when forward history exists) for Forward, with haptic tick and directional dart animation.
 - **Tab-swipe gestures & liquid jelly feedback** — swipe pill sideways to switch tabs within the active Space; subtle `(` `)` brackets hint at neighbors in their site color. While actively dragging in any direction, the pill responds with subtle rubber-band resistance, volume-preserving squash/stretch, liquid neck lag on the `+` drop, and bracket stretch, then springs back cleanly at rest.
 - **Swipe down to Read Later** — saves current page to the Read Later shelf/widget.
-- **Quick Actions grid** — hold pill for customizable, most-used-first actions (Bookmark, Pin, Desktop, Reader, Share, Copy, Find, Translate, Save PDF, Shield, User client, Move space, Extensions, Pill up/down, Reload, Forward, New tab, Incognito, Bookmarks, History, Downloads, Passwords, Settings).
+- **Quick Actions grid** — hold pill for customizable, most-used-first actions (Bookmark, Pin, Desktop, Reader, Share, Copy, Find, Translate, Save PDF, Shield, User client, Move space, Extensions, Reload, Forward, New tab, Incognito, Bookmarks, History, Downloads, Passwords, Settings).
 - **Floating `+` water-drop button** — metaball drop emerging from the pill (`tap` = new tab with circular reveal; `hold` = Incognito / QR menu).
 - **Deferred pill color transition** — keeps the previous page's color while loading and smoothly cross-fades (`260ms`) once the new page paints its first visible frame (`onPageCommitVisible` / `readPageInfo`).
 - **Funky pill flashes** — pill feedback messages rendered in `Kit.FUNKY` (Unbounded).
 - **Bottom-bar settle mode** — detects flush bottom bars/inputs and lifts web content above the pill (with per-site override).
 - **Shrink while reading** — collapses into a compact reading capsule with progress fill while scrolling down.
 - **Space indicator dot** — colored dot on the pill tile when browsing in a non-default Space (with pop spring on switch).
-- **Swipe-up-and-hold Space fan** (`ui/SpaceFanOverlay.kt`) — quick flick opens Wallet; holding `180ms` after pulling up `36dp` blooms Space orbs (uppercase initial + isolated shield badge) to switch Spaces, or a single **`+` New Space** orb when only the default Space exists.
+- **Swipe-up-and-hold Space fan** (`ui/SpaceFanOverlay.kt`) — quick flick opens Wallet; pulling up past a `72dp` detent (or pausing `150ms` past `30dp`) blooms Space orbs from the finger (uppercase initial + isolated shield badge, arc clamped inside screen edges) to switch Spaces, or a single **`+` New Space** orb when only the default Space exists; releasing on empty space cancels, and a fast flick still opens Wallet.
 - **Versioned Gesture Guide overlay** (`GestureGuide.kt`, `ui/GestureGuideOverlay.kt`) — zero-asset Canvas spotlight + animated thumb trail anchored to the real pill (`PILL`, `CHEVRON`, `PLUS`). Fresh installs get the full 8-step tour (replacing the old static intro sheet); upgrading users only see new unseen gestures after *What's new* closes. Skipping/Back marks the current queue seen; replay anytime via **Settings → Gesture guide**.
 
 ## Tabs, Wallet Deck & Spaces

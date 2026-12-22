@@ -343,6 +343,8 @@ object SpaceFanMath {
         return bestIdx
     }
 
+    // Once the fan is open, releasing on empty space cancels — Wallet is only for a quick flick
+    // that never armed the fan (handled in Island). `pulledUp` kept for call-site compatibility.
     fun resolveFanRelease(
         hoveredSpaceId: String?,
         currentSpaceId: String,
@@ -351,14 +353,12 @@ object SpaceFanMath {
     ): FanAction = when {
         hoveredSpaceId != null && hoveredSpaceId == currentSpaceId -> FanAction.CANCEL
         hoveredSpaceId != null -> if (mode == FanMode.MOVE) FanAction.MOVE else FanAction.SWITCH
-        !pulledUp -> FanAction.CANCEL
-        else -> FanAction.OPEN_WALLET
+        else -> FanAction.CANCEL
     }
 
     /** Release rule for the single `+` Create Space orb shown when only the default Space exists. */
     fun resolveCreateRelease(hoveredCreate: Boolean, pulledUp: Boolean): FanAction = when {
         hoveredCreate -> FanAction.CREATE_SPACE
-        !pulledUp -> FanAction.CANCEL
-        else -> FanAction.OPEN_WALLET
+        else -> FanAction.CANCEL
     }
 }

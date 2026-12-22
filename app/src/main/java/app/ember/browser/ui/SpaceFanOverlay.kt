@@ -13,10 +13,11 @@ import app.ember.browser.Space
 import app.ember.browser.SpaceFanMath
 import app.ember.browser.SpaceFanMath.FanAction
 import app.ember.browser.SpaceFanMath.FanMode
+import kotlin.math.abs
 
 /**
- * Full-screen sibling overlay shown while the user swipes up and holds on [Island].
- * Orbs bloom in a gentle arc above the pill; sliding onto one previews Move/Switch with haptics.
+ * Full-screen sibling overlay shown when the user pulls up on [Island] past the detent.
+ * Orbs bloom from the finger in a gentle arc above the pill; sliding onto one previews Switch with haptics.
  */
 @SuppressLint("ViewConstructor", "SetTextI18n")
 class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
@@ -39,6 +40,8 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
     private var mode: FanMode = FanMode.SWITCH
     private var orbViews: List<FrameLayout> = emptyList()
     private var orbCenters: List<SpaceFanMath.OrbCenter> = emptyList()
+    private var baseCenters: List<SpaceFanMath.OrbCenter> = emptyList()
+    private var arcShiftY: Float = 0f
     private var hoveredIdx: Int = -1
     private var originX: Float = 0f
     private var originY: Float = 0f
@@ -62,22 +65,24 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
         currentSpaceId: String,
         mode: FanMode,
         anchorView: View,
-        dragStartRawY: Float,
+        fingerRawX: Float,
+        fingerRawY: Float,
     ) {
         dismissCleanup?.let { removeCallbacks(it) }; dismissCleanup = null
         this.createOnly = spaces.size < 2
         this.spaces = spaces
         this.currentSpaceId = currentSpaceId
         this.mode = mode
-        this.dragStartRawY = dragStartRawY
+        this.dragStartRawY = fingerRawY
         this.hoveredIdx = -1
         this.showing = true
 
         // Resolve overlay-local coordinates from the pill's screen position.
         val selfLoc = IntArray(2); getLocationOnScreen(selfLoc)
         val anchorLoc = IntArray(2); anchorView.getLocationOnScreen(anchorLoc)
-        originX = (anchorLoc[0] - selfLoc[0]) + anchorView.width / 2f
-        originY = (anchorLoc[1] - selfLoc[1]) + anchorView.height / 2f
+        // Bloom from the finger's current point, not the pill centre, so the pull continues onto the orbs.
+        originX = fingerRawX - selfLoc[0]
+        originY = fingerRawY - selfLoc[1]
         pillTopRawY = anchorLoc[1].toFloat()
 
         val dark = Kit.night(context)
@@ -97,17 +102,32 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
         // Remove previous orbs cleanly.
         orbViews.forEach { it.stopSprings(); it.animate().cancel(); removeView(it) }
         val w = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
-        val anchorBottomY = (anchorLoc[1] - selfLoc[1]) - context.dp(24f)
+        val anchorBottomY = (anchorLoc[1] - selfLoc[1]) - context.dp(64f)
         val count = if (createOnly) 1 else spaces.size
-        val centers = SpaceFanMath.computeOrbCenters(
+        var centers = SpaceFanMath.computeOrbCenters(
             count = count,
-            centerX = w / 2f,
+            centerX = originX,
             anchorBottomY = anchorBottomY,
             maxWidth = w - context.dp(28f),
             orbSize = orbSizePx,
             gap = gapPx,
         )
+        // Clamp the whole arc inside screen padding so edge pulls never clip an orb off-screen.
+        val halfOrb = orbSizePx / 2f
+        val edgePad = context.dp(14f)
+        val minC = centers.minOfOrNull { it.x - halfOrb }
+        val maxC = centers.maxOfOrNull { it.x + halfOrb }
+        if (minC != null && maxC != null) {
+            val shift = when {
+                minC < edgePad -> edgePad - minC
+                maxC > w - edgePad -> (w - edgePad) - maxC
+                else -> 0f
+            }
+            if (shift != 0f) centers = centers.map { it.copy(x = it.x + shift) }
+        }
         orbCenters = centers
+        baseCenters = centers
+        arcShiftY = 0f
         hitRadius = orbSizePx / 2f + context.dp(if (createOnly) 22f else 14f)
 
         val views = ArrayList<FrameLayout>(count)
@@ -138,11 +158,11 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
             orb.scaleX = 0.2f
             orb.scaleY = 0.2f
             orb.alpha = 0f
-            orb.spring(Spring.TX, 0f, 380f, 0.72f)
-            orb.spring(Spring.TY, 0f, 380f, 0.72f)
-            orb.spring(Spring.SCALE_X, 1f, 420f, 0.66f)
-            orb.spring(Spring.SCALE_Y, 1f, 420f, 0.66f)
-            orb.spring(Spring.ALPHA, 1f, 450f, 1f)
+            orb.spring(Spring.TX, 0f, 220f, 0.72f)
+            orb.spring(Spring.TY, 0f, 220f, 0.72f)
+            orb.spring(Spring.SCALE_X, 1f, 240f, 0.68f)
+            orb.spring(Spring.SCALE_Y, 1f, 240f, 0.68f)
+            orb.spring(Spring.ALPHA, 1f, 260f, 1f)
             views += orb
         } else spaces.forEachIndexed { i, sp ->
             val orb = FrameLayout(context).apply {
@@ -190,17 +210,17 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
                 topMargin = (c.y - orbSizePx / 2f).toInt()
             }
             addView(orb, lp)
-            // Bloom smoothly out from the pill's center using translation relative to laid-out margins.
+            // Bloom out from the finger's detent point using translation relative to laid-out margins.
             orb.translationX = originX - c.x
             orb.translationY = originY - c.y
             orb.scaleX = 0.2f
             orb.scaleY = 0.2f
             orb.alpha = 0f
-            orb.spring(Spring.TX, 0f, 380f, 0.72f)
-            orb.spring(Spring.TY, 0f, 380f, 0.72f)
-            orb.spring(Spring.SCALE_X, 1f, 420f, 0.66f)
-            orb.spring(Spring.SCALE_Y, 1f, 420f, 0.66f)
-            orb.spring(Spring.ALPHA, 1f, 450f, 1f)
+            orb.spring(Spring.TX, 0f, 220f, 0.72f)
+            orb.spring(Spring.TY, 0f, 220f, 0.72f)
+            orb.spring(Spring.SCALE_X, 1f, 240f, 0.68f)
+            orb.spring(Spring.SCALE_Y, 1f, 240f, 0.68f)
+            orb.spring(Spring.ALPHA, 1f, 260f, 1f)
             views += orb
         }
         orbViews = views
@@ -229,6 +249,32 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
         val selfLoc = IntArray(2); getLocationOnScreen(selfLoc)
         val lx = rawX - selfLoc[0]
         val ly = rawY - selfLoc[1]
+        // The arc rides up with the finger as the pull continues (e.g. up toward mid-screen),
+        // clamped so the top orb + preview pill always stay below the status area.
+        if (baseCenters.isNotEmpty()) {
+            val baseTop = baseCenters.minOf { it.y - orbSizePx / 2f }
+            val maxUp = (baseTop - context.dp(110f)).coerceAtLeast(0f)
+            // 55% follow: the arc climbs as you pull, but your finger gains on it and can slide onto an orb.
+            val desired = ((ly - originY) * 0.55f).coerceIn(-maxUp, 0f)
+            if (abs(desired - arcShiftY) > 0.5f) {
+                arcShiftY = desired
+                orbCenters = baseCenters.map { it.copy(y = it.y + arcShiftY) }
+                orbViews.forEachIndexed { i, v ->
+                    val c = orbCenters.getOrNull(i) ?: return@forEachIndexed
+                    (v.layoutParams as LayoutParams).apply {
+                        topMargin = (c.y - orbSizePx / 2f).toInt()
+                        v.layoutParams = this
+                    }
+                }
+                previewPill.post {
+                    if (!showing) return@post
+                    val lp = previewPill.layoutParams as LayoutParams
+                    val topOrbY = orbCenters.minOfOrNull { it.y - orbSizePx / 2f } ?: 0f
+                    lp.topMargin = (topOrbY - previewPill.height - context.dp(16f)).coerceAtLeast(context.dp(64f)).toInt()
+                    previewPill.layoutParams = lp
+                }
+            }
+        }
         val next = SpaceFanMath.hitTestOrb(lx, ly, orbCenters, hitRadius)
         if (next == hoveredIdx) return
         hoveredIdx = next

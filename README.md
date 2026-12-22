@@ -69,7 +69,7 @@ The floating pill (**Island**) stays in natural thumb reach and morphs cleanly b
 | **Swipe pill left / right** | Switch to previous / next tab in the current Space (site-tinted `( )` neighbor arcs) |
 | **Swipe down** | Save current page to **Read Later** (or open search on Home) |
 | **Swipe up (flick)** | Open the **Wallet** stacked tab deck |
-| **Swipe up & hold** | Bloom the **Space Fan** — drag onto any Space orb to switch Spaces, or release the `+` orb to create one |
+| **Pull up (past the detent)** | Bloom the **Space Fan** from your finger — slide onto any Space orb to switch Spaces, or release the `+` orb to create one |
 | **Hold pill** | Open customizable **Quick Actions** (most-used-first) |
 | **Tap / Hold `+` drop** | New tab with circular reveal · Hold for **Incognito** or **QR Scanner** |
 
@@ -85,7 +85,7 @@ The floating pill (**Island**) stays in natural thumb reach and morphs cleanly b
 Organize work, research, and personal browsing into **color-accented Spaces**—without turning the UI into a desktop tab tree.
 
 * **Optional Session Isolation:** Create isolated Spaces backed by Android WebView **`ProfileStore`** (`space_<id>`), giving each Space its own separate cookies, logins, downloads, and SSL/HTTP scope.
-* **One-Handed Space Fan:** Swipe up and hold on the pill to bloom Space orbs right under your thumb—switch Spaces or create one.
+* **One-Handed Space Fan:** Pull up on the pill past the detent to bloom Space orbs right under your thumb—keep sliding to switch Spaces or create one.
 * **Space-Scoped History & Wallet:** Filter History by `All | <Spaces>`, reorder or close tabs per Space, and spot your active Space instantly via the colored corner indicator dot on the pill.
 
 ### Standalone Web Apps (PWAs)

@@ -130,9 +130,14 @@ class SpacesTest {
             SpaceFanMath.FanAction.CANCEL,
             SpaceFanMath.resolveFanRelease(null, Spaces.DEFAULT_ID, pulledUp = false, SpaceFanMath.FanMode.MOVE),
         )
+        // Empty release once the fan is open cancels (no Wallet fallback); Wallet is flick-only.
         assertEquals(
-            SpaceFanMath.FanAction.OPEN_WALLET,
+            SpaceFanMath.FanAction.CANCEL,
             SpaceFanMath.resolveFanRelease(null, Spaces.DEFAULT_ID, pulledUp = true, SpaceFanMath.FanMode.MOVE),
+        )
+        assertEquals(
+            SpaceFanMath.FanAction.CANCEL,
+            SpaceFanMath.resolveFanRelease(null, Spaces.DEFAULT_ID, pulledUp = true, SpaceFanMath.FanMode.SWITCH),
         )
     }
 
@@ -164,7 +169,7 @@ class SpacesTest {
             SpaceFanMath.resolveCreateRelease(hoveredCreate = true, pulledUp = true),
         )
         assertEquals(
-            SpaceFanMath.FanAction.OPEN_WALLET,
+            SpaceFanMath.FanAction.CANCEL,
             SpaceFanMath.resolveCreateRelease(hoveredCreate = false, pulledUp = true),
         )
         assertEquals(
