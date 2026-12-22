@@ -222,10 +222,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         textSize = 13.5f; setTextColor(Palette.INK); setSingleLine(); includeFontPadding = false
         fade(); gravity = Gravity.CENTER; typeface = Kit.FUNKY; letterSpacing = 0.02f
     }
-    // Back navigation arrow on the right of the idle pill when history exists.
+    // Single navigation arrow on the right of the idle pill: tap/swipe-left = back, swipe-right/hold = forward.
     private val navBack = icon(R.drawable.ic_nav_chevron, 19f).apply { rotation = 180f; scaleType = ImageView.ScaleType.FIT_CENTER }
     private val navTile = FrameLayout(ctx).apply {
-        contentDescription = "Back"
+        contentDescription = "Back or forward"
         addView(navBack, FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
     }
     /** Download progress: the whole idle pill fills from the left. */
@@ -234,6 +234,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         idleFill.animate().alpha(0f).setDuration(500).withEndAction { idleFill.p = 0f; idleFill.alpha = 1f }.start()
     }
     private var canBack = false
+    private var canForward = false
     // mini
     // mini (while reading): the same One UI pill, just smaller — small wide tile + bold label
     private val miniFav = FavView(ctx, 20f, 6f, 10f, widthDp = 40f)
@@ -888,11 +889,19 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // ------------------------------------------------------------------ gestures (small faces)
 
     private var sx = 0f; private var sy = 0f; private var moved = false; private var crossed = false
+    private var navTouch = false; private var navCrossedDir = 0; private var navHoldFired = false
     private var fanArmed = false; private var fanActive = false
     private var fanAnchorX = 0f; private var fanAnchorY = 0f
     private var fanLastX = 0f; private var fanLastY = 0f
     private var vt: VelocityTracker? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    private val navHold = Runnable {
+        if (navTouch && !moved && canForward) {
+            navHoldFired = true
+            Haptics.threshold(navTile)
+            navTap(1)
+        }
+    }
     private val longPress = Runnable {
         if (!moved) { Haptics.long(card); host.islandOpenActions() }
     }
@@ -912,6 +921,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** Something over the page (a peek) answers the pill's tap (0), swipe up (1), down (2) or sideways (3) first. */
     var takeover: ((Int) -> Boolean)? = null
 
+    private fun isOnNavTile(rawX: Float): Boolean {
+        if (face != Face.IDLE || navTile.visibility != VISIBLE) return false
+        val nl = IntArray(2); navTile.getLocationOnScreen(nl)
+        return rawX >= nl[0] - dp(6f)
+    }
+
+    private fun resetNavChevron() {
+        navBack.animate().rotation(if (canBack || !canForward) 180f else 0f).setDuration(140).start()
+        navBack.spring(Spring.TX, 0f, Spring.STIFF, Spring.SMOOTH)
+    }
+
     private fun gesture(e: MotionEvent) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
@@ -920,11 +940,38 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 fanAnchorX = e.rawX; fanAnchorY = e.rawY
                 fanLastX = e.rawX; fanLastY = e.rawY
                 main.removeCallbacks(fanDwell)
+                main.removeCallbacks(navHold)
+                navTouch = takeover == null && isOnNavTile(e.rawX) && (canBack || canForward)
+                navCrossedDir = 0; navHoldFired = false
+                if (navTouch) {
+                    navTile.spring(Spring.SCALE_X, 0.9f); navTile.spring(Spring.SCALE_Y, 0.9f)
+                    if (canForward) main.postDelayed(navHold, 360)
+                    return
+                }
                 vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
                 main.postDelayed(longPress, 430)
                 card.spring(Spring.SCALE_X, 0.97f); card.spring(Spring.SCALE_Y, 0.97f)
             }
             MotionEvent.ACTION_MOVE -> {
+                if (navTouch) {
+                    if (navHoldFired) return
+                    val dx = e.rawX - sx; val dy = e.rawY - sy
+                    if (!moved && hypot(dx, dy) > slop) { moved = true; main.removeCallbacks(navHold) }
+                    val maxDrag = dp(18f)
+                    navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
+                    val wantDir = when {
+                        dx > dp(22f) && canForward -> 1
+                        dx < -dp(22f) && canBack -> -1
+                        else -> 0
+                    }
+                    if (wantDir != navCrossedDir) {
+                        navCrossedDir = wantDir
+                        if (wantDir != 0) Haptics.threshold(navTile)
+                        val rot = if (wantDir > 0) 0f else 180f
+                        navBack.animate().rotation(rot).setDuration(110).start()
+                    }
+                    return
+                }
                 vt?.addMovement(e)
                 fanLastX = e.rawX; fanLastY = e.rawY
                 if (fanActive) {
@@ -961,6 +1008,22 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 }
             }
             MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (navTouch) {
+                    main.removeCallbacks(navHold)
+                    navTouch = false
+                    navTile.spring(Spring.SCALE_X, 1f); navTile.spring(Spring.SCALE_Y, 1f)
+                    val fired = navHoldFired; val dir = navCrossedDir
+                    navHoldFired = false; navCrossedDir = 0
+                    if (e.actionMasked == MotionEvent.ACTION_CANCEL || fired) { resetNavChevron(); return }
+                    when {
+                        dir > 0 && canForward -> { Haptics.tap(navTile); navTap(1) }
+                        dir < 0 && canBack -> { Haptics.tap(navTile); navTap(-1) }
+                        !moved && canBack -> { Haptics.tap(navTile); navTap(-1) }
+                        !moved && canForward -> { Haptics.tap(navTile); navTap(1) }
+                    }
+                    resetNavChevron()
+                    return
+                }
                 main.removeCallbacks(longPress)
                 main.removeCallbacks(fanDwell)
                 fanArmed = false
@@ -1070,6 +1133,21 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** Text to show in the address field when the user starts editing (current URL). */
     var currentUrl: String = ""
 
+    private var siteColorAnim: ValueAnimator? = null
+    private var shownLoaderColor = 0
+
+    private fun applyLoaderColor(c: Int) {
+        shownLoaderColor = c
+        brL.hotColor = c; brR.hotColor = c
+        val glow = Color.argb(0xB3, Color.red(c) + (255 - Color.red(c)) / 5, Color.green(c) + (255 - Color.green(c)) / 5, Color.blue(c) + (255 - Color.blue(c)) / 5)
+        dlFill.color = glow
+        idleFill.color = Color.argb(0x8C, Color.red(c), Color.green(c), Color.blue(c))
+        dlTile.setIcon(c, if (dlDone) R.drawable.ic_check else R.drawable.ic_download)
+        bubbleRing.color = c
+        idleFill.invalidate()
+        card.invalidate()
+    }
+
     fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean, art: Bitmap? = null) {
         siteColor = color
         incognito = incog
@@ -1077,7 +1155,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         miniFav.set(color, letter, icon); miniFav.setArt(art)
         idleText.show(line); miniText.text = line
         if (face == Face.IDLE) resize()
-        brL.hotColor = loaderColor(); brR.hotColor = loaderColor()
         tintCard()
         val next = colorsFor(incog)
         if (!next.contentEquals(cols)) {
@@ -1092,15 +1169,19 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         neckPaint.color = if (incog) Palette.SOLID_INCOG else Palette.SOLID
         addrBg.setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(ink)
-        // the site's colour, lifted a little so it glows on the black pill
-        val glow = loaderColor().let { c ->
-            Color.argb(0xB3, Color.red(c) + (255 - Color.red(c)) / 5, Color.green(c) + (255 - Color.green(c)) / 5, Color.blue(c) + (255 - Color.blue(c)) / 5)
+        miniFill.color = if (Palette.light && !incog) 0x14000000 else 0x29FFFFFF
+        val targetLoader = loaderColor()
+        val startLoader = shownLoaderColor
+        siteColorAnim?.cancel()
+        if (startLoader == 0 || startLoader == targetLoader) {
+            applyLoaderColor(targetLoader)
+        } else {
+            siteColorAnim = ValueAnimator.ofArgb(startLoader, targetLoader).apply {
+                duration = 260
+                addUpdateListener { applyLoaderColor(it.animatedValue as Int) }
+                start()
+            }
         }
-        miniFill.color = if (Palette.light && !incog) 0x14000000 else 0x29FFFFFF; dlFill.color = glow
-        idleFill.color = loaderColor().let { c -> Color.argb(0x8C, Color.red(c), Color.green(c), Color.blue(c)) }
-        dlTile.setIcon(loaderColor(), if (dlDone) R.drawable.ic_check else R.drawable.ic_download)
-        bubbleRing.color = loaderColor()
-        card.invalidate()
     }
 
     fun setLoading(on: Boolean) { card.loading = on }
@@ -1149,14 +1230,23 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         miniTabs.spring(Spring.SCALE_X, 1f, from = 0.6f, damping = 0.4f); miniTabs.spring(Spring.SCALE_Y, 1f, from = 0.6f, damping = 0.4f)
     }
 
-    /** The back arrow shows whenever there is somewhere to go back to (forward lives in quick actions). */
-    fun setNav(back: Boolean, @Suppress("UNUSED_PARAMETER") fwd: Boolean) {
-        val wasB = canBack
+    /** The single nav arrow handles Back (tap/swipe left) and Forward (swipe right/hold). */
+    fun setNav(back: Boolean, fwd: Boolean) {
+        val wasAny = canBack || canForward
         canBack = back
-        navTile.visibility = if (back) VISIBLE else GONE
+        canForward = fwd
+        val show = back || fwd
+        navTile.visibility = if (show) VISIBLE else GONE
+        if (show) {
+            navBack.rotation = if (back) 180f else 0f
+            navTile.contentDescription = when {
+                back && fwd -> "Back (tap or swipe left), forward (swipe right or hold)"
+                fwd -> "Forward"
+                else -> "Back"
+            }
+        }
         fitTitle()
-        // an arrow that just became usable pops in
-        if (back && !wasB) navBack.spring(Spring.SCALE_X, 1f, from = 0.4f, damping = 0.45f).also { navBack.spring(Spring.SCALE_Y, 1f, from = 0.4f, damping = 0.45f) }
+        if (show && !wasAny) navBack.spring(Spring.SCALE_X, 1f, from = 0.4f, damping = 0.45f).also { navBack.spring(Spring.SCALE_Y, 1f, from = 0.4f, damping = 0.45f) }
     }
 
     /**

@@ -248,18 +248,22 @@ object Prefs {
     fun allowPerm(host: String, kind: String) = toggleHost("perm_$kind", host, true)
 
     private fun desktopBase(host: String) =
-        host.lowercase().removePrefix("www.").removePrefix("m.").removePrefix("mobile.").replace(".m.", ".")
+        app.ember.browser.UserClient.siteKey(host)
 
     fun isDesktopFor(host: String?): Boolean {
         if (host == null) return false
         val s = hostSet("desktop")
-        return host in s || desktopBase(host) in s
+        return host in s || host.lowercase(java.util.Locale.US) in s || desktopBase(host) in s
     }
 
     fun setDesktopFor(host: String, on: Boolean) {
         val base = desktopBase(host)
+        val raw = host.lowercase(java.util.Locale.US)
         toggleHost("desktop", base, on)
-        if (!on && host != base) toggleHost("desktop", host, false)
+        if (!on) {
+            if (host != base) toggleHost("desktop", host, false)
+            if (raw != base && raw != host) toggleHost("desktop", raw, false)
+        }
     }
 
     /** Global User client preset ID (see [app.ember.browser.UserClient.Preset]). */

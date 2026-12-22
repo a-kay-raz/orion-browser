@@ -35,4 +35,18 @@ class UserClientTest {
         assertFalse(custom.userAgent.contains("\n"))
         assertTrue(custom.desktopViewport)
     }
+
+    @Test fun siteKeyGroupsSubdomainsAndIsolatesMultiTenantHosts() {
+        assertEquals("vercel.com", UserClient.siteKey("vercel.com"))
+        assertEquals("vercel.com", UserClient.siteKey("app.vercel.com"))
+        assertEquals("vercel.com", UserClient.siteKey("docs.sso.vercel.com"))
+        assertEquals("youtube.com", UserClient.siteKey("m.youtube.com"))
+        assertEquals("youtube.com", UserClient.siteKey("music.youtube.com"))
+        assertEquals("bbc.co.uk", UserClient.siteKey("www.news.bbc.co.uk"))
+        assertEquals("demo.vercel.app", UserClient.siteKey("demo.vercel.app"))
+        assertEquals("other.vercel.app", UserClient.siteKey("sub.other.vercel.app"))
+        assertEquals("user.github.io", UserClient.siteKey("user.github.io"))
+        assertEquals("localhost", UserClient.siteKey("localhost"))
+        assertEquals("127.0.0.1", UserClient.siteKey("127.0.0.1"))
+    }
 }

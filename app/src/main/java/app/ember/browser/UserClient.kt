@@ -58,6 +58,44 @@ object UserClient {
     fun sanitizeCustomUa(raw: String?): String =
         raw.orEmpty().replace(Regex("[\\r\\n\\t]+"), " ").trim().take(512)
 
+    private val TWO_PART_SUFFIXES = setOf(
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
+        "com.au", "net.au", "org.au", "edu.au", "gov.au",
+        "co.in", "net.in", "org.in", "ac.in", "gov.in",
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+        "co.nz", "org.nz", "co.za", "com.br", "com.mx",
+        "com.sg", "com.hk", "com.tw", "co.kr", "com.tr",
+    )
+
+    // Multi-tenant app hosts: each subdomain is a distinct site, so keep 3 labels.
+    private val MULTI_TENANT_SUFFIXES = setOf(
+        "vercel.app", "github.io", "gitlab.io", "netlify.app",
+        "pages.dev", "workers.dev", "web.app", "firebaseapp.com",
+        "herokuapp.com", "onrender.com", "fly.dev", "railway.app",
+        "blogspot.com", "wordpress.com", "substack.com",
+    )
+
+    /**
+     * Canonical site key for persisting Desktop mode across subdomains (e.g. `app.vercel.com` ->
+     * `vercel.com`, `m.youtube.com` -> `youtube.com`), while keeping multi-tenant subdomains
+     * (e.g. `demo.vercel.app`) isolated.
+     */
+    fun siteKey(host: String): String {
+        val h = host.lowercase(java.util.Locale.US)
+            .trim()
+            .trimEnd('.')
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("mobile.")
+            .replace(".m.", ".")
+        if (h.isEmpty() || h == "localhost" || h.all { it.isDigit() || it == '.' } || h.contains(':')) return h
+        val parts = h.split('.').filter { it.isNotEmpty() }
+        if (parts.size <= 2) return parts.joinToString(".")
+        val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        val keep = if (lastTwo in TWO_PART_SUFFIXES || lastTwo in MULTI_TENANT_SUFFIXES) 3 else 2
+        return if (parts.size <= keep) parts.joinToString(".") else parts.takeLast(keep).joinToString(".")
+    }
+
     fun looksMobile(ua: String): Boolean =
         ua.contains("Mobile", ignoreCase = true) || ua.contains("Android", ignoreCase = true)
 

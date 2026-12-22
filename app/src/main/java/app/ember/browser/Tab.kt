@@ -77,6 +77,12 @@ class Tab(
     var upgradedHost: String? = null
     /** The page is in reader view. */
     var reader = false
+    /** Inline PDF viewer state (temp files are deleted when the tab closes). */
+    var pdfFile: java.io.File? = null
+    var pdfUri: Uri? = null
+    var pdfName: String? = null
+    var pdfSourceUrl: String? = null
+    var pdfIsTemp: Boolean = false
 
     val host: String? get() = runCatching { Uri.parse(url).host }.getOrNull()
     val isHome get() = url == HOME_URL || url.isEmpty()

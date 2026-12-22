@@ -240,6 +240,19 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun open(i: Item) {
         if (i.failed) { retry(i); return }
         if (i.uri == null) { if (i.running) toast("Still downloading…"); return }
+        val isPdf = i.mime.equals("application/pdf", ignoreCase = true) || i.name.endsWith(".pdf", ignoreCase = true)
+        if (isPdf) {
+            (act as? app.ember.browser.BrowserActivity)?.let {
+                it.openPdfUri(i.uri, i.name)
+                return
+            }
+        }
+        if (app.ember.browser.Markdown.isMarkdownMime(i.mime) || app.ember.browser.Markdown.isMarkdownName(i.name)) {
+            (act as? app.ember.browser.BrowserActivity)?.let {
+                it.openMarkdownUri(i.uri, i.name)
+                return
+            }
+        }
         runCatching {
             startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(i.uri, i.mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.onFailure { toast("No app can open this file") }

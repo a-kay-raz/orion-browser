@@ -157,6 +157,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                         DownloadManager.STATUS_SUCCESSFUL -> {
                             activeIds.remove(id)
                             lastDoneId = id
+                            lastDoneName = name
                             synchronized(blobLock) { lastBlob = null }
                             ui.downloadState(name, 1f, "Done · tap to open", true)
                             if (activeIds.isEmpty()) main.postDelayed({ if (activeIds.isEmpty()) ui.downloadState(null, 0f, "", false) }, 4000)
@@ -210,15 +211,28 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     /** Island tapped on a finished download. */
     fun openLast() {
         synchronized(blobLock) { lastBlob }?.let { (uri, mime) ->
-            runCatching { activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)) }
-                .onFailure { ui.say("No app can open this file") }
-            ui.downloadState(null, 0f, "", false)
+            openDownloadedUri(uri, mime, lastDoneName ?: "Document.pdf")
             return
         }
         val id = lastDoneId
         if (id < 0) { (activity as? BrowserActivity)?.openInternal("downloads"); return }
         val uri = dm.getUriForDownloadedFile(id) ?: return
         val mime = dm.getMimeTypeForDownloadedFile(id) ?: "*/*"
+        openDownloadedUri(uri, mime, activeIds[id] ?: lastDoneName ?: "Document.pdf")
+    }
+
+    private var lastDoneName: String? = null
+
+    private fun openDownloadedUri(uri: Uri, mime: String, name: String) {
+        val isPdf = mime.equals("application/pdf", ignoreCase = true) || name.endsWith(".pdf", ignoreCase = true)
+        if (isPdf) {
+            val ba = activity as? BrowserActivity
+            if (ba != null) {
+                ba.openPdfUri(uri, name)
+                ui.downloadState(null, 0f, "", false)
+                return
+            }
+        }
         runCatching {
             activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.onFailure { ui.say("No app can open this file") }
@@ -325,6 +339,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     out.close(); sink = null; activeToken = null
                     sinkUri?.let { activity.contentResolver.update(it, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) }
                     lastBlob = sinkUri?.let { it to sinkMime }
+                    lastDoneName = sinkName
                     sinkUri = null
                     val name = sinkName
                     val done = onBlobDone; onBlobDone = null
