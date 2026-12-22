@@ -378,7 +378,10 @@ class WebAppActivity : Activity(), Downloads.Ui {
             val iconHolder: View = if (cachedIconBmp != null) {
                 ImageView(this@WebAppActivity).apply {
                     setImageBitmap(cachedIconBmp)
-                    background = GradientDrawable().apply { cornerRadius = dp(22).toFloat() }
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(22).toFloat()
+                        setColor((app.themeColor or 0xFF000000.toInt()))
+                    }
                     clipToOutline = true
                 }
             } else {
@@ -393,12 +396,13 @@ class WebAppActivity : Activity(), Downloads.Ui {
             }
             center.addView(iconHolder, LinearLayout.LayoutParams(dp(84), dp(84)))
             center.addView(
-                Kit.text(this@WebAppActivity, app.name, 18f, splashInk, Kit.FUNKY, lines = 1).apply {
+                Kit.text(this@WebAppActivity, app.name, 18f, splashInk, Kit.FUNKY, lines = 2).apply {
                     gravity = Gravity.CENTER
                     setPadding(dp(24), dp(14), dp(24), 0)
                 },
+                LinearLayout.LayoutParams(-1, -2),
             )
-            addView(center, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+            addView(center, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER))
         }
         root.addView(splashOverlay, FrameLayout.LayoutParams(-1, -1))
 
