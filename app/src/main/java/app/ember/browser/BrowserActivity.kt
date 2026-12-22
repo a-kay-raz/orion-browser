@@ -1665,7 +1665,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             CookieManager.getInstance()
         }
         cm.setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
-        w.setBackgroundColor(Kit.Colors(this).bg)
+        w.setBackgroundColor(webBackgroundColor(t.url, t.incognito))
         t.webView = w
         val saved = t.saved
         t.saved = null
@@ -1933,6 +1933,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
+    private fun webBackgroundColor(url: String?, incognito: Boolean, committed: Boolean = false): Int {
+        val isAppPage = url == null || url == HOME_URL || url.startsWith("file:///android_asset/")
+        if (isAppPage || Palette.theme == app.ember.browser.ui.Theme.PAPER) {
+            return Kit.Colors(this, incognito).bg
+        }
+        // Keep dark background while loading if Dark pages is on; on commit, WebView's
+        // algorithmic darkening expects a white canvas underneath.
+        if (!committed && Prefs.darkPages) return Kit.Colors(this, incognito).bg
+        return Color.WHITE
+    }
+
     private fun load(t: Tab, url: String) {
         if (url.startsWith(ORION_SCHEME)) { t.url = url; t.title = INTERNAL_PAGES[t.internal] ?: ""; if (t === current) showScreen(t); return }
         // an Orion page turning into a website: its screen makes way for a WebView
@@ -1940,6 +1951,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val w = ensureWebView(t, loadUrl = false)
         if (t === current && w.parent == null) { webContainer.addView(w, FrameLayout.LayoutParams(-1, -1)); w.onResume() }
         val u = upgrade(t, url)
+        w.setBackgroundColor(webBackgroundColor(u, t.incognito))
         val h = Uri.parse(u).host
         applyDesktop(t, Prefs.isDesktopFor(h), h)
         w.settings.textZoom = Prefs.textZoomFor(h)
@@ -2848,7 +2860,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onPageCommitVisible(view: WebView, url: String) {
             // Pages that don't paint a background are meant to be on white (like any browser);
             // Orion's own home page uses the app colour. "Dark pages" darkens the white itself.
-            view.setBackgroundColor(if (url == HOME_URL || Palette.theme == app.ember.browser.ui.Theme.PAPER) Kit.Colors(this@BrowserActivity).bg else Color.WHITE)
+            view.setBackgroundColor(webBackgroundColor(url, t.incognito, committed = true))
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
                 if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
