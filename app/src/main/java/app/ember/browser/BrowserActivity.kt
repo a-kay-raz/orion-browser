@@ -2041,10 +2041,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val atBottom = p >= 0.96f
         if (dy > dp(6) && y > dp(120) && !atBottom && !island.isReading) {
             island.setReading(true)
-            updateLift()
+            updateLift(animated = true)
         } else if ((dy < -dp(10) || atBottom || y <= 0) && island.isReading) {
             island.setReading(false)
-            updateLift()
+            updateLift(animated = true)
         }
     }
 
@@ -2444,23 +2444,34 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var bottomStripColor = 0
     private var bottomStripAnim: android.animation.ValueAnimator? = null
     private var imeOpen = false
-    private fun updateLift() {
+    private fun updateLift(animated: Boolean = false) {
         // While the keyboard is open, freeze the inset as-is so the WebView isn't resized
-        // under the IME (some editors blur on every resize).
+        // under the IME (some editors blur on every resize). Closing it re-runs this.
         if (imeOpen) return
         val t = current
+        // A position the user set for this site is fixed: reading-collapse must not
+        // override it (that was the pill jumping down on scroll and back up after).
+        // Only sites never set keep the auto dock/collapse behaviour.
+        val set = t?.let { Prefs.liftFor(it.host) }
         val on = t != null &&
             !t.isHome &&
             t.internal == null &&
             customView == null &&
-            !island.isReading &&
-            (Prefs.liftFor(t.host) ?: true)
+            (set ?: !island.isReading)
         // Keep the reserved strip compact & balanced around the 38dp pill (12dp bottom + 10dp top = 60dp).
         val want = if (on) dp(60) else 0
         updateBottomStripColor(on)
-        if (want == liftPx) return
+        if (want == liftPx && (animated || barInsetPx == want)) return
         liftPx = want
         barInsetAnim?.cancel()
+        // Only the auto reading-collapse animates. A set position, tab switch, page
+        // load, menu toggle, keyboard/fullscreen return all snap straight there —
+        // no slide, no bounce, the pill is simply where it was put.
+        if (!animated) {
+            barInsetPx = want
+            applyInsets(insetTop, insetBottom, insetNav)
+            return
+        }
         barInsetAnim = android.animation.ValueAnimator.ofInt(barInsetPx, want).apply {
             duration = if (want == 0) 180 else 240
             addUpdateListener {

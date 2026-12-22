@@ -349,14 +349,23 @@ object Prefs {
         e.apply()
     }
 
-    /** Per-site override for making room above the island: true = always, false = never, null = auto. */
+    /** Per-site pill position the user set: true = pill up, false = pill down, null = auto.
+     *  www.x and x are the same site, so a www<->apex redirect keeps the set position. */
     fun liftFor(host: String?): Boolean? = when {
         host == null -> null
-        host in hostSet("lift") -> true
-        host in hostSet("nolift") -> false
+        hostSet("lift").any { normHost(it) == normHost(host) } -> true
+        hostSet("nolift").any { normHost(it) == normHost(host) } -> false
         else -> null
     }
-    fun setLiftFor(host: String, v: Boolean) { toggleHost("lift", host, v); toggleHost("nolift", host, !v) }
+    @Synchronized
+    fun setLiftFor(host: String, v: Boolean) {
+        val up = HashSet(hostSet("lift")); val down = HashSet(hostSet("nolift"))
+        up.removeAll { normHost(it) == normHost(host) }
+        down.removeAll { normHost(it) == normHost(host) }
+        (if (v) up else down).add(normHost(host))
+        // One committed write: the set position survives an immediate kill/restart.
+        p.edit().putStringSet("lift", up).putStringSet("nolift", down).commit()
+    }
 
     /** Text size per site, in percent (100 = the site's own). */
     fun textZoomFor(host: String?): Int = if (host == null) 100 else p.getInt("zoom_$host", 100)
