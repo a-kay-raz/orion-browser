@@ -1572,6 +1572,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun sleep(t: Tab) {
         val w = t.webView ?: return
+        t.scrollY = w.scrollY
         if (t.thumb == null) captureThumb(t)
         if (!t.isHome) t.saved = Bundle().also { b -> runCatching { w.saveState(b) } }
         destroyWebView(w)
@@ -1732,9 +1733,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun saveTabs(sync: Boolean = false) {
         if (!Prefs.restoreTabs) { if (sync) Prefs.commitSavedTabs("") else Prefs.savedTabs = ""; return }
         val arr = JSONArray()
-        // A blank popup tab (url "") is not a page: saving it resurrects an empty tab.
-        val keep = tabs.filter { !it.incognito && it.url.isNotEmpty() }
-        keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed).put("key", it.key).put("pinned", it.pinned)) }
+        // A blank popup tab (url "" or about:blank) is not a page: saving it
+        // resurrects an empty tab on restart.
+        val keep = tabs.filter { !it.incognito && it.url.isNotEmpty() && it.url != "about:blank" }
+        keep.forEach {
+            // live WebView knows the real scroll; a sleeping tab keeps its last one;
+            // a restored tab still waiting to re-apply its scroll keeps that instead
+            if (it.pendingScroll > 0) it.scrollY = it.pendingScroll
+            else it.webView?.let { w -> it.scrollY = w.scrollY }
+            arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color)
+                .put("used", it.lastUsed).put("key", it.key).put("pinned", it.pinned)
+                .put("scroll", it.scrollY))
+        }
         // current may be an incognito tab, which is never saved:
         // point at the most recently used saved tab instead of -1, so a restart lands
         // back on the last real page rather than wherever the list happens to end.
@@ -1746,6 +1756,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun restoreTabs(select: Boolean) {
         if (!Prefs.restoreTabs) { Thumbs.keepOnly(this, emptySet()); return }
+        if (Prefs.savedTabs.isEmpty()) return
         runCatching {
             val o = JSONObject(Prefs.savedTabs)
             val arr = o.getJSONArray("tabs")
@@ -1757,24 +1768,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     val j = arr.getJSONObject(i)
                     val savedUrl = j.getString("url")
                     if (savedUrl.isEmpty()) return@runCatching // blank popup tab saved by an older build
-                    val tab = Tab(nextId++, savedUrl, j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0); j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k }; pinned = j.optBoolean("pinned") }
+                    val tab = Tab(nextId++, savedUrl, j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0); j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k }; pinned = j.optBoolean("pinned"); scrollY = j.optInt("scroll", 0); if (savedUrl.startsWith("http")) pendingScroll = scrollY }
                     tabs += tab
                     if (i == savedCur) curTab = tab
                 }
             }
             Thumbs.keepOnly(this, tabs.map { it.key }.toSet())
-            // a week untouched: tidy it away (the one you were on stays)
-            val cur = curTab ?: if (savedCur < 0) tabs.lastOrNull() else tabs.getOrNull(savedCur.coerceIn(0, (tabs.size - 1).coerceAtLeast(0)))
-            val old = tabs.filter { it !== cur && !it.pinned && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > 7 * 86_400_000L }
-            if (old.isNotEmpty() && old.size < tabs.size) {
-                tabs.removeAll(old)
-                main.postDelayed({
-                    island.ask("🧹", "Closed ${old.size} old tab" + (if (old.size > 1) "s" else ""), "Not opened for a week", "OK", "Undo", timeoutMs = 7000) { undo ->
-                        if (undo) { tabs.addAll(old); saveTabs(); island.flash("✓ Tabs are back") }
-                    }
-                }, 1200)
-            }
-            if (select) (cur?.takeIf { it in tabs } ?: tabs.lastOrNull())?.let { select(it) }
+            // Every saved tab comes back, however old: a restart must land where
+            // the app was left, with nothing quietly tidied away (the old
+            // week-untouched auto-close did exactly that).
+            val cur = curTab ?: tabs.filter { it.lastUsed > 0 }.maxByOrNull { it.lastUsed } ?: tabs.lastOrNull()
+            if (select) cur?.let { select(it) }
         }
     }
 
@@ -2145,6 +2149,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Shrink the island while reading (scrolling down), bring it back on scroll up. */
     private fun onPageScroll(t: Tab, w: WebView, y: Int, oldY: Int) {
+        t.scrollY = y // session save reads this for sleeping tabs; live ones read the WebView
         if (t !== current || t.isHome) return
         island.pageScrolled()  // pill backdrop stays live while the page moves
         val contentH = w.contentHeight * resources.displayMetrics.density
@@ -2164,7 +2169,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun load(t: Tab, url: String) {
-        if (url.startsWith(ORION_SCHEME)) { t.url = url; t.title = INTERNAL_PAGES[t.internal] ?: ""; if (t === current) showScreen(t); return }
+        if (url.startsWith(ORION_SCHEME)) { t.url = url; t.title = INTERNAL_PAGES[t.internal] ?: ""; if (t === current) showScreen(t); if (!t.incognito && t in tabs) saveTabs(); return }
         if (t.internal == "settings") main.post { refreshFromSettings() }
         // an Orion page turning into a website: its screen makes way for a WebView
         t.screen?.let { sc -> sc.onHide(); sc.onDestroy(); webContainer.removeView(sc.root); t.screen = null }
@@ -2174,12 +2179,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val h = Uri.parse(u).host
         applyDesktop(t, Prefs.isDesktopFor(h), h)
         w.settings.textZoom = Prefs.textZoomFor(h)
+        // a fresh address starts at the top; reloading the restored address keeps its scroll
+        if (url != t.url) t.pendingScroll = 0
         t.url = u; t.pageUrl = u; t.mainNavUrl = u
         if (u == HOME_URL) w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         else w.removeJavascriptInterface(PageScripts.HOME)
         t.fresh = true; t.backedHome = false
         clearPopup(t) // app/user-chosen address: an ordinary tab now
         w.loadUrl(u)
+        if (!t.incognito && t in tabs) saveTabs()
         if (t === current) updateIsland()
     }
 
@@ -2739,6 +2747,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
             val sameHost = Uri.parse(url).host == t.host
             t.url = url; t.pageUrl = url; t.mainNavUrl = url
+            // Persist the new address now: doUpdateVisitedHistory compares against
+            // t.url, which is already this URL, so its changed-check never saved a
+            // plain navigation — a kill before onPause restored the previous page.
+            if (!t.incognito && t in tabs) saveTabs()
             app.ember.browser.ext.Extensions.onPageStarted(t)
             t.blocked.set(0)
             t.atTop = view.scrollY <= 0
@@ -2810,6 +2822,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }, 700)
             }
             t.title = view.title ?: ""
+            // title (and final URL after redirects) into the saved session too
+            if (!t.incognito && t in tabs) saveTabs()
+            // A tab restored from disk lands back at its saved scroll position,
+            // once, and only if the user hasn't already scrolled somewhere else.
+            if (t.pendingScroll > 0) {
+                val y = t.pendingScroll; t.pendingScroll = 0
+                if (url == t.url && url.startsWith("http"))
+                    view.postDelayed({ if (t in tabs && view.url == url && view.scrollY == 0) view.scrollTo(0, y) }, 600)
+            }
             app.ember.browser.ext.Extensions.onPageFinished(t)
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (url == HOME_URL && t.incognito) view.evaluateJavascript("document.documentElement.classList.add('incog')", null)

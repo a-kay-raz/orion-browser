@@ -42,6 +42,14 @@ object Prefs {
             p.edit().putBoolean("homeOnStart", false).putBoolean("restoreTabs", true)
                 .putBoolean("lastTabFix1", true).commit()
         }
+        // Asked again 2026-12-22 ("remember tab, restart par wahi khule"): a saved
+        // homeOnStart=true / restoreTabs=false from any later toggle touch still sends
+        // a restart home (or drops the tabs), so force remember-last-tab once more.
+        // Both toggles work normally afterwards, as before.
+        if (!p.getBoolean("lastTabFix2", false)) {
+            p.edit().putBoolean("homeOnStart", false).putBoolean("restoreTabs", true)
+                .putBoolean("lastTabFix2", true).commit()
+        }
         // Pill position used to be per-site ("lift"/"nolift" host sets); it is one global
         // setting now, remembered on every tab/window/site. Carry the old choice over
         // once — a set "pill down" anywhere wins, else a set "pill up" — then drop the

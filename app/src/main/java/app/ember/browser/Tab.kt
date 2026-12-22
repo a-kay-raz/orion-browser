@@ -95,6 +95,10 @@ class Tab(
     var saved: android.os.Bundle? = null
     /** When the tab was last shown (least recently used tabs are put to sleep first). */
     var lastUsed = 0L
+    /** Last known scroll position, saved with the session so a restart lands mid-page. */
+    var scrollY = 0
+    /** Scroll to re-apply once, when a tab restored from disk finishes loading its page. */
+    var pendingScroll = 0
     /** Host we just switched from http:// to https:// (falls back to http if that fails). */
     var upgradedHost: String? = null
     /** The page is in reader view. */
