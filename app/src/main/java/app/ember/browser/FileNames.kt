@@ -19,6 +19,32 @@ object FileNames {
         return name
     }
 
+    // Files a tap downloads instead of rendering. Renderable media (mp4/webm/mp3/image/txt)
+    // is deliberately absent: those links peek/open like any page.
+    private val DOWNLOAD_EXT = setOf(
+        "apk", "aab", "zip", "rar", "7z", "tar", "gz", "tgz", "bz2", "xz", "zst", "iso", "img",
+        "dmg", "pkg", "exe", "msi", "deb", "rpm", "cab", "arj", "lz4", "pdf", "epub", "mobi",
+        "doc", "docx", "xls", "xlsx", "ppt", "pptx", "odt", "ods", "odp", "rtf", "csv",
+        "mkv", "avi", "mov", "wmv", "flv", "torrent", "bin", "jar", "war", "ear", "crx", "xpi",
+        "vsix", "nupkg", "whl", "gem")
+
+    /** True when the URL itself names a downloadable file (path or `filename=`/`name=` query). */
+    fun isDownloadUrl(url: String): Boolean {
+        if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return false
+        val path = url.substringBefore('#').substringBefore('?').lowercase()
+        if (path.endsWith(".user.js") || path.endsWith(".user.css")) return true
+        if (path.substringAfterLast('/').substringAfterLast('.', "") in DOWNLOAD_EXT) return true
+        val q = url.substringBefore('#').substringAfter('?', "")
+        for (part in q.split('&')) {
+            val kv = part.split('=', limit = 2)
+            if (kv.size == 2 && (kv[0].equals("filename", true) || kv[0].equals("name", true))) {
+                val v = runCatching { URLDecoder.decode(kv[1], "UTF-8") }.getOrDefault(kv[1]).lowercase()
+                if (v.substringAfterLast('.', "") in DOWNLOAD_EXT) return true
+            }
+        }
+        return false
+    }
+
     fun fromDisposition(cd: String?): String? {
         if (cd.isNullOrBlank()) return null
         Regex("""filename\*\s*=\s*([\w-]+)'[^']*'([^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.let { r ->

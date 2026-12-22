@@ -3274,7 +3274,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val r = w.hitTestResult
         val extra = r.extra ?: return false
         when (r.type) {
-            WebView.HitTestResult.SRC_ANCHOR_TYPE -> if (extra.startsWith("http")) openPeek(t, extra) else linkMenu(t, extra, null)
+            // Every link hold opens the function box — download links too. Loading the link
+            // here (the old peek) fired the download listener for file links, so no box ever
+            // appeared and the download just started. Peek lives inside the box now.
+            WebView.HitTestResult.SRC_ANCHOR_TYPE -> linkMenu(t, extra, null)
             WebView.HitTestResult.IMAGE_TYPE -> linkMenu(t, null, extra)
             WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE -> {
                 val msg = Handler(Looper.getMainLooper()) { m -> linkMenu(t, m.data.getString("url") ?: extra, extra); true }.obtainMessage()
@@ -3292,7 +3295,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      */
     private fun linkMenu(t: Tab, link: String?, image: String?) {
         val host = (link ?: image)?.let { Uri.parse(it).host?.removePrefix("www.") }
-        val s = Sheet(this, if (link != null) (host ?: "Link") else "Image", (link ?: image)?.take(90))
+        val s = Sheet(this, if (link != null) (host ?: "Link") else "Image", link ?: image)
         if (!t.incognito && image != null && image.startsWith("http")) {
             val pic = android.widget.ImageView(this).apply {
                 scaleType = android.widget.ImageView.ScaleType.CENTER_CROP
@@ -3319,12 +3322,27 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 runOnUiThread { if (bmp != null) pic.setImageBitmap(bmp) else pic.visibility = View.GONE }
             }
         }
-        val save = { u: String -> t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito) }; Unit }
+        // Extension packages keep their install sheet, exactly as a tap on them does.
+        val save = { u: String ->
+            val guessed = FileNames.guess(u, null, null)
+            when {
+                u.startsWith("https://", true) && (guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true)) ->
+                    installExtensionUrl(u)
+                u.startsWith("https://", true) && (guessed.endsWith(".crx", true) || guessed.endsWith(".xpi", true)) ->
+                    installExtensionPackageUrl(u)
+                else -> t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito) }
+            }
+            Unit
+        }
         val saveAs = { u: String, m: app.ember.browser.data.DownloadMethod ->
             t.webView?.let { downloads.start(it, u, mobileUA, null, null, t.incognito, m) }; Unit }
         val tiles = ArrayList<Triple<String, Int, () -> Unit>>()
+        val downloadLink = link != null && FileNames.isDownloadUrl(link)
         if (link != null) {
-            if (link.startsWith("http")) tiles += Triple("Peek", R.drawable.ic_tabs) { openPeek(t, link) }
+            // A file link's most likely action is Download, glowing first; peeking it would
+            // only start the download. Ordinary links keep Peek first.
+            if (downloadLink) tiles += Triple("Download", R.drawable.ic_download) { save(link) }
+            else if (link.startsWith("http")) tiles += Triple("Peek", R.drawable.ic_tabs) { openPeek(t, link) }
             tiles += Triple("New tab", R.drawable.ic_plus) { openTab(link, parent = t); Unit }
             if (!link.startsWith("http")) tiles += Triple("Background", R.drawable.ic_tabs) { openTab(link, parent = t, select = false); Unit }
             tiles += Triple("Copy", R.drawable.ic_copy) { copy(link) }
@@ -3353,10 +3371,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         s.add(row, LinearLayout.LayoutParams(-1, -2).apply { setMargins(0, dp(4), 0, dp(10)) })
         if (link != null) {
+            if (link.startsWith("http")) s.option("Open", null, R.drawable.ic_link) { load(t, link) }
             if (link.startsWith("http")) s.option("Open in background", null, R.drawable.ic_tabs) { openTab(link, parent = t, select = false) }
             if (!t.incognito) s.option("Open in incognito tab", null, R.drawable.ic_incognito) { openTab(link, parent = null, incognito = true) }
             s.option("Open in app", null, R.drawable.ic_external) { openExternal(Uri.parse(link), null) }
-            s.option("Download link", null, R.drawable.ic_download) { save(link) }
+            if (!downloadLink) s.option("Download link", null, R.drawable.ic_download) { save(link) }
             // the opposite of the Settings choice, right here (never external from incognito)
             when (app.ember.browser.data.Prefs.downloadMethod) {
                 app.ember.browser.data.DownloadMethod.IN_APP ->
