@@ -29,12 +29,12 @@ object ExtUi {
         siteHost: String? = null,
     ) {
         val list = Extensions.list()
-        val sub = if (list.isEmpty()) "Experimental · browse 6 sources or import" else "Experimental · ${list.count { it.row.enabled }} of ${list.size} active"
+        val sub = if (list.isEmpty()) "Experimental · browse 6 sources or import" else "Experimental · ${list.count { Extensions.running(it) }} of ${list.size} active"
         val s = Sheet(act, "Extensions", sub)
         s.option("Open Extension Store", "Six sources · scripts, styles & add-ons", R.drawable.ic_globe) {
             onOpenStore(siteHost)
         }
-        s.option("Import from device", "Pick a local .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
+        s.option("Import from device", "Pick a .crx, .xpi, .zip, .user.js or .user.css file", R.drawable.ic_plus) { onImportClick() }
         for (ext in list.sortedByDescending { Extensions.config(it.row.id).pinned }) {
             val rules = when {
                 "*://*/*" in ext.matches || "<all_urls>" in ext.matches -> "All sites"
@@ -44,8 +44,12 @@ object ExtUi {
             val ver = ext.row.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
             val inc = if (ext.row.incognito) " · Incognito" else ""
             val pin = if (Extensions.config(ext.row.id).pinned) " · Pinned" else ""
-            val st = if (ext.row.enabled) "On" else "Off"
-            s.option(ext.row.name, "$ver$rules · $st$inc$pin", R.drawable.ic_extensions, selected = ext.row.enabled) {
+            val st = when {
+                Extensions.running(ext) -> "On"
+                ext.row.enabled -> "Paused"
+                else -> "Off"
+            }
+            s.option(ext.row.name, "$ver$rules · $st$inc$pin", R.drawable.ic_extensions, selected = Extensions.running(ext)) {
                 openDetailSheet(act, ext, tabs, siteHost, onChanged)
             }
         }
@@ -119,35 +123,50 @@ object ExtUi {
         if (live.kind == "webext") {
             val popup = live.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
             val options = live.webExt?.optionsPage?.takeIf(String::isNotBlank)
+            val sidePanel = live.webExt?.sidePanelPath?.takeIf(String::isNotBlank)
             val badge = Extensions.actionBadge(live.row.id)
-            if (popup != null) {
-                s.option("Open popup", if (badge.isNotBlank()) "Badge: $badge" else null, R.drawable.ic_extensions) {
-                    Extensions.onWxOpenExtPage?.invoke(live, popup)
+            if (Extensions.running(live)) {
+                if (popup != null) {
+                    s.option("Open popup", if (badge.isNotBlank()) "Badge: $badge" else null, R.drawable.ic_extensions) {
+                        Extensions.onWxOpenExtPage?.invoke(live, popup)
+                    }
                 }
-            }
-            if (options != null) {
-                s.option("Extension options", "Its own settings page", R.drawable.ic_settings) {
-                    Extensions.onWxOpenExtPage?.invoke(live, options)
+                if (options != null) {
+                    s.option("Extension options", "Its own settings page", R.drawable.ic_settings) {
+                        Extensions.onWxOpenExtPage?.invoke(live, options)
+                    }
                 }
+                if (sidePanel != null) {
+                    s.option("Open side panel", "Its side panel page", R.drawable.ic_extensions) {
+                        Extensions.onWxOpenExtPage?.invoke(live, sidePanel)
+                    }
+                }
+            } else if (popup != null || options != null || sidePanel != null) {
+                addInfoRow(act, s, R.drawable.ic_info, s.col.soft,
+                    if (live.row.enabled) "Extension pages open after Enable extensions is turned on in Settings."
+                    else "Extension pages open after this extension is enabled.")
             }
             // Permissions with plain-language meaning; tap toggles revoke/grant.
             val m = live.webExt
             if (m != null && (m.permissions.isNotEmpty() || m.optionalPermissions.isNotEmpty())) {
                 addInfoRow(act, s, R.drawable.ic_shield, s.col.accent,
                     "Permissions — tap one to revoke or allow it again. Revoked APIs refuse to run.")
+                val effectivePerms = Extensions.effectivePerms(live).first
                 val allPerms = (m.permissions + m.optionalPermissions).distinct()
                 for (perm in allPerms) {
+                    val granted = perm in effectivePerms
                     val revoked = perm in cfg.revokedPerms
                     val optional = perm in m.optionalPermissions && perm !in m.permissions
                     s.option(
-                        perm + if (revoked) " (revoked)" else "",
+                        perm + when {
+                            revoked -> " (revoked)"
+                            !granted -> " (not granted)"
+                            else -> ""
+                        },
                         permissionMeaning(perm) + if (optional) " · optional" else "",
-                        R.drawable.ic_lock, selected = !revoked,
+                        R.drawable.ic_lock, selected = granted,
                     ) {
-                        val c0 = Extensions.config(live.row.id)
-                        Extensions.saveConfig(live.row.id, c0.copy(
-                            revokedPerms = if (revoked) c0.revokedPerms - perm else (c0.revokedPerms + perm).distinct(),
-                        ))
+                        Extensions.setPermissionAllowed(live, perm, !granted)
                         onChanged(live.row.id)
                         openDetailSheet(act, live, tabs, siteHost = curHost, onChanged = onChanged)
                     }
@@ -155,8 +174,26 @@ object ExtUi {
             }
             if (m != null && (m.hostPermissions.isNotEmpty() || m.optionalHostPermissions.isNotEmpty())) {
                 addInfoRow(act, s, R.drawable.ic_globe, s.col.accent,
-                    "Site permissions:\n" + (m.hostPermissions + m.optionalHostPermissions).distinct()
-                        .joinToString("\n") { "• $it" + if (it in cfg.revokedOrigins) " (revoked)" else "" })
+                    "Site permissions — tap one to revoke or allow it again.")
+                val effectiveOrigins = Extensions.effectivePerms(live).second
+                for (origin in (m.hostPermissions + m.optionalHostPermissions).distinct()) {
+                    val granted = origin in effectiveOrigins
+                    val revoked = origin in cfg.revokedOrigins
+                    val optional = origin in m.optionalHostPermissions && origin !in m.hostPermissions
+                    s.option(
+                        origin + when {
+                            revoked -> " (revoked)"
+                            !granted -> " (not granted)"
+                            else -> ""
+                        },
+                        if (optional) "Optional site permission" else "Site permission",
+                        R.drawable.ic_globe, selected = granted,
+                    ) {
+                        Extensions.setOriginAllowed(live, origin, !granted)
+                        onChanged(live.row.id)
+                        openDetailSheet(act, live, tabs, siteHost = curHost, onChanged = onChanged)
+                    }
+                }
             }
             if (m != null && m.commands.isNotEmpty()) {
                 addInfoRow(act, s, R.drawable.ic_info, s.col.soft,
@@ -329,7 +366,16 @@ object ExtUi {
         val onError: (String) -> Unit = { showErrorSheet(act, "Update failed", it) }
         val onInstalled: (Extensions.LoadedExt) -> Unit = { onChanged(it.row.id) }
         if (live.kind == "webext" || WebExtPkg.isPackageName(url)) {
-            installPackageFromUrl(act, io, main, url, storeId = live.webExt?.storeId, onError, onInstalled)
+            // AMO source URLs point at one versioned .xpi forever; resolve the
+            // current file by guid first or "check for update" never updates.
+            io.execute {
+                val resolved = runCatching { Extensions.resolvePackageUpdateUrl(live) }
+                    .getOrNull()?.takeIf { it.isNotBlank() } ?: url
+                main.post {
+                    if (act.isFinishing || act.isDestroyed) return@post
+                    installPackageFromUrl(act, io, main, resolved, storeId = live.webExt?.storeId, onError, onInstalled)
+                }
+            }
         } else {
             installFromUrl(act, io, main, url, onError, onInstalled)
         }
@@ -409,8 +455,8 @@ object ExtUi {
         }
         val s = Sheet(act, "Extensions", sub)
         for (ext in popupExts) {
-            val badge = Extensions.actionBadge(ext.row.id).takeIf(String::isNotBlank)?.let { " [$it]" } ?: ""
-            val title = Extensions.actionTitle(ext.row.id, ext.webExt?.action?.defaultTitle ?: ext.row.name)
+            val badge = Extensions.actionBadge(ext.row.id, tab?.id ?: -1L).takeIf(String::isNotBlank)?.let { " [$it]" } ?: ""
+            val title = Extensions.actionTitle(ext.row.id, ext.webExt?.action?.defaultTitle ?: ext.row.name, tab?.id ?: -1L)
             val subText = when {
                 !ext.webExt?.action?.defaultPopup.isNullOrBlank() -> "Open extension popup"
                 !ext.webExt?.optionsPage.isNullOrBlank() -> "Open extension options"

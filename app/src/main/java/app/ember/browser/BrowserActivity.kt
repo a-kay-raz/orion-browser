@@ -41,6 +41,8 @@ import android.webkit.CookieManager
 import android.webkit.GeolocationPermissions
 import android.webkit.HttpAuthHandler
 import android.webkit.JavascriptInterface
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.PermissionRequest
 import android.webkit.SslErrorHandler
 import android.webkit.ValueCallback
@@ -1517,8 +1519,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun openTab(url: String, parent: Tab? = current, incognito: Boolean = parent?.incognito == true,
-                        select: Boolean = true, load: Boolean = true): Tab {
+                        select: Boolean = true, load: Boolean = true, scriptOpened: Boolean = false): Tab {
         val t = Tab(nextId++, url, incognito = incognito, parentId = parent?.id)
+        t.scriptOpened = scriptOpened
         // a link opened in a new tab still grows from the page it was on
         t.trail = parent?.webView?.url?.takeIf { it.startsWith("http") && url.startsWith("http") }
         val idx = parent?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
@@ -1671,21 +1674,27 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (uri.scheme != "http" && uri.scheme != "https") return false
         val from = t.popupFrom
         if (from == null) return swapGate(t, url, uri.host, method, hasGesture)
-        if (!Prefs.popupBlockerEnabled) { clearPopup(t); return false }
+        // Inbuilt blocker off: this gate does not judge, but the popup state
+        // stays — shouldInterceptRequest still puts the navigation before the
+        // extensions (DNR/webRequest), which is how uBlock blocks popups when
+        // the inbuilt blocker is off. Clearing here made the tab ordinary and
+        // the extension never got a say (its main-frame block is suppressed
+        // for ordinary tabs so a generic rule cannot blank a typed page).
+        val inbuilt = Prefs.popupBlockerEnabled
         if (url == t.popupLastUrl) return false // already judged and allowed
         val now = SystemClock.uptimeMillis()
         if (t.popupLandedAt == 0L) {
             // First navigation of a page-opened tab. Engine not ready yet (first
             // launch): hold the load instead of waving the popup through for good.
             // A held POST would lose its body, so it lands and its hops are judged.
-            if (Adblock.enginePending && method.equals("GET", true)) {
+            if (inbuilt && Adblock.enginePending && method.equals("GET", true)) {
                 if (t.popupPendingUrl != url) {
                     t.popupPendingUrl = url
                     main.postDelayed({ releasePendingPopup(t, force = true) }, 20_000)
                 }
                 return true
             }
-            if (Adblock.isPopupBlocked(url, from, method, popupRulesOnly = sameSite(uri.host, hostOf(from)))) {
+            if (inbuilt && Adblock.isPopupBlocked(url, from, method, popupRulesOnly = sameSite(uri.host, hostOf(from)))) {
                 blockPopup(t); return true
             }
             t.popupLandedAt = now; t.popupFirstHost = uri.host; t.popupLastUrl = url
@@ -1703,7 +1712,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // rules may kill it, never a plain subresource/generic pattern that
         // happens to match the new home. JS/meta hops keep the full check —
         // that is how a redirector page sends a popunder to a plain-rule ad.
-        if (Adblock.isPopupBlocked(url, source, method, popupRulesOnly = sameHost || isRedirect)) {
+        if (inbuilt && Adblock.isPopupBlocked(url, source, method, popupRulesOnly = sameHost || isRedirect)) {
             blockPopup(t); return true
         }
         t.popupLastUrl = url
@@ -1742,7 +1751,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         t.popupPendingUrl = null
         if (t !in tabs) return
         val from = t.popupFrom
-        if (from != null && Adblock.isPopupBlocked(url, from, "GET",
+        if (from != null && Prefs.popupBlockerEnabled && Adblock.isPopupBlocked(url, from, "GET",
                 popupRulesOnly = sameSite(hostOf(url), hostOf(from)))) {
             blockPopup(t); return
         }
@@ -2833,7 +2842,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             // frame, it is a popup ad all the same. A blank placeholder that the
             // opener later redirects (OAuth) has no such frame and is untouched;
             // its eventual navigation is judged by the gate.
-            if (url == "about:blank" && t.popupFrom != null && t.popupLandedAt == 0L) {
+            if (url == "about:blank" && Prefs.popupBlockerEnabled && t.popupFrom != null && t.popupLandedAt == 0L) {
                 val from = t.popupFrom
                 main.postDelayed({
                     if (t in tabs && t.popupFrom == from && view.url == "about:blank") {
@@ -2920,20 +2929,38 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             // falls through to the next stage / the original request.
             runCatching { app.ember.browser.ext.Extensions.intercept(req, t.incognito) }
                 .getOrNull()?.let { return it }
+            // A page-opened tab's main-frame navigation is a popup, not a page
+            // the user typed: extensions judge it (and may block it) even when
+            // the inbuilt popup blocker is off. popupFrom is cleared by the
+            // gate above on a user tap / after the redirect window, so an
+            // ordinary navigation never reaches the extension as a popup.
+            val popupFrom = if (req.isForMainFrame) t.popupFrom else null
+            fun extOutcome(o: app.ember.browser.ext.Extensions.DnrOutcome): WebResourceResponse? = when (o) {
+                is app.ember.browser.ext.Extensions.DnrOutcome.Response -> o.resp
+                // Extension blocked the popup: close the tab, back to the opener.
+                app.ember.browser.ext.Extensions.DnrOutcome.Blocked -> {
+                    blockPopup(t)
+                    WebResourceResponse("text/plain", "utf-8", 204, "No Content",
+                        emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+                // Extension redirected the popup: navigate the tab there; the
+                // hop is judged again like any popup redirect.
+                is app.ember.browser.ext.Extensions.DnrOutcome.Redirect -> {
+                    main.post { if (t in tabs && t.webView === view) view.loadUrl(o.url) }
+                    WebResourceResponse("text/plain", "utf-8", 204, "No Content",
+                        emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+                else -> null
+            }
             var dnrAllow = false
-            when (val dnr = app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito, t.id)) {
-                is app.ember.browser.ext.Extensions.DnrOutcome.Response -> return dnr.resp
-                // allow/allowAllRequests won: extension says let it through, adblock too
-                app.ember.browser.ext.Extensions.DnrOutcome.Allow -> dnrAllow = true
-                app.ember.browser.ext.Extensions.DnrOutcome.None -> Unit
-            }
-            when (val wr = runCatching {
-                app.ember.browser.ext.Extensions.interceptWebRequest(req, t.pageUrl, t.incognito, t.id)
-            }.getOrDefault(app.ember.browser.ext.Extensions.DnrOutcome.None)) {
-                is app.ember.browser.ext.Extensions.DnrOutcome.Response -> return wr.resp
-                app.ember.browser.ext.Extensions.DnrOutcome.Allow -> dnrAllow = true
-                app.ember.browser.ext.Extensions.DnrOutcome.None -> Unit
-            }
+            val dnr = app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito, t.id, popupFrom)
+            if (dnr == app.ember.browser.ext.Extensions.DnrOutcome.Allow) dnrAllow = true
+            extOutcome(dnr)?.let { return it }
+            val wr = runCatching {
+                app.ember.browser.ext.Extensions.interceptWebRequest(req, t.pageUrl, t.incognito, t.id, popupFrom)
+            }.getOrDefault(app.ember.browser.ext.Extensions.DnrOutcome.None)
+            if (wr == app.ember.browser.ext.Extensions.DnrOutcome.Allow) dnrAllow = true
+            extOutcome(wr)?.let { return it }
             if (dnrAllow || app.ember.browser.ext.Extensions.isAdblockSessionAllowed(t.id, t.pageUrl)) return null
             val r = Adblock.intercept(req, t.pageUrl) ?: return null
             t.blocked.incrementAndGet()
@@ -3072,13 +3099,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             // gets one tab, the rest are refused instead of flooding the deck.
             if (Prefs.popupBlockerEnabled && now - t.lastPopupAt < 500) return false
             t.lastPopupAt = now
-            val nt = openTab("", parent = t, incognito = t.incognito, select = true, load = false)
-            nt.scriptOpened = true
+            val nt = openTab("", parent = t, incognito = t.incognito, select = true, load = false,
+                scriptOpened = true)
             // A gesture can still be a popunder (the tap was on the page, not on the ad):
-            // remember who opened this tab so its first navigation can be checked
-            // against the filter lists by the popup gate. Blocker off =
-            // an ordinary tab, no check at all.
-            if (Prefs.popupBlockerEnabled) nt.popupFrom = view.url ?: t.pageUrl
+            // remember who opened this tab so its first navigation can be judged —
+            // by the inbuilt filter lists when that blocker is on, and by the
+            // extensions (DNR/webRequest) either way. Marking only when the
+            // inbuilt blocker was on left uBlock with nothing to judge when it
+            // was off: the tab looked ordinary and main-frame blocks are
+            // suppressed for ordinary tabs.
+            nt.popupFrom = view.url ?: t.pageUrl
             (resultMsg.obj as WebView.WebViewTransport).webView = nt.webView
             resultMsg.sendToTarget()
             return true
@@ -3326,12 +3356,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // Tapping the extension is the user gesture: click-mode site access
         // grants this host for the session before anything runs.
         app.ember.browser.ext.Extensions.grantClickAccess(ext, current?.host)
-        val popupPath = if (pageOverride == null) {
-            ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
-        } else null
+        val effectivePopup = app.ember.browser.ext.Extensions.actionPopup(ext, current?.id ?: -1L)
+        val popupPath = when {
+            pageOverride == null -> effectivePopup
+            pageOverride == effectivePopup -> pageOverride
+            else -> null
+        }
         val pagePath = pageOverride?.takeIf(String::isNotBlank)
             ?: popupPath
             ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
+        val contextKind = when (pagePath) {
+            popupPath -> "popup"
+            ext.webExt?.optionsPage -> "options"
+            ext.webExt?.sidePanelPath -> "sidepanel"
+            else -> "options"
+        }
         if (pagePath == null) {
             // No popup/options: the tap itself is the action (action.onClicked).
             app.ember.browser.ext.Extensions.fireActionClicked(ext, current)
@@ -3343,13 +3382,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         val popupTabId = app.ember.browser.ext.ExtMeta.nextPopupTabId()
         val origin = "https://${ext.row.id}${app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
-        val shimJs = app.ember.browser.ext.Extensions.buildExtensionPageShim(ext, contextKind = "popup")
+        val shimJs = app.ember.browser.ext.Extensions.buildExtensionPageShim(ext, contextKind = contextKind)
         val w = WebView(this).apply {
+            if (incog && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                runCatching {
+                    ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE)
+                    WebViewCompat.setProfile(this, INCOGNITO_PROFILE)
+                }
+            }
             settings.javaScriptEnabled = true
-            settings.domStorageEnabled = true
+            // Without profile separation an incognito popup would read/write
+            // the normal profile's localStorage/IndexedDB: keep DOM storage
+            // off there instead of leaking across the boundary.
+            settings.domStorageEnabled = !incog || WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)
+            if (incog && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                settings.cacheMode = WebSettings.LOAD_NO_CACHE
+            }
             settings.allowFileAccess = false
             settings.allowContentAccess = false
-            settings.setSupportMultipleWindows(false)
+            settings.setSupportMultipleWindows(true)
+            settings.javaScriptCanOpenWindowsAutomatically = true
             // Popup pages are laid out in CSS px for a small panel: no wide viewport, no
             // overview zoom-out, no per-site text zoom carried over.
             settings.useWideViewPort = false
@@ -3364,6 +3416,102 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     WebViewCompat.addDocumentStartJavaScript(w, shimJs, setOf(origin))
                 }
             }
+        }
+        w.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                view: WebView,
+                cb: ValueCallback<Array<Uri>>,
+                params: FileChooserParams,
+            ): Boolean {
+                // Extension import/export pages (Dark Reader, uBO dashboard)
+                // pick files through here; without it the button was dead.
+                fileCallback?.onReceiveValue(null)
+                clearPendingCamera(deleteFile = true)
+                pendingFileParams = null
+                fileCallback = cb
+                val ok = launchFileChooser(params, allowCamera = false)
+                if (!ok) fileCallback = null
+                return ok
+            }
+
+            override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                island.ask("🧩", ext.row.name, message.take(500), null, "OK") { result.confirm() }
+                return true
+            }
+
+            override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                island.ask("🧩", ext.row.name, message.take(500), "Cancel", "OK") { yes ->
+                    if (yes) result.confirm() else result.cancel()
+                }
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String,
+                message: String,
+                defaultValue: String,
+                result: JsPromptResult,
+            ): Boolean {
+                val input = EditText(this@BrowserActivity).apply {
+                    setText(defaultValue)
+                    setSelection(text.length)
+                }
+                var answered = false
+                Sheet(this@BrowserActivity, ext.row.name, message.take(500))
+                    .add(input)
+                    .promptButtons("Cancel", "OK",
+                        onCancel = { if (!answered) { answered = true; result.cancel() } },
+                        onOk = { if (!answered) { answered = true; result.confirm(input.text.toString()) } },
+                    )
+                    .onDismiss { if (!answered) { answered = true; result.cancel() } }
+                    .show()
+                return true
+            }
+
+            override fun onCreateWindow(
+                view: WebView,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message,
+            ): Boolean {
+                val capture = WebView(this@BrowserActivity)
+                capture.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+                        val u = req.url?.toString().orEmpty()
+                        val uHost = req.url?.host
+                        when {
+                            u.startsWith("$origin/") -> w.loadUrl(u)
+                            uHost != null && uHost.endsWith(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) -> {
+                                val other = app.ember.browser.ext.Extensions.list().firstOrNull {
+                                    it.row.id == uHost.removeSuffix(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) &&
+                                        app.ember.browser.ext.Extensions.running(it)
+                                }
+                                if (other != null) {
+                                    val path = req.url?.path?.trimStart('/').orEmpty() +
+                                        (req.url?.encodedQuery?.let { "?$it" } ?: "") +
+                                        (req.url?.encodedFragment?.let { "#$it" } ?: "")
+                                    peek?.leave(0)
+                                    main.postDelayed({ openExtPopup(other, path) }, 400)
+                                }
+                            }
+                            u.startsWith("http://", true) || u.startsWith("https://", true) -> {
+                                peek?.leave(0)
+                                openTab(u, parent = current, incognito = incog, select = true)
+                            }
+                        }
+                        main.post { runCatching { capture.destroy() } }
+                        return true
+                    }
+                }
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                transport.webView = capture
+                resultMsg.sendToTarget()
+                return true
+            }
+        }
+        w.setDownloadListener { url, ua, cd, mime, _ ->
+            downloads.start(w, url, ua, cd, mime, incog) {}
         }
         w.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
@@ -3537,7 +3685,35 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      * Hold on a link or picture: a sheet with a preview of the picture, four big tiles for what you
      * want most often, and the rest as rows.
      */
-    private fun linkMenu(t: Tab, link: String?, image: String?) {
+    private fun linkMenu(t: Tab, link: String?, image: String?, selection: String? = null, editable: Boolean = false) {
+        // Extension context menus need the real selection (and editable state):
+        // fetch it first, then build the sheet once with it.
+        if (selection == null) {
+            val w = t.webView
+            if (w != null) {
+                var built = false
+                // A wedged renderer must not swallow the hold sheet entirely.
+                Handler(Looper.getMainLooper()).postDelayed({
+                    if (!built) { built = true; linkMenu(t, link, image, "", false) }
+                }, 400L)
+                w.evaluateJavascript(
+                    "(function(){try{var a=document.activeElement;" +
+                        "var ed=!!a&&(a.isContentEditable||a.tagName==='INPUT'||a.tagName==='TEXTAREA');" +
+                        "var sel=ed&&typeof a.selectionStart==='number'&&a.selectionEnd>a.selectionStart" +
+                        "?String(a.value).substring(a.selectionStart,a.selectionEnd)" +
+                        ":String(window.getSelection?window.getSelection():'');" +
+                        "return JSON.stringify({sel:sel.slice(0,2000),ed:ed});}catch(e){return '{}';}})()",
+                ) { raw ->
+                    if (built) return@evaluateJavascript
+                    built = true
+                    val obj = runCatching {
+                        org.json.JSONObject(org.json.JSONArray("[$raw]").optString(0))
+                    }.getOrNull()
+                    linkMenu(t, link, image, obj?.optString("sel").orEmpty(), obj?.optBoolean("ed") == true)
+                }
+                return
+            }
+        }
         val host = (link ?: image)?.let { Uri.parse(it).host?.removePrefix("www.") }
         val s = Sheet(this, if (link != null) (host ?: "Link") else "Image", link ?: image)
         if (!t.incognito && image != null && image.startsWith("http")) {
@@ -3644,14 +3820,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             s.option("Copy image link", null, R.drawable.ic_link) { copy(image) }
         }
-        for (item in app.ember.browser.ext.Extensions.contextMenuItems(t, link, image, null)) {
+        for (item in app.ember.browser.ext.Extensions.contextMenuItems(t, link, image, selection, editable)) {
             s.option(item.title, item.extName, null) {
                 val info = JSONObject()
                     .put("menuItemId", item.menuId)
                     .put("pageUrl", t.url)
                     .put("frameUrl", t.url)
-                    .put("selectionText", "")
-                    .put("editable", false)
+                    .put("selectionText", selection.orEmpty())
+                    .put("editable", editable)
                     .put("mediaType", if (image != null) "image" else "link")
                 if (link != null) info.put("linkUrl", link)
                 if (image != null) info.put("srcUrl", image)

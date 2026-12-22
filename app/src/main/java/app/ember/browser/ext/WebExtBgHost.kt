@@ -4,7 +4,12 @@ import android.annotation.SuppressLint
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.net.Uri
+import android.os.Message
+import android.webkit.JsPromptResult
+import android.webkit.JsResult
 import android.webkit.RenderProcessGoneDetail
+import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import android.webkit.WebView
@@ -52,6 +57,7 @@ object WebExtBgHost {
         val m = ext.webExt ?: return
         val bg = m.background ?: return
         if (!Extensions.running(ext)) return
+        if ((crashCounts[ext.row.id] ?: 0) > MAX_CRASH_RETRIES) return
         if (hosts.containsKey(ext.row.id)) {
             touch(ext.row.id)
             return
@@ -79,12 +85,13 @@ object WebExtBgHost {
     }
 
     fun stop(extId: String) {
+        // Remove synchronously: a wake event landing between stop() and the
+        // posted teardown must start a fresh host, not touch a dying one.
+        val entry = hosts.remove(extId)
         Extensions.removeBgProxy(extId)
+        entry?.idleRunnable?.let { main.removeCallbacks(it) }
+        if (entry == null) return
         main.post {
-            Extensions.removeBgProxy(extId)
-            crashCounts.remove(extId)
-        val entry = hosts.remove(extId) ?: return@post
-            entry.idleRunnable?.let { main.removeCallbacks(it) }
             runCatching {
                 entry.webView.stopLoading()
                 entry.webView.loadUrl("about:blank")
@@ -114,6 +121,7 @@ object WebExtBgHost {
 
     /** `chrome.runtime.reload()`: restart the background host. */
     fun restart(ext: Extensions.LoadedExt) {
+        crashCounts.remove(ext.row.id)
         stop(ext.row.id)
         main.postDelayed({ ensureStarted(ext) }, 350L)
     }
@@ -127,6 +135,8 @@ object WebExtBgHost {
         if (offscreens.containsKey(ext.row.id)) return true
         val ctx = appCtx ?: return false
         if (!Extensions.running(ext)) return false
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return false
+        if (Extensions.buildExtensionPageShim(ext, contextKind = "offscreen") == null) return false
         main.post {
             if (offscreens.containsKey(ext.row.id)) return@post
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return@post
@@ -138,7 +148,10 @@ object WebExtBgHost {
                 domStorageEnabled = true
                 allowFileAccess = false
                 allowContentAccess = false
+                setSupportMultipleWindows(true)
+                javaScriptCanOpenWindowsAutomatically = true
             }
+            w.webChromeClient = guardChromeClient(ext, origin)
             val pageTabId = ExtMeta.nextPopupTabId()
             val listener = Extensions.makeExtensionPageListener(ext, incognito = false, pageTabId = pageTabId)
             runCatching {
@@ -150,6 +163,9 @@ object WebExtBgHost {
             w.webViewClient = object : WebViewClient() {
                 override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
                     Extensions.intercept(req, incognito = false, ownerExtId = ext.row.id)
+
+                override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
+                    guardNavigation(ext, origin, req.url)
 
                 override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                     offscreens.remove(ext.row.id)?.let { Extensions.onTabClosed(it.pageTabId) }
@@ -187,7 +203,10 @@ object WebExtBgHost {
 
         val origin = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
         val shimJs = Extensions.buildExtensionPageShim(ext, contextKind = "background") ?: return
-        val bgHtml = buildBackgroundHtml(bg)
+        val bgHtml = buildBackgroundHtml(
+            bg,
+            shimJs.takeIf { !WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT) },
+        )
 
         val w = runCatching { WebView(ctx) }.getOrNull() ?: return
         w.settings.apply {
@@ -195,7 +214,10 @@ object WebExtBgHost {
             domStorageEnabled = true
             allowFileAccess = false
             allowContentAccess = false
+            setSupportMultipleWindows(true)
+            javaScriptCanOpenWindowsAutomatically = true
         }
+        w.webChromeClient = guardChromeClient(ext, origin)
 
         val listener = Extensions.makeExtensionPageListener(ext, incognito = false, pageTabId = ExtMeta.BG_HOST_TAB_ID)
         runCatching {
@@ -224,6 +246,9 @@ object WebExtBgHost {
                 return Extensions.intercept(req, incognito = false, ownerExtId = ext.row.id)
             }
 
+            override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean =
+                guardNavigation(ext, origin, req.url)
+
             override fun onRenderProcessGone(view: WebView, detail: RenderProcessGoneDetail): Boolean {
                 Extensions.removeBgProxy(ext.row.id)
                 val removed = hosts.remove(ext.row.id)
@@ -249,6 +274,80 @@ object WebExtBgHost {
         w.loadUrl(targetUrl)
     }
 
+    /**
+     * Background/offscreen pages must never navigate away from their own
+     * origin: the shim and listeners would die while the host entry stayed
+     * "running", so every later wake event vanished. External http(s) opens
+     * a real tab; another extension's page opens that page; the rest blocks.
+     */
+    private fun guardNavigation(ext: Extensions.LoadedExt, origin: String, uri: Uri?): Boolean {
+        val u = uri?.toString() ?: return true
+        if (u == "about:blank" || u.startsWith("$origin/") || u == origin) return false
+        val host = uri.host.orEmpty()
+        if (host.endsWith(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)) {
+            val other = Extensions.list().firstOrNull {
+                it.row.id == host.removeSuffix(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) && Extensions.running(it)
+            }
+            if (other != null) {
+                val path = uri.path?.trimStart('/').orEmpty() +
+                    (uri.encodedQuery?.let { "?$it" } ?: "") +
+                    (uri.encodedFragment?.let { "#$it" } ?: "")
+                main.post { Extensions.onWxOpenExtPage?.invoke(other, path) }
+            }
+            return true
+        }
+        if (u.startsWith("http://", true) || u.startsWith("https://", true)) {
+            main.post { Extensions.onOpenTabRequest?.invoke(u, true) }
+        }
+        return true
+    }
+
+    /** window.open capture + JS dialogs that can never hang a hidden page. */
+    private fun guardChromeClient(ext: Extensions.LoadedExt, origin: String): WebChromeClient =
+        object : WebChromeClient() {
+            override fun onCreateWindow(
+                view: WebView,
+                isDialog: Boolean,
+                isUserGesture: Boolean,
+                resultMsg: Message,
+            ): Boolean {
+                val ctx = appCtx ?: return false
+                val capture = WebView(ctx)
+                capture.webViewClient = object : WebViewClient() {
+                    override fun shouldOverrideUrlLoading(v: WebView, req: WebResourceRequest): Boolean {
+                        guardNavigation(ext, origin, req.url)
+                        main.post { runCatching { capture.destroy() } }
+                        return true
+                    }
+                }
+                val transport = resultMsg.obj as? WebView.WebViewTransport ?: return false
+                transport.webView = capture
+                resultMsg.sendToTarget()
+                return true
+            }
+
+            override fun onJsAlert(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                result.confirm()
+                return true
+            }
+
+            override fun onJsConfirm(view: WebView, url: String, message: String, result: JsResult): Boolean {
+                result.cancel()
+                return true
+            }
+
+            override fun onJsPrompt(
+                view: WebView,
+                url: String,
+                message: String,
+                defaultValue: String,
+                result: JsPromptResult,
+            ): Boolean {
+                result.cancel()
+                return true
+            }
+        }
+
     private fun scheduleIdle(entry: HostEntry) {
         entry.idleRunnable?.let { main.removeCallbacks(it) }
         entry.idleRunnable = null
@@ -265,7 +364,7 @@ object WebExtBgHost {
         .replace("<", "&lt;")
         .replace(">", "&gt;")
 
-    private fun buildBackgroundHtml(bg: WebExtPkg.Background): String {
+    private fun buildBackgroundHtml(bg: WebExtPkg.Background, inlineShim: String? = null): String {
         val scripts = buildString {
             val sw = bg.serviceWorker
             if (sw != null) {
@@ -280,6 +379,14 @@ object WebExtBgHost {
                 }
             }
         }
-        return "<!doctype html><html><head><meta charset=\"utf-8\"></head><body>$scripts</body></html>"
+        // Relative fetch/importScripts in a subdirectory worker resolve
+        // against its own folder, not the generated page at the root.
+        val firstScript = bg.serviceWorker ?: bg.scripts.firstOrNull().orEmpty()
+        val dir = firstScript.substringBeforeLast('/', "")
+        val base = if (dir.isNotEmpty()) "<base href=\"/${htmlAttrEsc(dir)}/\">" else ""
+        val shim = inlineShim?.let {
+            "<script>" + it.replace("</script", "<\\/script") + "</script>\n"
+        }.orEmpty()
+        return "<!doctype html><html><head><meta charset=\"utf-8\">$base$shim</head><body>$scripts</body></html>"
     }
 }

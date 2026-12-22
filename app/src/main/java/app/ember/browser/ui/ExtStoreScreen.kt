@@ -1004,7 +1004,11 @@ class ExtStoreScreen(
                     (ExtMeta.isUserScriptUrl(url) || pkgUrl ||
                         guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
                 ) {
-                    (act as? BrowserActivity)?.installExtensionFromStore(url, isPackage = pkgUrl)
+                    if (ExtStoreParser.isAllowedStoreUrl(STORES[idx], url)) {
+                        (act as? BrowserActivity)?.installExtensionFromStore(url, isPackage = pkgUrl)
+                    } else {
+                        toast("Blocked untrusted extension link")
+                    }
                 }
             }
         }
@@ -1260,7 +1264,11 @@ class ExtStoreScreen(
                 }
                 val direct = item.installUrl
                 if (direct != null) {
-                    (act as? BrowserActivity)?.installExtensionFromStore(direct)
+                    if (!ExtStoreParser.isAllowedStoreUrl(item.store, direct)) {
+                        toast("Blocked untrusted extension link")
+                        return@setOnClickListener
+                    }
+                    (act as? BrowserActivity)?.installExtensionFromStore(direct, storeId = item.storeId)
                 } else {
                     resolveAndInstallGitHub(btn as TextView, item)
                 }
@@ -1645,9 +1653,9 @@ class ExtStoreScreen(
                 else -> ext.kind == "userscript"
             }
             if (!kindOk) false
-            else (item.installUrl != null && ext.row.sourceUrl == item.installUrl) ||
-                ext.row.sourceUrl == item.pageUrl ||
-                ext.row.name.equals(item.title, ignoreCase = true)
+            else (!item.storeId.isNullOrBlank() && ext.webExt?.storeId == item.storeId) ||
+                (item.installUrl != null && ext.row.sourceUrl == item.installUrl) ||
+                ext.row.sourceUrl == item.pageUrl
         }
     }
 

@@ -129,6 +129,8 @@ object WebExtPkg {
         val dnrRulesets: List<DnrRuleset>,
         val locales: Map<String, String>,
         val storeId: String? = null,
+        /** Stable package identity: Gecko id, or Chrome id derived from manifest `key`. */
+        val identityId: String? = null,
         /** `optional_permissions` (non-host part); NOT merged into [permissions] until granted. */
         val optionalPermissions: List<String> = emptyList(),
         /** `optional_host_permissions` + host patterns from `optional_permissions`; not granted yet. */
@@ -438,6 +440,27 @@ object WebExtPkg {
         val omniboxKeyword = str((root["omnibox"] as? Map<*, *>)?.get("keyword"))?.takeIf(String::isNotBlank)
         val sandboxPages = strList((root["sandbox"] as? Map<*, *>)?.get("pages")).mapNotNull(::cleanRelPath)
         val extConnectable = root["externally_connectable"] as? Map<*, *>
+        val identityId = run {
+            val bss = root["browser_specific_settings"] as? Map<*, *>
+            val apps = root["applications"] as? Map<*, *>
+            val geckoId = str((bss?.get("gecko") as? Map<*, *>)?.get("id"))
+                ?: str((apps?.get("gecko") as? Map<*, *>)?.get("id"))
+            geckoId?.takeIf(String::isNotBlank)?.let { "gecko:$it" }
+                ?: str(root["key"])?.takeIf(String::isNotBlank)?.let { key ->
+                    runCatching {
+                        val pub = java.util.Base64.getDecoder().decode(key)
+                        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(pub)
+                        val id = buildString {
+                            for (i in 0 until 16) {
+                                val b = digest[i].toInt() and 0xFF
+                                append('a' + (b shr 4))
+                                append('a' + (b and 0x0F))
+                            }
+                        }
+                        "chrome:$id"
+                    }.getOrNull()
+                }
+        }
 
         val manifest = Manifest(
             manifestVersion = mv,
@@ -456,6 +479,7 @@ object WebExtPkg {
             dnrRulesets = dnrRulesets,
             locales = locales,
             storeId = storeId,
+            identityId = identityId,
             optionalPermissions = optionalPermissions,
             optionalHostPermissions = optionalHostPerms.toList(),
             commands = commands,
@@ -518,6 +542,7 @@ object WebExtPkg {
         put("description", m.description)
         if (m.defaultLocale != null) put("defaultLocale", m.defaultLocale)
         if (m.storeId != null) put("storeId", m.storeId)
+        if (m.identityId != null) put("identityId", m.identityId)
         put("permissions", JSONArray(m.permissions))
         put("hostPermissions", JSONArray(m.hostPermissions))
         put("matches", JSONArray(m.contentScripts.flatMap { it.matches }.distinct()))
@@ -684,6 +709,7 @@ object WebExtPkg {
             dnrRulesets = dnrRulesets,
             locales = locales,
             storeId = j.optString("storeId").takeIf(String::isNotEmpty),
+            identityId = j.optString("identityId").takeIf(String::isNotEmpty),
             optionalPermissions = sList(j.optJSONArray("optionalPermissions")),
             optionalHostPermissions = sList(j.optJSONArray("optionalHostPermissions")),
             commands = sMap(j.optJSONObject("commands")),

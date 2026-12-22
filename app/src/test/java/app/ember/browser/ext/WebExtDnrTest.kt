@@ -71,4 +71,49 @@ class WebExtDnrTest {
         ) { extId -> extId != "ext42" }
         assertEquals(WebExtDnr.Decision.None, denied)
     }
+
+    @Test fun transformModifyCombineAndInvalidWinnerFallback() {
+        val json = """
+            [
+              { "id": 1, "priority": 5,
+                "action": { "type": "redirect", "redirect": { "transform": {
+                  "scheme": "https", "host": "clean.example.com",
+                  "queryTransform": { "removeParams": ["utm_source"],
+                    "addOrReplaceParams": [{ "key": "ref", "value": "ext" }] } } } },
+                "condition": { "urlFilter": "||dirty.example.com^" } },
+              { "id": 2, "priority": 1,
+                "action": { "type": "modifyHeaders",
+                  "requestHeaders": [{ "header": "X-One", "operation": "set", "value": "1" }] },
+                "condition": { "urlFilter": "||api.example.com^" } },
+              { "id": 3, "priority": 2,
+                "action": { "type": "modifyHeaders",
+                  "responseHeaders": [{ "header": "X-Two", "operation": "set", "value": "2" }] },
+                "condition": { "urlFilter": "||api.example.com^" } },
+              { "id": 4, "priority": 9,
+                "action": { "type": "upgradeScheme" },
+                "condition": { "urlFilter": "||both.example.com^" } },
+              { "id": 5, "priority": 1,
+                "action": { "type": "block" },
+                "condition": { "urlFilter": "||both.example.com^" } }
+            ]
+        """.trimIndent()
+        val rules = WebExtDnr.parseRulesJson("ext42", json)
+
+        val t = WebExtDnr.evaluate(
+            rules, "http://dirty.example.com/p?utm_source=x&a=1", "https://news.site/", "main_frame",
+        )
+        assertEquals(
+            WebExtDnr.Decision.Redirect("ext42", 1, "https://clean.example.com/p?a=1&ref=ext"), t,
+        )
+
+        val m = WebExtDnr.evaluate(rules, "https://api.example.com/v1", "https://news.site/", "xmlhttprequest")
+        assertTrue(m is WebExtDnr.Decision.ModifyHeaders)
+        m as WebExtDnr.Decision.ModifyHeaders
+        assertEquals(listOf("X-One"), m.requestHeaders.map { it.header })
+        assertEquals(listOf("X-Two"), m.responseHeaders.map { it.header })
+
+        // upgradeScheme cannot win on https: the lower-priority block applies.
+        val b = WebExtDnr.evaluate(rules, "https://both.example.com/x.js", "https://news.site/", "script")
+        assertTrue(b is WebExtDnr.Decision.Block && b.ruleId == 5)
+    }
 }

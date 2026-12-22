@@ -9,8 +9,8 @@ object ExtMeta {
 
     const val SNAPSHOT_MAX_BYTES = 64 * 1024
     const val EXT_MAX_KEY_CHARS = 512
-    const val EXT_MAX_VAL_BYTES = 256 * 1024
-    const val EXT_MAX_TOTAL_BYTES = 5 * 1024 * 1024
+    const val EXT_MAX_VAL_BYTES = 4 * 1024 * 1024
+    const val EXT_MAX_TOTAL_BYTES = 10 * 1024 * 1024
     const val EXT_VIRTUAL_HOST_SUFFIX = ".ext.osiris.invalid"
     const val BG_HOST_TAB_ID = -2L
     private val popupTabIdSeq = java.util.concurrent.atomic.AtomicLong(-100L)
@@ -367,25 +367,47 @@ object ExtMeta {
         return matchesUrl(checkUrl, matches, includes, excludes, excludeMatches)
     }
 
-    fun validateKeyValueQuota(key: String, valueJson: String) {
+    /** Chrome storage quotas: (total bytes, per-item bytes, max items) per area. */
+    fun wxStorageQuota(area: String): Triple<Int, Int, Int> = if (area == "sync") {
+        Triple(102_400, 8_192, 512)
+    } else {
+        Triple(EXT_MAX_TOTAL_BYTES, EXT_MAX_VAL_BYTES, 100_000)
+    }
+
+    fun validateKeyValueQuota(
+        key: String,
+        valueJson: String,
+        maxValueBytes: Int = EXT_MAX_VAL_BYTES,
+    ) {
         if (key.length > EXT_MAX_KEY_CHARS) {
             throw IllegalArgumentException("Storage key exceeds $EXT_MAX_KEY_CHARS chars")
         }
-        if (valueJson.toByteArray(Charsets.UTF_8).size > EXT_MAX_VAL_BYTES) {
-            throw IllegalArgumentException("Storage value exceeds 256 KB limit")
+        val valueBytes = valueJson.toByteArray(Charsets.UTF_8).size
+        if (key.toByteArray(Charsets.UTF_8).size + valueBytes > maxValueBytes) {
+            throw IllegalArgumentException("Storage item exceeds $maxValueBytes byte limit")
         }
     }
 
-    fun validateInMemoryStorageQuota(map: Map<String, String>, key: String, valueJson: String) {
-        validateKeyValueQuota(key, valueJson)
+    fun validateInMemoryStorageQuota(
+        map: Map<String, String>,
+        key: String,
+        valueJson: String,
+        maxTotalBytes: Int = EXT_MAX_TOTAL_BYTES,
+        maxValueBytes: Int = EXT_MAX_VAL_BYTES,
+        maxItems: Int = Int.MAX_VALUE,
+    ) {
+        validateKeyValueQuota(key, valueJson, maxValueBytes)
+        if (key !in map && map.size >= maxItems) {
+            throw IllegalArgumentException("Extension storage item limit ($maxItems) exceeded")
+        }
         var total = 0L
         for ((k, v) in map) {
             if (k == key) continue
             total += k.toByteArray(Charsets.UTF_8).size + v.toByteArray(Charsets.UTF_8).size
         }
         total += key.toByteArray(Charsets.UTF_8).size + valueJson.toByteArray(Charsets.UTF_8).size
-        if (total > EXT_MAX_TOTAL_BYTES) {
-            throw IllegalArgumentException("Extension storage quota (5 MB) exceeded")
+        if (total > maxTotalBytes) {
+            throw IllegalArgumentException("Extension storage quota ($maxTotalBytes bytes) exceeded")
         }
     }
 

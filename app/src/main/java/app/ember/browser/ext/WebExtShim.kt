@@ -46,6 +46,7 @@ object WebExtShim {
         val includeGlobs: List<String> = emptyList(),
         val excludeGlobs: List<String> = emptyList(),
         val inlineCode: List<String> = emptyList(),
+        val cssOrigin: String = "author",
     )
 
     /** Escape a string as a JS string literal (without surrounding quotes). */
@@ -220,14 +221,45 @@ object WebExtShim {
   const _pending = new Map();
   const _ports = new Map();
 
-  function _makeEvent() {
+  // Wake-worthy events buffer until the first listener registers: a module
+  // background script's imports are async, so hello reaches the host before
+  // onMessage/onAlarm/etc. exist and the push used to vanish.
+  function _makeEvent(buffered, onExpire, fireImpl) {
     const ls = new Set();
-    return {
-      addListener(fn) { if (typeof fn === 'function') ls.add(fn); },
+    const queue = [];
+    const ev = {
+      addListener(fn) {
+        if (typeof fn !== 'function') return;
+        const first = ls.size === 0;
+        ls.add(fn);
+        if (buffered && first && queue.length) {
+          const pending = queue.splice(0, queue.length);
+          for (const item of pending) {
+            if (item.timer) clearTimeout(item.timer);
+            ev._fire(...item.args);
+          }
+        }
+      },
       removeListener(fn) { ls.delete(fn); },
       hasListener(fn) { return ls.has(fn); },
       hasListeners() { return ls.size > 0; },
       _fire(...args) {
+        if (buffered && ls.size === 0) {
+          if (queue.length >= 16) {
+            const dropped = queue.shift();
+            if (dropped.timer) clearTimeout(dropped.timer);
+            if (onExpire) { try { onExpire(...dropped.args); } catch (_) {} }
+          }
+          const item = { args, timer: null };
+          item.timer = setTimeout(() => {
+            const i = queue.indexOf(item);
+            if (i >= 0) queue.splice(i, 1);
+            if (onExpire) { try { onExpire(...args); } catch (_) {} }
+          }, 9000);
+          queue.push(item);
+          return false;
+        }
+        if (fireImpl) return fireImpl(Array.from(ls), args);
         let keepAsync = false;
         for (const fn of Array.from(ls)) {
           try {
@@ -239,12 +271,18 @@ object WebExtShim {
       },
       _list() { return Array.from(ls); }
     };
+    return ev;
   }
 
   function _rpc(op, args) {
     return new Promise((resolve, reject) => {
       const id = _seq++;
-      _pending.set(id, { resolve, reject });
+      // Leak guard only: host ops answer or error long before this; a promise
+      // must not hang forever if a context dies mid-call.
+      const timer = setTimeout(() => {
+        if (_pending.delete(id)) reject(new Error('Extension host did not answer ' + op));
+      }, 120000);
+      _pending.set(id, { resolve, reject, timer });
       try {
         _B.postMessage(JSON.stringify({
           id, sec: _SEC, fk: _FK, ctx: _CTX,
@@ -252,6 +290,7 @@ object WebExtShim {
           op, args: args || {}
         }));
       } catch (e) {
+        clearTimeout(timer);
         _pending.delete(id);
         reject(e);
       }
@@ -342,8 +381,8 @@ object WebExtShim {
   }
 
   function _makePort(portId, name, sender) {
-    const onMsg = _makeEvent();
-    const onDisc = _makeEvent();
+    const onMsg = _makeEvent(true);
+    const onDisc = _makeEvent(true);
     let closed = false;
     const port = {
       name: name || '',
@@ -379,8 +418,36 @@ object WebExtShim {
     try { return typeof window !== 'undefined' && window === window.top; } catch (_) { return false; }
   }
 
-  const _onMessage = _makeEvent();
-  const _onConnect = _makeEvent();
+  const _onMessage = _makeEvent(true,
+    (msg, sender, sendResponse, msgId, state) => {
+      // No listener arrived inside the buffer window: tell the host so the
+      // sender gets Chrome's "Could not establish connection" instead of null.
+      if (state && !state.replied) {
+        state.replied = true;
+        _rpc('wx.runtime.noReply', { msgId, hadListener: false }).catch(() => {});
+      }
+    },
+    (listeners, args) => {
+      const msg = args[0], sender = args[1], sendResponse = args[2];
+      const msgId = args[3], state = args[4];
+      let asyncFlag = false;
+      for (const fn of listeners) {
+        try {
+          const r = fn(msg, sender, sendResponse);
+          if (r === true) asyncFlag = true;
+          else if (r && typeof r.then === 'function') {
+            asyncFlag = true;
+            r.then(val => sendResponse(val), () => sendResponse(undefined));
+          }
+        } catch (_) {}
+      }
+      if (!asyncFlag && state && !state.replied) {
+        state.replied = true;
+        _rpc('wx.runtime.noReply', { msgId, hadListener: true }).catch(() => {});
+      }
+      return asyncFlag;
+    });
+  const _onConnect = _makeEvent(true);
   const _onStorageChanged = _makeEvent();
   const _storageAreaEvents = {
     local: _makeEvent(), sync: _makeEvent(), session: _makeEvent(), managed: _makeEvent()
@@ -501,8 +568,8 @@ object WebExtShim {
     onConnect: _onConnect,
     onMessageExternal: _makeEvent(),
     onConnectExternal: _makeEvent(),
-    onInstalled: _makeEvent(),
-    onStartup: _makeEvent(),
+    onInstalled: _makeEvent(true),
+    onStartup: _makeEvent(true),
     onSuspend: _makeEvent(),
     onSuspendCanceled: _makeEvent(),
     onUpdateAvailable: _makeEvent(),
@@ -513,9 +580,9 @@ object WebExtShim {
   function _makeStorageArea(area) {
     const managed = area === 'managed';
     const areaObj = {
-      QUOTA_BYTES: 10485760,
-      QUOTA_BYTES_PER_ITEM: 8192,
-      MAX_ITEMS: 512,
+      QUOTA_BYTES: area === 'sync' ? 102400 : 10485760,
+      QUOTA_BYTES_PER_ITEM: area === 'sync' ? 8192 : 4194304,
+      MAX_ITEMS: area === 'sync' ? 512 : 100000,
       MAX_WRITE_OPERATIONS_PER_HOUR: 1800,
       MAX_WRITE_OPERATIONS_PER_MINUTE: 120,
       MAX_SUSTAINED_WRITE_OPERATIONS_PER_MINUTE: 1000000,
@@ -554,7 +621,16 @@ object WebExtShim {
         if (managed) return _withCb(Promise.resolve(0), cb);
         const reqKeys = typeof keys === 'string' ? [keys] : (Array.isArray(keys) ? keys : null);
         const p = _rpc('wx.storage.get', { area, keys: reqKeys })
-          .then(data => { try { return JSON.stringify(data || {}).length; } catch (_) { return 0; } })
+          .then(data => {
+            try {
+              let total = 0;
+              for (const k of Object.keys(data || {})) {
+                total += new TextEncoder().encode(k).length +
+                  new TextEncoder().encode(JSON.stringify(data[k])).length;
+              }
+              return total;
+            } catch (_) { return 0; }
+          })
           .catch(() => 0);
         return _withCb(p, cb);
       },
@@ -577,7 +653,7 @@ object WebExtShim {
   };
 
   // Alarms are host-scheduled (survive background teardown); no JS timers here.
-  const _onAlarm = _makeEvent();
+  const _onAlarm = _makeEvent(true);
   const _alarms = {
     create(nameOrInfo, maybeInfo, cb) {
       let name = '', info = {};
@@ -629,7 +705,7 @@ object WebExtShim {
       if (typeof name === 'function') cb = name;
       return _withCb(Promise.resolve(), cb);
     },
-    onCommand: _makeEvent()
+    onCommand: _makeEvent(true)
   };
 
   const _ctxOnClick = new Map();
@@ -668,7 +744,7 @@ object WebExtShim {
       return _withCb(_rpc('wx.contextMenus.removeAll', {}).then(() => undefined), cb);
     },
     refresh(cb) { return _withCb(Promise.resolve(), cb); },
-    onClicked: _makeEvent(),
+    onClicked: _makeEvent(true),
     onShown: _makeEvent(),
     onHidden: _makeEvent()
   };
@@ -778,6 +854,9 @@ object WebExtShim {
       return _withCb(p, cb);
     },
     getCurrent(cb) {
+      // Chrome: only a content script / extension page inside a tab has a
+      // current tab; background and popup contexts get undefined.
+      if (_CTX !== 'content') return _withCb(Promise.resolve(undefined), cb);
       return _withCb(
         _rpc('wx.tabs.query', { active: true, currentWindow: true }).then(list => (list || [])[0]), cb);
     },
@@ -886,7 +965,10 @@ object WebExtShim {
     },
     connect(tabId, connectInfo) {
       const info = connectInfo || {};
-      return _connectPort('wx.tabs.connect:' + tabId + ':' + (info.name || ''), { tabId });
+      return _connectPort(info.name || '', {
+        tabId,
+        frameId: (info.frameId === undefined ? null : info.frameId)
+      });
     },
     sendMessage(tabId, msg, options, cb) {
       if (typeof options === 'function') { cb = options; options = {}; }
@@ -1097,6 +1179,19 @@ object WebExtShim {
         details.windowId !== undefined && details.windowId !== f.windowId) return false;
     return true;
   }
+  // Async (Promise-returning) blocking listeners: the host evaluateJavascript
+  // call cannot await, so a pending result is parked under a token and the
+  // host polls __osirisWebRequestPoll until it lands or its deadline passes.
+  const _wrPending = {};
+  let _wrSeq = 0;
+  function _wrMerge(out, r) {
+    if (!r || typeof r !== 'object') return;
+    if (r.cancel) out.cancel = true;
+    if (r.redirectUrl) out.redirectUrl = r.redirectUrl;
+    if (r.requestHeaders) out.requestHeaders = r.requestHeaders;
+    if (r.responseHeaders) out.responseHeaders = r.responseHeaders;
+    if (r.authCredentials) out.authCredentials = r.authCredentials;
+  }
   globalThis.__osirisWebRequest = function(stage, detailsJsonString) {
     let details = {};
     try {
@@ -1105,18 +1200,33 @@ object WebExtShim {
     } catch (_) { details = {}; }
     const entries = _wrStages[stage] || [];
     const out = {};
+    const promises = [];
     for (const e of entries) {
       if (!_wrMatches(e.filter, details)) continue;
       let r;
       try { r = e.fn(details); } catch (_) { continue; }
-      if (!r || typeof r !== 'object' || typeof r.then === 'function') continue; // async ignored
-      if (r.cancel) out.cancel = true;
-      if (r.redirectUrl) out.redirectUrl = r.redirectUrl;
-      if (r.requestHeaders) out.requestHeaders = r.requestHeaders;
-      if (r.responseHeaders) out.responseHeaders = r.responseHeaders;
-      if (r.authCredentials) out.authCredentials = r.authCredentials;
+      if (r && typeof r.then === 'function') {
+        promises.push(Promise.resolve(r).then(v => _wrMerge(out, v), () => {}));
+      } else {
+        _wrMerge(out, r);
+      }
     }
-    try { return JSON.stringify(out); } catch (_) { return '{}'; }
+    if (!promises.length) {
+      try { return JSON.stringify(out); } catch (_) { return '{}'; }
+    }
+    const token = 'wr' + (++_wrSeq);
+    _wrPending[token] = null;
+    Promise.all(promises).then(() => {
+      try { _wrPending[token] = JSON.stringify(out); } catch (_) { _wrPending[token] = '{}'; }
+    });
+    return JSON.stringify({ __pending: token });
+  };
+  globalThis.__osirisWebRequestPoll = function(token) {
+    if (!(token in _wrPending)) return '{}';
+    const v = _wrPending[token];
+    if (v === null) return '';
+    delete _wrPending[token];
+    return v;
   };
   const _webRequest = {
     MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES: 20,
@@ -1179,7 +1289,7 @@ object WebExtShim {
     setExtensionActionOptions(opts, cb) { return _withCb(Promise.resolve(), cb); },
     testMatchOutcome(request, options, cb) {
       if (typeof options === 'function') cb = options;
-      return _withCb(Promise.resolve({ matchedRules: [] }), cb);
+      return _withCb(_rpc('wx.dnr.testMatchOutcome', { request: request || {} }), cb);
     },
     onRuleMatchedDebug: _makeEvent()
   };
@@ -1255,6 +1365,9 @@ object WebExtShim {
     }
   }
 
+  // action/browserAction/pageAction are one underlying button here; one
+  // shared buffered event keeps a wake-click from replaying stale later.
+  const _actionClicked = _makeEvent(true);
   function _makeAction() {
     const set = (kind, details, cb) =>
       _withCb(_rpc('wx.action.set', { kind, details: details || {} }).then(() => undefined), cb);
@@ -1311,7 +1424,7 @@ object WebExtShim {
         return _withCb(
           _rpc('wx.action.openPopup', { options: options || {} }).then(() => undefined), cb);
       },
-      onClicked: _makeEvent()
+      onClicked: _actionClicked
     };
   }
   const _action = _makeAction();
@@ -2070,6 +2183,7 @@ object WebExtShim {
     if (m.replyId && _pending.has(m.replyId)) {
       const p = _pending.get(m.replyId);
       _pending.delete(m.replyId);
+      if (p.timer) clearTimeout(p.timer);
       if (m.err) p.reject(new Error(m.err));
       else p.resolve(m.res);
       return;
@@ -2085,26 +2199,13 @@ object WebExtShim {
       }
       case 'wx.runtime.message': {
         const msgId = m.msgId;
-        let replied = false;
+        const state = { replied: false };
         const sendResponse = (resp) => {
-          if (replied) return;
-          replied = true;
+          if (state.replied) return;
+          state.replied = true;
           _rpc('wx.runtime.reply', { msgId, resp }).catch(() => {});
         };
-        let asyncFlag = false;
-        for (const fn of _onMessage._list()) {
-          try {
-            const r = fn(m.msg, m.sender || { id: _ID }, sendResponse);
-            if (r === true) asyncFlag = true;
-            else if (r && typeof r.then === 'function') {
-              asyncFlag = true;
-              r.then(val => sendResponse(val), () => sendResponse(undefined));
-            }
-          } catch (_) {}
-        }
-        if (!asyncFlag && !replied) {
-          _rpc('wx.runtime.noReply', { msgId }).catch(() => {});
-        }
+        _onMessage._fire(m.msg, m.sender || { id: _ID }, sendResponse, msgId, state);
         break;
       }
       case 'wx.port.connect': {
@@ -2264,8 +2365,6 @@ object WebExtShim {
         break;
       case 'wx.action.clicked':
         _action.onClicked._fire(m.tab || d);
-        _browserAction.onClicked._fire(m.tab || d);
-        _pageAction.onClicked._fire(m.tab || d);
         break;
       case 'wx.dnr.matched':
         _dnr.onRuleMatchedDebug._fire(m.info || d);
@@ -2369,13 +2468,16 @@ object WebExtShim {
   """ else ""}
 
   ${if (includeFetchProxy) """
-  // Service-worker / extension-page helpers: CORS-free fetch() via Kotlin host + sync importScripts()
-  if (typeof globalThis.importScripts !== 'function') {
+  // Extension-page / isolated-content helpers: CORS-free fetch()+XHR via
+  // Kotlin host (host-permission checked there) + sync importScripts().
+  const _NativeXHR = globalThis.XMLHttpRequest;
+  if (typeof globalThis.importScripts !== 'function' && _CTX !== 'content') {
     globalThis.importScripts = function(...urls) {
       for (const u of urls) {
-        const abs = new URL(String(u), _ORIGIN + '/').href;
+        const base = (typeof document !== 'undefined' && document.baseURI) || (_ORIGIN + '/');
+        const abs = new URL(String(u), base).href;
         if (!abs.startsWith(_ORIGIN + '/')) throw new Error('importScripts blocked cross-origin: ' + abs);
-        const xhr = new XMLHttpRequest();
+        const xhr = new _NativeXHR();
         xhr.open('GET', abs, false);
         xhr.send(null);
         if (xhr.status < 200 || xhr.status >= 300) throw new Error('importScripts failed: ' + xhr.status);
@@ -2439,23 +2541,36 @@ object WebExtShim {
     }
     return { body: String(body) };
   }
-  globalThis.fetch = async function(input, init) {
+  const _proxyFetch = async function(input, init) {
     const opts = init || {};
     const isReq = input && typeof input === 'object' && typeof input.url === 'string';
     const reqUrl = typeof input === 'string' ? input : (isReq ? input.url : String(input));
     let absUrl = reqUrl;
     try { absUrl = new URL(reqUrl, location.href).href; } catch(_) {}
     const isHttp = absUrl.startsWith('http://') || absUrl.startsWith('https://');
-    if (_origFetch && (!isHttp || absUrl.startsWith(_ORIGIN + '/'))) {
+    let sameOrigin = absUrl.startsWith(_ORIGIN + '/');
+    try { sameOrigin = sameOrigin || new URL(absUrl).origin === location.origin; } catch (_) {}
+    if (_origFetch && (!isHttp || sameOrigin)) {
       return _origFetch(input, init);
     }
+    const signal = opts.signal || (isReq && input.signal) || null;
+    const throwIfAborted = () => {
+      if (signal && signal.aborted) {
+        const e = new Error('The operation was aborted');
+        e.name = 'AbortError';
+        throw e;
+      }
+    };
+    throwIfAborted();
     const hdrs = {};
     if (isReq) _headersToObj(input.headers, hdrs);
     _headersToObj(opts.headers, hdrs);
     const method = String(opts.method || (isReq && input.method) || 'GET').toUpperCase();
     const bodyFields = (method === 'GET' || method === 'HEAD')
       ? {} : await _fetchBody(isReq ? input : null, opts, hdrs);
-    const res = await _rpc('wx.http.fetch', Object.assign({
+    let res;
+    try {
+      res = await _rpc('wx.http.fetch', Object.assign({
       url: absUrl,
       method,
       headers: hdrs,
@@ -2464,12 +2579,29 @@ object WebExtShim {
       cache: opts.cache || (isReq && input.cache) || 'default',
       redirect: opts.redirect || (isReq && input.redirect) || 'follow',
       referrer: opts.referrer || (isReq && input.referrer) || ''
-    }, bodyFields));
+      }, bodyFields));
+    } catch (e) {
+      // Content scripts: a public CORS API must keep working when the
+      // extension has no host permission for it; the proxy is a bypass
+      // only where host permission actually grants it.
+      if (_CTX === 'content' && _origFetch &&
+          String(e && e.message || e).startsWith('Host permission denied')) {
+        return _origFetch(input, init);
+      }
+      throw e;
+    }
+    throwIfAborted();
     let bytes;
     if (res && res.bodyBase64) {
-      const bin = atob(res.bodyBase64);
-      bytes = new Uint8Array(bin.length);
-      for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+      const b64 = res.bodyBase64;
+      bytes = new Uint8Array(Math.floor(b64.length * 3 / 4));
+      let out = 0;
+      const chunk = 0x8000 * 4;
+      for (let i = 0; i < b64.length; i += chunk) {
+        const bin = atob(b64.slice(i, i + chunk));
+        for (let j = 0; j < bin.length; j++) bytes[out++] = bin.charCodeAt(j);
+      }
+      bytes = bytes.subarray(0, out);
     } else {
       bytes = new TextEncoder().encode((res && res.body) || '');
     }
@@ -2485,8 +2617,384 @@ object WebExtShim {
         value: !!(res && res.redirected) || finalUrl !== absUrl
       });
     } catch (_) {}
+    if (res && res.opaqueRedirect) {
+      try { Object.defineProperty(resp, 'status', { value: 0 }); } catch (_) {}
+      try { Object.defineProperty(resp, 'type', { value: 'opaqueredirect' }); } catch (_) {}
+    }
     return resp;
   };
+  globalThis.fetch = _proxyFetch;
+  // XMLHttpRequest through the same host proxy: MV2/AMO extensions are
+  // XHR-heavy and native XHR from the virtual origin dies on CORS.
+  // Sync XHR, same-origin and non-http(s) stay native.
+  if (_NativeXHR) {
+    const _ProxyXHR = class extends EventTarget {
+      constructor() {
+        super();
+        this.readyState = 0;
+        this.status = 0;
+        this.statusText = '';
+        this.response = null;
+        this.responseText = '';
+        this.responseXML = null;
+        this.responseURL = '';
+        this.responseType = '';
+        this.withCredentials = false;
+        this.timeout = 0;
+        this.upload = new EventTarget();
+        this._headers = {};
+        this._native = null;
+        this._aborted = false;
+        this._sent = false;
+      }
+      open(method, url, async, user, password) {
+        this._method = String(method || 'GET').toUpperCase();
+        this._url = String(url || '');
+        this._async = async !== false;
+        this._user = user; this._password = password;
+        this.readyState = 1;
+        this._emit('readystatechange');
+      }
+      setRequestHeader(name, value) {
+        const k = String(name).toLowerCase();
+        this._headers[k] = this._headers[k] ? this._headers[k] + ', ' + value : String(value);
+      }
+      getResponseHeader(name) {
+        if (this._native) return this._native.getResponseHeader(name);
+        const v = this._respHeaders && this._respHeaders[String(name).toLowerCase()];
+        return v === undefined ? null : v;
+      }
+      getAllResponseHeaders() {
+        if (this._native) return this._native.getAllResponseHeaders();
+        if (!this._respHeaders) return '';
+        return Object.keys(this._respHeaders)
+          .map(k => k + ': ' + this._respHeaders[k]).join('\r\n') + '\r\n';
+      }
+      overrideMimeType(mime) { this._mime = mime; if (this._native) this._native.overrideMimeType(mime); }
+      abort() {
+        this._aborted = true;
+        if (this._native) { this._native.abort(); return; }
+        if (this._sent && this.readyState !== 4) {
+          this.readyState = 4;
+          this.status = 0;
+          this._emit('readystatechange');
+          this._emit('abort');
+          this._emit('loadend');
+        }
+      }
+      _emit(type) {
+        const ev = new Event(type);
+        try { this.dispatchEvent(ev); } catch (_) {}
+        const handler = this['on' + type];
+        if (typeof handler === 'function') { try { handler.call(this, ev); } catch (_) {} }
+      }
+      _proxyable(absUrl) {
+        if (!this._async) return false;
+        if (!absUrl.startsWith('http://') && !absUrl.startsWith('https://')) return false;
+        try { return new URL(absUrl).origin !== location.origin; } catch (_) { return false; }
+      }
+      send(body) {
+        if (this.readyState !== 1) throw new Error('XMLHttpRequest not opened');
+        this._sent = true;
+        let absUrl = this._url;
+        try { absUrl = new URL(this._url, location.href).href; } catch (_) {}
+        if (!this._proxyable(absUrl)) { this._sendNative(body); return; }
+        this._emit('loadstart');
+        const ctrl = (typeof AbortController !== 'undefined') ? new AbortController() : null;
+        this._ctrl = ctrl;
+        let timer = null;
+        if (this.timeout > 0) {
+          timer = setTimeout(() => {
+            if (ctrl) ctrl.abort();
+            if (this.readyState !== 4) {
+              this.readyState = 4; this.status = 0;
+              this._emit('readystatechange');
+              this._emit('timeout');
+              this._emit('loadend');
+            }
+          }, this.timeout);
+        }
+        const init = {
+          method: this._method,
+          headers: this._headers,
+          credentials: this.withCredentials ? 'include' : 'same-origin',
+          signal: ctrl ? ctrl.signal : undefined
+        };
+        if (body !== undefined && body !== null &&
+            this._method !== 'GET' && this._method !== 'HEAD') init.body = body;
+        _proxyFetch(absUrl, init).then(async resp => {
+          if (timer) clearTimeout(timer);
+          if (this._aborted) return;
+          this.status = resp.status;
+          this.statusText = resp.statusText || '';
+          this.responseURL = resp.url || absUrl;
+          this._respHeaders = {};
+          resp.headers.forEach((v, k) => { this._respHeaders[k.toLowerCase()] = v; });
+          this.readyState = 2;
+          this._emit('readystatechange');
+          const buf = await resp.arrayBuffer();
+          if (this._aborted) return;
+          this.readyState = 3;
+          this._emit('readystatechange');
+          const type = this.responseType || '';
+          if (type === 'arraybuffer') {
+            this.response = buf;
+          } else if (type === 'blob') {
+            this.response = new Blob([buf], {
+              type: this._respHeaders['content-type'] || ''
+            });
+          } else {
+            this.responseText = new TextDecoder().decode(buf);
+            if (type === 'json') {
+              try { this.response = JSON.parse(this.responseText); }
+              catch (_) { this.response = null; }
+            } else if (type === 'document') {
+              try {
+                this.responseXML = new DOMParser().parseFromString(
+                  this.responseText, this._mime || 'text/html');
+              } catch (_) { this.responseXML = null; }
+              this.response = this.responseXML;
+            } else {
+              this.response = this.responseText;
+            }
+          }
+          this.readyState = 4;
+          this._emit('readystatechange');
+          this._emit('progress');
+          this._emit('load');
+          this._emit('loadend');
+        }).catch(err => {
+          if (timer) clearTimeout(timer);
+          if (this._aborted || this.readyState === 4) return;
+          this.readyState = 4;
+          this.status = 0;
+          this._emit('readystatechange');
+          this._emit(err && err.name === 'AbortError' ? 'abort' : 'error');
+          this._emit('loadend');
+        });
+      }
+      _sendNative(body) {
+        const xhr = new _NativeXHR();
+        this._native = xhr;
+        const sync = () => {
+          this.readyState = xhr.readyState;
+          this.status = xhr.status;
+          this.statusText = xhr.statusText;
+          this.responseURL = xhr.responseURL;
+          try { this.response = xhr.response; } catch (_) {}
+          try { this.responseText = xhr.responseText; } catch (_) {}
+          try { this.responseXML = xhr.responseXML; } catch (_) {}
+        };
+        for (const type of ['readystatechange', 'loadstart', 'progress', 'load',
+                            'loadend', 'error', 'abort', 'timeout']) {
+          xhr.addEventListener(type, () => { sync(); this._emit(type); });
+        }
+        xhr.open(this._method, this._url, this._async, this._user, this._password);
+        for (const k of Object.keys(this._headers)) {
+          try { xhr.setRequestHeader(k, this._headers[k]); } catch (_) {}
+        }
+        try { xhr.responseType = this.responseType; } catch (_) {}
+        xhr.withCredentials = this.withCredentials;
+        xhr.timeout = this.timeout;
+        if (this._mime) { try { xhr.overrideMimeType(this._mime); } catch (_) {} }
+        xhr.send(body === undefined ? null : body);
+        sync();
+      }
+    };
+    _ProxyXHR.UNSENT = 0; _ProxyXHR.OPENED = 1; _ProxyXHR.HEADERS_RECEIVED = 2;
+    _ProxyXHR.LOADING = 3; _ProxyXHR.DONE = 4;
+    _ProxyXHR.prototype.UNSENT = 0; _ProxyXHR.prototype.OPENED = 1;
+    _ProxyXHR.prototype.HEADERS_RECEIVED = 2; _ProxyXHR.prototype.LOADING = 3;
+    _ProxyXHR.prototype.DONE = 4;
+    globalThis.XMLHttpRequest = _ProxyXHR;
+  }
+  """ else ""}
+
+  ${if (includeFetchProxy) """
+  // Cache Storage (caches.*): WebView extension pages have no native Cache
+  // Storage, so MV3 workers that cache rulesets/assets died on first use.
+  // IndexedDB-backed, per extension origin; same async API surface.
+  if (typeof globalThis.caches === 'undefined' && typeof indexedDB !== 'undefined') {
+    const _cacheDb = new Promise((resolve, reject) => {
+      const open = indexedDB.open('osiris-caches', 1);
+      open.onupgradeneeded = () => { open.result.createObjectStore('entries', { keyPath: 'k' }); };
+      open.onsuccess = () => resolve(open.result);
+      open.onerror = () => reject(open.error);
+    });
+    const _cacheTx = (mode, fn) => _cacheDb.then(db => new Promise((resolve, reject) => {
+      const tx = db.transaction('entries', mode);
+      const store = tx.objectStore('entries');
+      let out;
+      try { out = fn(store); } catch (e) { reject(e); return; }
+      tx.oncomplete = () => resolve(out && out._value !== undefined ? out._value : out);
+      tx.onerror = () => reject(tx.error);
+      if (out && out._req) {
+        out._req.onsuccess = () => { out._value = out._req.result; };
+        out._req.onerror = () => reject(out._req.error);
+      }
+    }));
+    const _cacheKey = (name, url) => name + '\n' + url;
+    const _reqUrl = (req) => new URL(typeof req === 'string' ? req : req.url, location.href).href;
+    const _toResponse = (rec) => {
+      if (!rec) return undefined;
+      const nullBody = rec.status === 101 || rec.status === 204 || rec.status === 205 || rec.status === 304;
+      const resp = new Response(nullBody ? null : rec.body, {
+        status: rec.status, statusText: rec.statusText || '', headers: rec.headers || {}
+      });
+      try { Object.defineProperty(resp, 'url', { value: rec.url }); } catch (_) {}
+      return resp;
+    };
+    const _allRecs = () => _cacheTx('readonly', store => ({ _req: store.getAll() }))
+      .then(recs => recs || []);
+    class _OsirisCache {
+      constructor(name) { this._name = name; }
+      async match(req, opts) {
+        const url = _reqUrl(req);
+        const rec = await _cacheTx('readonly', store => ({ _req: store.get(_cacheKey(this._name, url)) }));
+        if (rec) return _toResponse(rec);
+        if (opts && opts.ignoreSearch) {
+          const base = url.split('?')[0];
+          const recs = await _allRecs();
+          return _toResponse(recs.find(r => r.cache === this._name && r.url.split('?')[0] === base));
+        }
+        return undefined;
+      }
+      async matchAll(req, opts) {
+        if (req === undefined) {
+          const recs = await _allRecs();
+          return recs.filter(r => r.cache === this._name).map(_toResponse);
+        }
+        const one = await this.match(req, opts);
+        return one ? [one] : [];
+      }
+      async put(req, resp) {
+        const url = _reqUrl(req);
+        const method = (typeof req === 'string' ? 'GET' : (req.method || 'GET')).toUpperCase();
+        if (method !== 'GET') throw new TypeError('Cache.put only supports GET');
+        const body = await resp.clone().arrayBuffer();
+        const headers = {};
+        resp.headers.forEach((v, k) => { headers[k] = v; });
+        const rec = {
+          k: _cacheKey(this._name, url), cache: this._name, url,
+          status: resp.status, statusText: resp.statusText, headers, body
+        };
+        await _cacheTx('readwrite', store => { store.put(rec); });
+      }
+      async add(req) {
+        const resp = await globalThis.fetch(req);
+        if (!resp.ok) throw new TypeError('Cache.add failed: ' + resp.status);
+        await this.put(req, resp);
+      }
+      async addAll(reqs) { for (const r of reqs) await this.add(r); }
+      async delete(req, opts) {
+        const url = _reqUrl(req);
+        let keys = [_cacheKey(this._name, url)];
+        if (opts && opts.ignoreSearch) {
+          const base = url.split('?')[0];
+          const recs = await _allRecs();
+          keys = recs.filter(r => r.cache === this._name && r.url.split('?')[0] === base).map(r => r.k);
+        }
+        if (!keys.length) return false;
+        await _cacheTx('readwrite', store => { for (const k of keys) store.delete(k); });
+        return true;
+      }
+      async keys() {
+        const recs = await _allRecs();
+        return recs.filter(r => r.cache === this._name).map(r => new Request(r.url));
+      }
+    }
+    globalThis.caches = {
+      async open(name) { return new _OsirisCache(String(name)); },
+      async has(name) {
+        const recs = await _allRecs();
+        return recs.some(r => r.cache === String(name));
+      },
+      async delete(name) {
+        const recs = await _allRecs();
+        const keys = recs.filter(r => r.cache === String(name)).map(r => r.k);
+        if (!keys.length) return false;
+        await _cacheTx('readwrite', store => { for (const k of keys) store.delete(k); });
+        return true;
+      },
+      async keys() {
+        const recs = await _allRecs();
+        return Array.from(new Set(recs.map(r => r.cache)));
+      },
+      async match(req, opts) {
+        const names = await this.keys();
+        for (const n of names) {
+          const hit = await new _OsirisCache(n).match(req, opts);
+          if (hit) return hit;
+        }
+        return undefined;
+      }
+    };
+  }
+
+  // Service-worker lifecycle surface for the background host page: MV3 code
+  // registers install/activate handlers and reads self.registration /
+  // self.clients; without these it throws or never initialises. There is
+  // still no real SW (fetch events cannot intercept page network), but
+  // install/activate now fire once the background script has loaded.
+  if (_CTX === 'background') {
+    const _swListeners = { install: [], activate: [] };
+    const _origAdd = globalThis.addEventListener.bind(globalThis);
+    globalThis.addEventListener = function(type, fn, opts) {
+      if ((type === 'install' || type === 'activate') && typeof fn === 'function') {
+        _swListeners[type].push(fn);
+        return;
+      }
+      return _origAdd(type, fn, opts);
+    };
+    if (typeof globalThis.skipWaiting !== 'function') {
+      globalThis.skipWaiting = () => Promise.resolve();
+    }
+    if (typeof globalThis.clients === 'undefined') {
+      globalThis.clients = {
+        claim: () => Promise.resolve(),
+        matchAll: () => Promise.resolve([]),
+        get: () => Promise.resolve(undefined),
+        openWindow: (url) => _rpc('wx.tabs.action', { action: 'create', props: { url: String(url) } })
+          .then(() => null, () => null)
+      };
+    }
+    if (typeof globalThis.registration === 'undefined') {
+      globalThis.registration = {
+        scope: _ORIGIN + '/',
+        active: { state: 'activated', scriptURL: location.href },
+        installing: null, waiting: null,
+        update: () => Promise.resolve(),
+        unregister: () => Promise.resolve(false),
+        addEventListener: () => {}, removeEventListener: () => {},
+        showNotification: () => Promise.resolve(),
+        getNotifications: () => Promise.resolve([]),
+        navigationPreload: {
+          enable: () => Promise.resolve(), disable: () => Promise.resolve(),
+          setHeaderValue: () => Promise.resolve(),
+          getState: () => Promise.resolve({ enabled: false })
+        }
+      };
+    }
+    let _swFired = false;
+    const _fireSw = () => {
+      if (_swFired) return;
+      _swFired = true;
+      const fire = (type) => {
+        const waits = [];
+        const ev = {
+          type, target: globalThis,
+          waitUntil(p) { waits.push(Promise.resolve(p).catch(() => {})); },
+          preventDefault() {}, stopPropagation() {}
+        };
+        for (const fn of _swListeners[type]) { try { fn(ev); } catch (_) {} }
+        return Promise.all(waits);
+      };
+      fire('install').then(() => fire('activate'));
+    };
+    if (document.readyState === 'complete') setTimeout(_fireSw, 0);
+    else _origAdd('load', () => setTimeout(_fireSw, 0), { once: true });
+    setTimeout(_fireSw, 3000);
+  }
   """ else ""}
 
   // Register frame with Kotlin host so push events (storage.onChanged / runtime.onMessage) reach us.
@@ -2506,6 +3014,7 @@ object WebExtShim {
         locales: Map<String, String>,
         entries: List<ScriptEntry>,
         includeApiShim: Boolean = true,
+        includeFetchProxy: Boolean = false,
     ): String {
         val sb = StringBuilder(4096)
         if (includeApiShim) {
@@ -2518,6 +3027,7 @@ object WebExtShim {
                     locales = locales,
                     contextKind = "content",
                     deleteFromWindow = true,
+                    includeFetchProxy = includeFetchProxy,
                 ),
             ).append('\n')
         }
@@ -2533,10 +3043,19 @@ object WebExtShim {
         sb.append("    try { if (document.referrer) return document.referrer; } catch(_) {}\n")
         sb.append("    return _url;\n")
         sb.append("  }\n")
-        sb.append("  function _injectCss(css){\n")
+        sb.append("  function _injectCss(css, origin){\n")
         sb.append("    const add = () => {\n")
+        sb.append("      if (origin === 'user') {\n")
+        sb.append("        try {\n")
+        sb.append("          const sheet = new CSSStyleSheet();\n")
+        sb.append("          sheet.replaceSync(css);\n")
+        sb.append("          document.adoptedStyleSheets = [...document.adoptedStyleSheets, sheet];\n")
+        sb.append("          return;\n")
+        sb.append("        } catch(_) {}\n")
+        sb.append("      }\n")
         sb.append("      const st = document.createElement('style');\n")
         sb.append("      st.setAttribute('data-osiris-wx', '${jsEsc(extId)}');\n")
+        sb.append("      st.setAttribute('data-osiris-wx-origin', origin || 'author');\n")
         sb.append("      st.textContent = css;\n")
         sb.append("      (document.head || document.documentElement).appendChild(st);\n")
         sb.append("    };\n")
@@ -2557,13 +3076,17 @@ object WebExtShim {
             sb.append("  (function(){\n")
             if (!e.allFrames) sb.append("    if (!_isTop) return;\n")
             sb.append("    const _u = _effUrl(${e.matchAboutBlank}, ${e.matchOriginAsFallback});\n")
+            // Match patterns carry no query/fragment (Chrome semantics);
+            // testing the full href made path-specific scripts silently
+            // skip every URL with ?query. Globs below keep the full URL.
+            sb.append("    const _uMatch = _u.split(/[?#]/)[0];\n")
             if (e.matches.isNotEmpty()) {
                 sb.append("    const _inc = ").append(jsArrayOfRegexes(e.matches)).append(";\n")
-                sb.append("    if (!_inc.some(r => r.test(_u))) return;\n")
+                sb.append("    if (!_inc.some(r => r.test(_uMatch))) return;\n")
             }
             if (e.excludeMatches.isNotEmpty()) {
                 sb.append("    const _exc = ").append(jsArrayOfRegexes(e.excludeMatches)).append(";\n")
-                sb.append("    if (_exc.some(r => r.test(_u))) return;\n")
+                sb.append("    if (_exc.some(r => r.test(_uMatch))) return;\n")
             }
             if (e.includeGlobs.isNotEmpty()) {
                 sb.append("    const _ig = ").append(jsArrayOfGlobRegexes(e.includeGlobs)).append(";\n")
@@ -2575,17 +3098,21 @@ object WebExtShim {
             }
             for (css in e.cssBodies) {
                 val resolved = substituteCssMessages(css, locales)
-                sb.append("    _runAt('").append(e.runAt).append("', () => _injectCss(\"").append(jsEsc(resolved)).append("\"));\n")
+                // Manifest CSS lands at document_start (no flash of the
+                // unstyled page); only the JS follows run_at.
+                sb.append("    _injectCss(\"").append(jsEsc(resolved)).append("\", '")
+                    .append(if (e.cssOrigin.equals("user", true)) "user" else "author").append("');\n")
             }
             val allJs = e.jsBodies + e.inlineCode
             if (allJs.isNotEmpty()) {
                 sb.append("    _runAt('").append(e.runAt).append("', () => {\n")
-                sb.append("      try {\n")
-                allJs.forEachIndexed { idx, js ->
-                    if (idx > 0) sb.append("\n;\n")
+                // One file throwing must not kill the entry's later files;
+                // they still share this scope like Chrome's shared global.
+                for (js in allJs) {
+                    sb.append("      try {\n")
                     sb.append(js)
+                    sb.append("\n      } catch(_e) { console.error('[osiris-wx]', _e); }\n")
                 }
-                sb.append("\n      } catch(_e) { console.error('[osiris-wx]', _e); }\n")
                 sb.append("    });\n")
             }
             sb.append("  })();\n")

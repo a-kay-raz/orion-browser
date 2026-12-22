@@ -49,6 +49,8 @@ object WebExtDnr {
         val tabIds: Set<Int> = emptySet(),
         val excludedTabIds: Set<Int> = emptySet(),
         val redirectRegexSubstitution: String? = null,
+        /** `redirect.transform` parts (scheme/host/port/path/query/fragment + param ops). */
+        val redirectTransform: Map<String, Any?>? = null,
         val indexHost: String? = null,
         val requestHeaderOps: List<HeaderOp> = emptyList(),
         val responseHeaderOps: List<HeaderOp> = emptyList(),
@@ -87,7 +89,7 @@ object WebExtDnr {
                     for (r in bucket) if (seen.add(r) && !fn(r)) return
                 }
                 val dot = h.indexOf('.')
-                h = if (dot < 0) null else h.substring(dot + 1).takeIf { it.contains('.') }
+                h = if (dot < 0) null else h.substring(dot + 1).takeIf { it.isNotEmpty() }
             }
             var i: String? = initHost
             while (i != null) {
@@ -95,7 +97,7 @@ object WebExtDnr {
                     for (r in bucket) if (seen.add(r) && !fn(r)) return
                 }
                 val dot = i.indexOf('.')
-                i = if (dot < 0) null else i.substring(dot + 1).takeIf { it.contains('.') }
+                i = if (dot < 0) null else i.substring(dot + 1).takeIf { it.isNotEmpty() }
             }
         }
     }
@@ -167,6 +169,8 @@ object WebExtDnr {
             val redirUrl = redirMap?.get("url") as? String
             val redirRegexSub = redirMap?.get("regexSubstitution") as? String
             val redirExtPath = (redirMap?.get("extensionPath") as? String)?.trimStart('/')
+            @Suppress("UNCHECKED_CAST")
+            val redirTransform = redirMap?.get("transform") as? Map<String, Any?>
 
             val cond = o["condition"] as? Map<*, *> ?: emptyMap<String, Any>()
             val caseSensitive = cond["isUrlFilterCaseSensitive"] as? Boolean ?: false
@@ -221,6 +225,7 @@ object WebExtDnr {
                 tabIds = intSet(cond["tabIds"]),
                 excludedTabIds = intSet(cond["excludedTabIds"]),
                 redirectRegexSubstitution = redirRegexSub,
+                redirectTransform = redirTransform,
                 indexHost = indexHost,
                 requestHeaderOps = headerOps(actMap["requestHeaders"]),
                 responseHeaderOps = headerOps(actMap["responseHeaders"]),
@@ -251,11 +256,16 @@ object WebExtDnr {
     ): Decision {
         if (index.all.isEmpty()) return Decision.None
         val reqUri = runCatching { URI(requestUrl) }.getOrNull() ?: return Decision.None
-        val reqHost = reqUri.host?.lowercase(Locale.US) ?: return Decision.None
-        val initHost = initiatorUrl?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
+        // URI.host is null for underscore hosts; parse the authority manually
+        // so those requests are still judged instead of skipping all DNR.
+        val reqHost = reqUri.host?.lowercase(Locale.US)
+            ?: authorityHost(requestUrl) ?: return Decision.None
+        val initHost = initiatorUrl?.let {
+            runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() ?: authorityHost(it)
+        }
         val isThirdParty = initHost != null && !sameSite(reqHost, initHost)
 
-        var best: Rule? = null
+        val matched = ArrayList<Rule>()
         val urlLower = requestUrl.lowercase(Locale.US)
         // Hard budget: a pathological ruleset must never stall page load. On
         // expiry the best decision found so far wins; the request proceeds.
@@ -265,50 +275,113 @@ object WebExtDnr {
             if (!extAllowed(r.extId)) return@forEachCandidate true
             if ((++checked and 0xFF) == 0 && System.nanoTime() > deadline) return@forEachCandidate false
             if (r.requiredLiteral != null && r.requiredLiteral !in urlLower) return@forEachCandidate true
-            if (!matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId)) {
-                return@forEachCandidate true
-            }
-            val prev = best
-            if (prev == null ||
-                r.priority > prev.priority ||
-                (r.priority == prev.priority && actionRank(r.action) > actionRank(prev.action))
-            ) {
-                best = r
+            if (matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId)) {
+                matched += r
             }
             true
         }
-        val win = best ?: return Decision.None
-        return when (win.action) {
-            ActionType.ALLOW -> Decision.Allow(win.extId, win.id, win.rulesetId)
-            ActionType.ALLOW_ALL -> Decision.Allow(win.extId, win.id, win.rulesetId, allRequests = true)
-            ActionType.MODIFY_HEADERS -> Decision.ModifyHeaders(
-                win.extId, win.id, win.rulesetId, win.requestHeaderOps, win.responseHeaderOps,
-            )
-            ActionType.BLOCK -> Decision.Block(win.extId, win.id, win.rulesetId)
-            ActionType.UPGRADE_SCHEME -> {
-                if (requestUrl.startsWith("http://", ignoreCase = true)) {
-                    Decision.Redirect(win.extId, win.id, "https://" + requestUrl.substring(7), win.rulesetId)
-                } else Decision.None
+        if (matched.isEmpty()) return Decision.None
+        // Highest priority first; action rank breaks ties. An invalid winner
+        // (upgradeScheme on https, redirect with no usable target) falls
+        // through to the next rule instead of suppressing the whole decision.
+        val ordered = matched.sortedWith(
+            compareByDescending<Rule> { it.priority }.thenByDescending { actionRank(it.action) },
+        )
+        val modifyRules = ordered.filter { it.action == ActionType.MODIFY_HEADERS }
+        val modifyMax = modifyRules.maxOfOrNull { it.priority }
+        for (win in ordered) {
+            if (win.action == ActionType.MODIFY_HEADERS) {
+                // All matching modifyHeaders combine (priority order, later wins
+                // per header in the host's applyHeaderOps), unless a stronger
+                // non-modify rule already won above.
+                val ops = modifyRules.sortedBy { it.priority }
+                return Decision.ModifyHeaders(
+                    win.extId, win.id, win.rulesetId,
+                    ops.flatMap { it.requestHeaderOps },
+                    ops.flatMap { it.responseHeaderOps },
+                )
             }
-            ActionType.REDIRECT -> {
-                val target = when {
-                    !win.redirectRegexSubstitution.isNullOrBlank() && win.urlRegex != null -> {
-                        val m = win.urlRegex.find(requestUrl)
-                        if (m == null) null else win.redirectRegexSubstitution.replace(Regex("\\\\(\\d)")) { g ->
-                            m.groupValues.getOrNull(g.groupValues[1].toInt()) ?: ""
-                        }
-                    }
-                    !win.redirectUrl.isNullOrBlank() -> win.redirectUrl
-                    !win.redirectExtensionPath.isNullOrBlank() ->
-                        "https://${win.extId}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/${win.redirectExtensionPath}"
-                    else -> null
+            // A modifyHeaders rule outranking this winner applies instead.
+            if (modifyMax != null && modifyMax > win.priority) continue
+            val decision = when (win.action) {
+                ActionType.ALLOW -> Decision.Allow(win.extId, win.id, win.rulesetId)
+                ActionType.ALLOW_ALL -> Decision.Allow(win.extId, win.id, win.rulesetId, allRequests = true)
+                ActionType.BLOCK -> Decision.Block(win.extId, win.id, win.rulesetId)
+                ActionType.UPGRADE_SCHEME -> {
+                    if (requestUrl.startsWith("http://", ignoreCase = true)) {
+                        Decision.Redirect(win.extId, win.id, "https://" + requestUrl.substring(7), win.rulesetId)
+                    } else null
                 }
-                if (target != null && (target.startsWith("https://", true) || target.startsWith("http://", true))) {
-                    Decision.Redirect(win.extId, win.id, target, win.rulesetId)
-                } else Decision.None
+                ActionType.REDIRECT -> {
+                    val target = when {
+                        win.redirectTransform != null -> applyTransform(requestUrl, win.redirectTransform)
+                        !win.redirectRegexSubstitution.isNullOrBlank() && win.urlRegex != null -> {
+                            val m = win.urlRegex.find(requestUrl)
+                            if (m == null) null else win.redirectRegexSubstitution.replace(Regex("\\\\(\\d)")) { g ->
+                                m.groupValues.getOrNull(g.groupValues[1].toInt()) ?: ""
+                            }
+                        }
+                        !win.redirectUrl.isNullOrBlank() -> win.redirectUrl
+                        !win.redirectExtensionPath.isNullOrBlank() ->
+                            "https://${win.extId}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/${win.redirectExtensionPath}"
+                        else -> null
+                    }
+                    if (target != null && (target.startsWith("https://", true) || target.startsWith("http://", true))) {
+                        Decision.Redirect(win.extId, win.id, target, win.rulesetId)
+                    } else null
+                }
+                ActionType.MODIFY_HEADERS -> null // handled above
             }
+            if (decision != null) return decision
         }
+        // Only modifyHeaders matched but a stronger invalid winner suppressed
+        // them in the loop: they still apply.
+        if (modifyRules.isNotEmpty()) {
+            val ops = modifyRules.sortedBy { it.priority }
+            val win = ops.last()
+            return Decision.ModifyHeaders(
+                win.extId, win.id, win.rulesetId,
+                ops.flatMap { it.requestHeaderOps },
+                ops.flatMap { it.responseHeaderOps },
+            )
+        }
+        return Decision.None
     }
+
+    /** Apply a DNR `redirect.transform` to [requestUrl]; null when unusable. */
+    private fun applyTransform(requestUrl: String, t: Map<String, Any?>): String? = runCatching {
+        val u = URI(requestUrl)
+        val scheme = (t["scheme"] as? String)?.takeIf(String::isNotBlank) ?: u.scheme ?: return null
+        val host = (t["host"] as? String)?.takeIf(String::isNotBlank) ?: u.host ?: return null
+        val port = (t["port"] as? String)?.toIntOrNull() ?: u.port
+        var path = (t["path"] as? String) ?: u.rawPath ?: "/"
+        if (!path.startsWith("/")) path = "/$path"
+        var query = (t["query"] as? String)?.removePrefix("?") ?: u.rawQuery
+        @Suppress("UNCHECKED_CAST")
+        val qt = t["queryTransform"] as? Map<String, Any?>
+        if (qt != null) {
+            val params = LinkedHashMap<String, String?>()
+            query?.split('&')?.filter(String::isNotEmpty)?.forEach { pair ->
+                params[pair.substringBefore('=')] = pair.substringAfter('=', "").takeIf { '=' in pair }
+            }
+            (qt["removeParams"] as? List<*>)?.forEach { (it as? String)?.let(params::remove) }
+            (qt["addOrReplaceParams"] as? List<*>)?.forEach { entry ->
+                val m = entry as? Map<*, *> ?: return@forEach
+                val k = m["key"] as? String ?: return@forEach
+                params[k] = m["value"] as? String
+            }
+            query = params.entries.joinToString("&") { (k, v) -> if (v == null) k else "$k=$v" }
+                .takeIf(String::isNotEmpty)
+        }
+        val fragment = (t["fragment"] as? String)?.removePrefix("#") ?: u.rawFragment
+        buildString {
+            append(scheme).append("://").append(host)
+            if (port > 0) append(':').append(port)
+            append(path)
+            if (!query.isNullOrEmpty()) append('?').append(query)
+            if (!fragment.isNullOrEmpty()) append('#').append(fragment)
+        }
+    }.getOrNull()
 
     /**
      * Tie-breaking at equal priority: allowAllRequests > allow > redirect/upgradeScheme >
@@ -355,6 +428,16 @@ object WebExtDnr {
             if (!hit) return false
         }
         return true
+    }
+
+    private fun authorityHost(url: String): String? {
+        val afterScheme = url.substringAfter("://", "")
+        if (afterScheme.isEmpty()) return null
+        val authority = afterScheme.substringBefore('/').substringBefore('?').substringBefore('#')
+            .substringAfterLast('@')
+        val host = if (authority.startsWith("[")) authority.substringBefore(']') + "]"
+            else authority.substringBefore(':')
+        return host.lowercase(Locale.US).takeIf(String::isNotEmpty)
     }
 
     private fun domainMatchesAny(host: String, domains: Set<String>): Boolean =

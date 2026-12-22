@@ -397,4 +397,18 @@ class ExtMetaTest {
         incog.clear()
         assertNull(ExtMeta.readConnectDecision("ext1", "incog.example", incognito = true, incogMap = incog, diskGet = diskGet))
     }
+    @Test fun wxStorageQuotasMatchChromeAreas() {
+        assertEquals(Triple(102_400, 8_192, 512), ExtMeta.wxStorageQuota("sync"))
+        assertEquals(Triple(10 * 1024 * 1024, 4 * 1024 * 1024, 100_000), ExtMeta.wxStorageQuota("local"))
+        assertEquals(ExtMeta.wxStorageQuota("local"), ExtMeta.wxStorageQuota("session"))
+        // A >256 KB local item (common for filter lists) now fits; sync per-item still caps.
+        val big = "\"" + "a".repeat(300_000) + "\""
+        ExtMeta.validateInMemoryStorageQuota(emptyMap(), "rules", big, 10 * 1024 * 1024, 4 * 1024 * 1024, 100_000)
+        try {
+            ExtMeta.validateInMemoryStorageQuota(emptyMap(), "rules", big, 102_400, 8_192, 512)
+            org.junit.Assert.fail("Expected sync quota failure")
+        } catch (_: IllegalArgumentException) {
+            // ok
+        }
+    }
 }

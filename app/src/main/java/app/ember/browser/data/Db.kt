@@ -5,7 +5,7 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-data class Entry(val id: Long, val url: String, val title: String, val time: Long, val parent: String? = null)
+data class Entry(val id: Long, val url: String, val title: String, val time: Long, val parent: String? = null, val visits: Int = 1)
 
 data class ExtRow(
     val id: String,
@@ -108,7 +108,7 @@ object Db {
     private fun likeArg(s: String) = "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
     fun history(filter: String = "", limit: Int = 500): List<Entry> = query(
-        "SELECT id,url,title,last,parent FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $limit",
+        "SELECT id,url,title,last,parent,visits FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $limit",
         likeArg(filter),
     )
 
@@ -270,7 +270,7 @@ object Db {
                 val newSize = k.toByteArray(Charsets.UTF_8).size.toLong() + v.toByteArray(Charsets.UTF_8).size.toLong()
                 val nextTotal = total - oldSize + newSize
                 if (nextTotal > app.ember.browser.ext.ExtMeta.EXT_MAX_TOTAL_BYTES) {
-                    throw IllegalArgumentException("Extension storage quota (5 MB) exceeded")
+                    throw IllegalArgumentException("Extension storage quota (10 MB) exceeded")
                 }
                 total = nextTotal
                 val cv = ContentValues().apply { put("ext_id", extId); put("k", k); put("v", v) }
@@ -310,7 +310,8 @@ object Db {
         h.readableDatabase.rawQuery(sql, arrayOf(arg)).use { c ->
             val out = ArrayList<Entry>(c.count)
             while (c.moveToNext()) out.add(Entry(c.getLong(0), c.getString(1), c.getString(2) ?: "", c.getLong(3),
-                if (c.columnCount > 4) c.getString(4) else null))
+                if (c.columnCount > 4) c.getString(4) else null,
+                if (c.columnCount > 5) c.getInt(5) else 1))
             out
         }
 }

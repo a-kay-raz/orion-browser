@@ -546,6 +546,20 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
         footer.addView(btn(ok, true) { d.dismiss(); onOk() }, lp())
     }
 
+    /** Like [buttons], but OK runs before dismiss (JS prompt results must answer first). */
+    fun promptButtons(cancel: String, ok: String, onCancel: () -> Unit, onOk: () -> Unit) = apply {
+        footer.visibility = View.VISIBLE
+        fun btn(t: String, primary: Boolean, click: () -> Unit) = Kit.text(a, t, 15f, if (primary) col.onAccent else col.ink, Kit.BOLD).apply {
+            gravity = Gravity.CENTER
+            background = rounded(if (primary) col.accent else col.raised, a.dp(24f))
+            Kit.pressable(this)
+            setOnClickListener { Haptics.tap(it); click() }
+        }
+        val lp = { LinearLayout.LayoutParams(0, a.dp(48f).toInt(), 1f).apply { marginStart = a.dp(8f).toInt(); marginEnd = a.dp(8f).toInt() } }
+        footer.addView(btn(cancel, false) { d.dismiss(); onCancel() }, lp())
+        footer.addView(btn(ok, true) { onOk(); d.dismiss() }, lp())
+    }
+
     fun onDismiss(cb: () -> Unit) = apply { d.setOnDismissListener { cb() } }
 
     /** Springs up with a little overshoot, then its rows pop in one after another. */

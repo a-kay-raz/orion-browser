@@ -27,6 +27,9 @@ object ExtStoreParser {
         val fullName: String = "",
         val compatHint: String? = null, // "likely" | "partial" | "blocked"
         val compatRank: Int = 2,        // 0 = likely, 1 = partial, 2 = unknown, 3 = blocked
+        /** Stable store identity: "amo:<guid>" or the Chrome Web Store id. */
+        val storeId: String? = null,
+        val version: String = "",
     )
 
     data class ExtractResult(
@@ -77,7 +80,9 @@ object ExtStoreParser {
             val authors = o["authors"] as? List<*>
             val author = ((authors?.firstOrNull() as? Map<*, *>)?.get("name") as? String)?.trim().orEmpty()
             val users = (o["average_daily_users"] as? Number)?.toLong() ?: 0L
+            val guid = (o["guid"] as? String)?.trim().orEmpty()
             val curVer = o["current_version"] as? Map<*, *>
+            val version = (curVer?.get("version") as? String)?.trim().orEmpty()
             val fileObj = curVer?.get("file") as? Map<*, *>
             val xpiUrl = (fileObj?.get("url") as? String)?.trim()?.takeIf { it.startsWith("https://", true) }
             val (compatHint, compatRank) = classifyAmoFile(fileObj)
@@ -97,6 +102,8 @@ object ExtStoreParser {
                 installUrl = xpiUrl,
                 compatHint = compatHint,
                 compatRank = compatRank,
+                storeId = guid.takeIf(String::isNotEmpty)?.let { "amo:$it" },
+                version = version,
             )
         }
         // Most likely to work first, keeping AMO's user-count order inside each bucket.
@@ -166,6 +173,7 @@ object ExtStoreParser {
                 badge = "CRX",
                 pageUrl = "https://chromewebstore.google.com/$relHref",
                 installUrl = cwsCrxDownloadUrl(extId),
+                storeId = extId,
             )
         }
         return out

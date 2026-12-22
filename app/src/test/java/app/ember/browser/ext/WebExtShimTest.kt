@@ -69,7 +69,7 @@ class WebExtShimTest {
         assertTrue(shim.contains("fontSettings: _fontSettings"))
     }
 
-    @Test fun multiFileContentScriptsShareSingleScopeAndParseManifestSafely() {
+    @Test fun multiFileContentScriptsShareScopeWithPerFileTryAndParseManifestSafely() {
         val bundle = WebExtShim.buildContentScriptBundle(
             bridgeName = "__osiris_ext_multi",
             extId = "multi1",
@@ -91,8 +91,68 @@ class WebExtShimTest {
         assertFalse(bundle.contains("</script>"))
         val scriptSection = bundle.substringAfter("const _url = ")
         val entryTryCount = scriptSection.split("      try {\n").size - 1
-        assertTrue("Expected 1 shared try block for multi-file entry, got $entryTryCount", entryTryCount == 1)
-        assertTrue(bundle.contains("const sharedVar = 42\n;\nconsole.log(sharedVar);"))
+        assertTrue("Expected one try block per file, got $entryTryCount", entryTryCount == 2)
+        assertTrue(bundle.contains("const sharedVar = 42"))
+        assertTrue(bundle.contains("console.log(sharedVar);"))
+    }
+
+    @Test fun backgroundShimHasCacheStorageSwLifecycleAndAsyncWebRequest() {
+        val shim = WebExtShim.buildApiShim(
+            bridgeName = "__osirisWxPage",
+            extId = "bg456",
+            secret = "sec2",
+            manifestJson = """{"manifest_version":3,"name":"BgDemo2"}""",
+            locales = emptyMap(),
+            contextKind = "background",
+            includeFetchProxy = true,
+        )
+        assertTrue(shim.contains("globalThis.caches = {"))
+        assertTrue(shim.contains("osiris-caches"))
+        assertTrue(shim.contains("_swListeners"))
+        assertTrue(shim.contains("globalThis.registration = {"))
+        assertTrue(shim.contains("__osirisWebRequestPoll"))
+        assertTrue(shim.contains("__pending"))
+    }
+
+    @Test fun shimBuffersWakeEventsAndProxiesXhrAndContentFetch() {
+        val bg = WebExtShim.buildApiShim(
+            bridgeName = "__osirisWxPage",
+            extId = "bg789",
+            secret = "sec3",
+            manifestJson = """{"manifest_version":3,"name":"BgDemo3"}""",
+            locales = emptyMap(),
+            contextKind = "background",
+            includeFetchProxy = true,
+        )
+        assertTrue(bg.contains("const _onMessage = _makeEvent(true,"))
+        assertTrue(bg.contains("const _onAlarm = _makeEvent(true);"))
+        assertTrue(bg.contains("const _actionClicked = _makeEvent(true);"))
+        assertTrue(bg.contains("globalThis.XMLHttpRequest = _ProxyXHR;"))
+        assertTrue(bg.contains("hadListener: false"))
+
+        val bundle = WebExtShim.buildContentScriptBundle(
+            bridgeName = "__osiris_ext_q",
+            extId = "q1",
+            secret = "secQ",
+            manifestJson = """{"manifest_version":3,"name":"Q"}""",
+            locales = emptyMap(),
+            entries = listOf(
+                WebExtShim.ScriptEntry(
+                    matches = listOf("https://example.com/watch"),
+                    excludeMatches = emptyList(),
+                    allFrames = false,
+                    runAt = "document_idle",
+                    cssBodies = listOf("body { color: red; }"),
+                    jsBodies = listOf("console.log(1);"),
+                    cssOrigin = "user",
+                ),
+            ),
+            includeFetchProxy = true,
+        )
+        assertTrue(bundle.contains("const _uMatch = _u.split(/[?#]/)[0];"))
+        assertTrue(bundle.contains("r.test(_uMatch)"))
+        assertTrue(bundle.contains("_injectCss(\"body { color: red; }\", 'user');"))
+        assertTrue(bundle.contains("globalThis.XMLHttpRequest = _ProxyXHR;"))
     }
 
     private fun assertEqualsRegex(expected: String, actual: String) {

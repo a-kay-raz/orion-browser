@@ -212,6 +212,34 @@ class WebExtPkgTest {
         }
     }
 
+    @Test fun parsesStablePackageIdentity() {
+        val geckoZip = makeZip(mapOf(
+            "manifest.json" to """{"manifest_version":3,"name":"G","version":"1",
+              "browser_specific_settings":{"gecko":{"id":"g@example.org"}}}""",
+        ))
+        val keyZip = makeZip(mapOf(
+            "manifest.json" to """{"manifest_version":3,"name":"K","version":"1",
+              "key":"AQID"}""",
+        ))
+        val tmp1 = Files.createTempDirectory("osiris_gecko_id").toFile()
+        val tmp2 = Files.createTempDirectory("osiris_key_id").toFile()
+        try {
+            WebExtPkg.extractZip(geckoZip, tmp1)
+            val g = (WebExtPkg.parseAndValidate(tmp1) as WebExtPkg.ParseResult.Accepted).manifest
+            assertEquals("gecko:g@example.org", g.identityId)
+            val roundTrip = WebExtPkg.fromManifestJson(WebExtPkg.toManifestJson(g))
+            assertEquals("gecko:g@example.org", roundTrip?.identityId)
+
+            WebExtPkg.extractZip(keyZip, tmp2)
+            val k = (WebExtPkg.parseAndValidate(tmp2) as WebExtPkg.ParseResult.Accepted).manifest
+            assertTrue(k.identityId!!.startsWith("chrome:"))
+            assertEquals(39, k.identityId!!.length)
+        } finally {
+            tmp1.deleteRecursively()
+            tmp2.deleteRecursively()
+        }
+    }
+
     @Test fun isPackageNameDetectsAmoXpiAndCwsCrx() {
         assertTrue(WebExtPkg.isPackageName("https://addons.mozilla.org/firefox/downloads/file/123/darkreader-4.9.100.xpi?src=dp-btn-primary"))
         assertTrue(WebExtPkg.isPackageName("https://clients2.google.com/service/update2/crx?response=redirect&x=id%3Deimadpbcbfnmbkopoojfekhnkhdbieeh%26uc"))

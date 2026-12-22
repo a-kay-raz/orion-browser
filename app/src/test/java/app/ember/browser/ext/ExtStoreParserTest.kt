@@ -71,10 +71,11 @@ class ExtStoreParserTest {
                 {
                   "name": { "en-US": "Dark Reader" },
                   "summary": { "en-US": "Dark mode for every website." },
+                  "guid": "addon@darkreader.org",
                   "url": "https://addons.mozilla.org/en-US/firefox/addon/darkreader/",
                   "average_daily_users": 542000,
                   "authors": [{ "name": "Alexander Shutau" }],
-                  "current_version": { "file": { "url": "https://addons.mozilla.org/firefox/downloads/file/123/darkreader.xpi" } }
+                  "current_version": { "version": "4.9.100", "file": { "url": "https://addons.mozilla.org/firefox/downloads/file/123/darkreader.xpi" } }
                 }
               ]
             }
@@ -86,6 +87,8 @@ class ExtStoreParserTest {
         assertEquals("Alexander Shutau", items[0].author)
         assertEquals("542k users", items[0].meta)
         assertEquals("https://addons.mozilla.org/firefox/downloads/file/123/darkreader.xpi", items[0].installUrl)
+        assertEquals("amo:addon@darkreader.org", items[0].storeId)
+        assertEquals("4.9.100", items[0].version)
 
         val id = ExtStoreParser.extractCwsId("https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh?hl=en")
         assertEquals("eimadpbcbfnmbkopoojfekhnkhdbieeh", id)
@@ -147,6 +150,7 @@ class ExtStoreParserTest {
         assertEquals("Dark mode for every website.", items[0].description)
         assertEquals("https://chromewebstore.google.com/detail/dark-reader/eimadpbcbfnmbkopoojfekhnkhdbieeh", items[0].pageUrl)
         assertTrue(items[0].installUrl!!.contains("eimadpbcbfnmbkopoojfekhnkhdbieeh"))
+        assertEquals("eimadpbcbfnmbkopoojfekhnkhdbieeh", items[0].storeId)
 
         assertEquals("Pinterest Love & More", items[1].title)
         assertEquals("4.5 ★", items[1].meta)
