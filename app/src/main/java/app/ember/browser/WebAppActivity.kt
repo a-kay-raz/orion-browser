@@ -243,7 +243,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
                 openMenuSheet()
             }
         }
-        root.addView(menuChip, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.TOP or Gravity.END))
+        root.addView(menuChip, FrameLayout.LayoutParams(dp(36), dp(36), Gravity.BOTTOM or Gravity.END))
 
         // Stacked OAuth / window.open popup overlay (preserves window.opener + postMessage)
         popupOverlay = FrameLayout(this).apply {
@@ -322,8 +322,8 @@ class WebAppActivity : Activity(), Downloads.Ui {
         }
         swipe.requestLayout()
         (menuChip.layoutParams as FrameLayout.LayoutParams).apply {
-            topMargin = topClear + dp(10)
-            marginEnd = dp(10)
+            bottomMargin = insetBottom + dp(16)
+            marginEnd = dp(14)
         }
         menuChip.requestLayout()
         (popupOverlay.layoutParams as FrameLayout.LayoutParams).apply {
@@ -718,7 +718,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
                 mainWeb?.reload()
             }
         }
-        s.option("Remove app", "Delete from OSIRIS", R.drawable.ic_trash) {
+        s.option("Remove app", "Delete from OSIRIS", R.drawable.ic_trash, iconTint = 0xFFFF453A.toInt()) {
             Sheet(this, "Remove ${app.name}?", "Removes this app and disables its home-screen shortcut.")
                 .buttons("Cancel", "Remove") {
                     val remaining = WebApps.decodeJson(Prefs.webAppsJson).filter { it.id != app.id }

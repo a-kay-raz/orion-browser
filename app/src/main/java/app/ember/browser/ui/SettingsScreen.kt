@@ -123,6 +123,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_home, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
         toggle(R.drawable.ic_tabs, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
         row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
+        row(R.drawable.ic_globe, "Web apps", webAppsSummary()) { openWebApps() }
         row(R.drawable.ic_download, "Updates", if (Prefs.updateNotify) "Notify me" else "Off") { pickUpdates() }
 
         // about: the OSIRIS mark, then one quiet line
@@ -135,6 +136,65 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             setOnClickListener { Haptics.tap(it); Changelog.show(act) }
         }, LinearLayout.LayoutParams(-1, -2))
         scroll.post { scroll.scrollTo(0, y) }
+    }
+
+    private fun webAppsSummary(): String {
+        val count = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson).size
+        return if (count == 0) "None" else "$count installed"
+    }
+
+    private fun openWebApps() {
+        val apps = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson)
+        val spaces = app.ember.browser.Spaces.decodeJson(Prefs.spacesJson)
+        if (apps.isEmpty()) {
+            Sheet(act, "Web apps", "Open a website, hold the pill, and tap Add to Home.")
+                .buttons(null, "Done") {}
+                .show()
+            return
+        }
+        val s = Sheet(act, "Web apps", "${apps.size} installed")
+        for (wa in apps) {
+            val sp = app.ember.browser.Spaces.findSpace(wa.spaceId, spaces)
+            val host = runCatching { android.net.Uri.parse(wa.startUrl).host?.removePrefix("www.") }.getOrNull() ?: wa.startUrl
+            val sub = if (sp.isolated) "$host · ${sp.name} (isolated)" else if (sp.id != app.ember.browser.Spaces.DEFAULT_ID) "$host · ${sp.name}" else host
+            s.option(wa.name, sub, R.drawable.ic_globe) {
+                openWebAppActions(wa, sp)
+            }
+        }
+        s.buttons(null, "Done") {}
+        s.show()
+    }
+
+    private fun openWebAppActions(wa: app.ember.browser.WebApp, sp: app.ember.browser.Space) {
+        val sub = if (sp.isolated) "${sp.name} · Isolated cookies" else sp.name
+        Sheet(act, wa.name, sub)
+            .option("Open", "Launch in its own window", R.drawable.ic_external) {
+                val i = Intent(act, app.ember.browser.WebAppActivity::class.java).apply {
+                    action = app.ember.browser.WebApps.ACTION_OPEN
+                    data = android.net.Uri.parse("${app.ember.browser.WebApps.SCHEME_DATA}://${wa.id}")
+                    putExtra("pwa_id", wa.id)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+                }
+                act.startActivity(i)
+            }
+            .option("Pin to Home screen", "Place a shortcut on your launcher", R.drawable.ic_home) {
+                val bmp = app.ember.browser.WebViewSetup.loadIconBitmap(act, wa)
+                    ?: app.ember.browser.WebViewSetup.buildAdaptiveIcon(null, false, wa.name.take(1), wa.themeColor)
+                val pinned = app.ember.browser.WebViewSetup.pinShortcut(act, wa, bmp)
+                toast(if (pinned) "Added ${wa.name} to Home screen" else "Launcher couldn't pin shortcut")
+            }
+            .option("Remove app", "Delete and disable its shortcut", R.drawable.ic_trash, iconTint = 0xFFFF453A.toInt()) {
+                Sheet(act, "Remove ${wa.name}?", "Deletes this app from OSIRIS and disables its home-screen shortcut.")
+                    .buttons("Cancel", "Remove") {
+                        val remaining = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson).filter { it.id != wa.id }
+                        Prefs.webAppsJson = app.ember.browser.WebApps.encodeJson(remaining)
+                        app.ember.browser.WebViewSetup.deleteIconFile(act, wa.id, wa.iconPath)
+                        app.ember.browser.WebViewSetup.disableShortcut(act, wa.id)
+                        build()
+                        toast("Removed ${wa.name}")
+                    }.show()
+            }
+            .show()
     }
 
     private fun extSummary(): String {
