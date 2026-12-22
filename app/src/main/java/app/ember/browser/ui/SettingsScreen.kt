@@ -243,7 +243,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun toggle(icon: Int, title: String, value: Boolean, onChange: (Boolean) -> Unit) {
         val r = baseRow(icon, title)
-        val sw = OSwitch(this, value, Kit.sky()[1], c.raised)
+        val sw = OSwitch(this, value, c)
         sw.onChange = onChange
         r.addView(sw)
         r.setOnClickListener { sw.toggle() }

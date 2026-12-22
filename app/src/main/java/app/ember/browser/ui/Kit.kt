@@ -170,6 +170,20 @@ object Kit {
             }
         }
         val onAccent = if (luminance(accent) > 0.6) 0xFF111113.toInt() else 0xFFFFFFFF.toInt()
+        /**
+         * The one switch palette, every screen: ON is the sky colour the
+         * Settings switches already used (black ink on Paper), OFF a grey
+         * that stands off the card. Never [accent]/[raised]: accent is
+         * white in Glass (and graphite turns white in Black), so an accent
+         * track with the white knob was a plain white pill, and raised is
+         * near-white on the White theme's white card — off vanished there.
+         */
+        val switchOn = if (paper) 0xFF111111.toInt()
+            else skyAt(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))[1]
+        val switchOff = when {
+            incognito -> 0xFF4A3F63.toInt(); dark -> 0xFF3A3A3E.toInt()
+            paper -> 0xFFC9B48C.toInt(); else -> 0xFFC7C7CC.toInt()
+        }
     }
 
     fun luminance(c: Int) = (0.2126 * Color.red(c) + 0.7152 * Color.green(c) + 0.0722 * Color.blue(c)) / 255
@@ -250,8 +264,12 @@ object Kit {
     val EASE = PathInterpolator(0.2f, 0f, 0f, 1f)
 }
 
-/** One UI style switch: a pill track with a white knob that springs across. */
-class OSwitch(ctx: Context, on: Boolean, private val accent: Int, private val off: Int) : View(ctx) {
+/**
+ * One UI style switch: a pill track with a white knob that springs across.
+ * Colours come only from [Kit.Colors.switchOn]/[Kit.Colors.switchOff], so
+ * every switch in the app reads the same in every theme.
+ */
+class OSwitch(ctx: Context, on: Boolean, private val col: Kit.Colors) : View(ctx) {
     var checked = on; private set
     var onChange: ((Boolean) -> Unit)? = null
     private var pos = if (on) 1f else 0f
@@ -295,7 +313,7 @@ class OSwitch(ctx: Context, on: Boolean, private val accent: Int, private val of
 
     override fun onDraw(c: Canvas) {
         val h = height.toFloat(); val w = width.toFloat()
-        p.color = blend(off, accent, pos)
+        p.color = blend(col.switchOff, col.switchOn, pos)
         r.set(0f, 0f, w, h); c.drawRoundRect(r, h / 2, h / 2, p)
         val k = h - dp(6f)
         val x = dp(3f) + (w - k - dp(6f)) * pos
@@ -303,6 +321,12 @@ class OSwitch(ctx: Context, on: Boolean, private val accent: Int, private val of
         p.setShadowLayer(dp(2f), 0f, dp(0.5f), 0x33000000)
         c.drawOval(x, dp(3f), x + k, dp(3f) + k, p)
         p.clearShadowLayer()
+        // Hairline edge: the white knob stays readable on the light grey
+        // off track (White/Paper themes), not just by its shadow.
+        p.style = Paint.Style.STROKE; p.strokeWidth = dp(0.75f); p.color = 0x26000000
+        val e = p.strokeWidth / 2
+        c.drawOval(x + e, dp(3f) + e, x + k - e, dp(3f) + k - e, p)
+        p.style = Paint.Style.FILL
     }
 
     private fun blend(a: Int, b: Int, t: Float) = Color.argb(
@@ -502,7 +526,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
         if (sub != null) texts.addView(Kit.text(a, sub, 13f, col.soft),
             LinearLayout.LayoutParams(-2, -2).apply { topMargin = a.dp(3f).toInt() })
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
-        val sw = OSwitch(a, value, col.accent, col.raised).apply { this.onChange = onChange }
+        val sw = OSwitch(a, value, col).apply { this.onChange = onChange }
         row.addView(sw)
         row.setOnClickListener { sw.toggle() }
         body.addView(row)
