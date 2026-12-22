@@ -19,96 +19,66 @@ object Changelog {
     private data class Entry(val icon: Int, val title: String, val desc: String)
     private data class Section(val label: String, val entries: List<Entry>)
 
-    private const val SINCE = "v0.9.15"
+    private const val SINCE = "v0.9.16"
 
     private val sections = listOf(
         Section(
             "NEW",
             listOf(
                 Entry(
+                    R.drawable.ic_tabs,
+                    "Spaces (workspaces)",
+                    "Organize tabs into named, color-accented Spaces with a locked OSIRIS default, optional isolated ProfileStore sessions, a Space filter bar in History, and a swipe-up-and-hold Space fan.",
+                ),
+                Entry(
                     R.drawable.ic_globe,
-                    "Smart site-colored bottom strip",
-                    "The pill floats edge-to-edge on normal pages and big modals. Only when a compact site bar or chat input sits beneath it does a sleek 60dp strip appear in the site's color.",
-                ),
-                Entry(
-                    R.drawable.ic_phone,
-                    "User client switcher",
-                    "Pick browser presets or a custom User-Agent with Client Hints, plus more reliable desktop-mode and WhatsApp Web handling.",
-                ),
-                Entry(
-                    R.drawable.ic_extensions,
-                    "Extensions (Experimental)",
-                    "Added userscript, userstyle (Stylus & @-moz-document), and WebExtension support with a 6-store browser and compatibility ranking — tucked behind a clean \"Not Baked\" toggle until ready.",
+                    "Standalone Web Apps (PWAs)",
+                    "Install https:// sites to your Home screen with manifest parsing, adaptive safe-zone icons, separate Recents cards, Space-bound sessions, OAuth popup support, and a Settings → Web apps manager.",
                 ),
                 Entry(
                     R.drawable.ic_reader,
-                    "Theme-aware Reader view",
-                    "Reader mode now follows your Black, White, or Paper theme with unified serif headings and safer link filtering.",
-                ),
-                Entry(
-                    R.drawable.ic_extensions,
-                    "Removed WebExtension packages",
-                    "Chrome and Firefox WebExtension support (.xpi/.crx) has been removed; userscripts (.user.js) and userstyles (.user.css) remain. Existing WebExtension files stay on disk inactive.",
+                    "Built-in PDF & Markdown viewers",
+                    "Open PDFs inline with lazy PdfRenderer zoom and paging, and view .md files with a strict CSP and Black, White, or Paper theme parity — including from Android Open with.",
                 ),
             ),
         ),
         Section(
-            "DESIGN & GESTURES",
+            "MEDIA & UI POLISH",
             listOf(
                 Entry(
-                    R.drawable.ic_tabs,
-                    "One-hand Wallet & Peek",
-                    "Smoother pill-to-card stack animation, bottom Saved shelf with empty state, pin guard against accidental swipe-close, and a bottom-anchored Peek bar.",
-                ),
-                Entry(
-                    R.drawable.ic_palette,
-                    "Theme & contrast fixes",
-                    "Incognito now renders dark purple even in Paper mode, Downloads cards have a dark scrim for legible text, light-theme contrast is stronger, and borders use crisp 1dp strokes.",
+                    R.drawable.ic_play,
+                    "Background audio & seekbar",
+                    "Reliable background playback with wake lock, lock-screen artwork and waveform seekbar for all media, and smarter audio-vs-video Picture-in-Picture.",
                 ),
                 Entry(
                     R.drawable.ic_sparkles,
-                    "Better pill & bottom sheets",
-                    "Multi-line SSL & permission prompts queue instead of overwriting each other, HTTP auth uses the OSIRIS sheet, and sheets lift above the keyboard with drag-to-dismiss.",
+                    "Pill polish & loading fixes",
+                    "Deferred pill color cross-fade until first paint, Black-theme webpage flash fix, single dual-function nav chevron, ↙ suggestion insert arrow, debounced suggestions, and funky pill flashes.",
                 ),
                 Entry(
-                    R.drawable.ic_search,
-                    "Upgraded search & lists",
-                    "Clear button, keyboard search action, and empty-search states in Bookmarks & History, plus osiris-bookmarks.html export naming and accessibility improvements.",
+                    R.drawable.ic_phone,
+                    "Sticky desktop mode",
+                    "Canonical siteKey keeps desktop mode active across subdomains (while isolating multi-tenant hosts like *.vercel.app) and inherits desktop mode on new windows.",
                 ),
             ),
         ),
         Section(
-            "PRIVACY & SECURITY",
+            "SECURITY & LEAN CORE",
             listOf(
                 Entry(
+                    R.drawable.ic_extensions,
+                    "Leaner extension runtime",
+                    "Removed Tier 2 Chrome/Firefox WebExtensions (.xpi/.crx) to keep OSIRIS fast and focused on userscripts (.user.js) and userstyles (.user.css).",
+                ),
+                Entry(
                     R.drawable.ic_shield,
-                    "Stronger Incognito isolation",
-                    "Dedicated cookie profile, mode-scoped SSL exceptions, permissions, and extension session storage, with no history or preview leaks.",
+                    "Hardened redirects, SSL & intents",
+                    "Redirect-safe bounded fetchers (stripping cross-origin cookies and blocking HTTPS downgrades), cert-pinned SSL bypasses, confirmed PWA external-app launches, per-permission grants, and strict Markdown CSP.",
                 ),
                 Entry(
                     R.drawable.ic_lock,
-                    "Hardened browsing & updates",
-                    "Stricter URL, QR, and custom-search validation; HTTPS and signing-certificate checks in the updater; isolated extension bridges; and safer adblock/DNR rules.",
-                ),
-                Entry(
-                    R.drawable.ic_eye_off,
-                    "Smarter web scripts",
-                    "Paper mode preserves icon fonts, background media spoofing only activates while playing, and focus handling only applies during keyboard resizes.",
-                ),
-            ),
-        ),
-        Section(
-            "STABILITY & SIZE",
-            listOf(
-                Entry(
-                    R.drawable.ic_download,
-                    "Reliable downloads & media",
-                    "Safer Android 12–15 background media lifecycle, bounded memory readers to avoid OOM spikes, and cleaner failed-download handling.",
-                ),
-                Entry(
-                    R.drawable.ic_check,
-                    "Crash fixes & lighter APK",
-                    "Hardened Rust adblock JNI, WAL-safe database transactions, memory-bounded thumbnails, smoother FunkyText outlines, and ~876 KB smaller APK after removing duplicate Inter.ttf.",
+                    "Multi-touch & stability fixes",
+                    "Active-pointer tracking on the pill, Space fan detach cleanup, bounded PDF bitmaps and download/RPC limits, history(space_id, last) index, and owner-scoped multi-activity hooks.",
                 ),
             ),
         ),
@@ -139,13 +109,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "Major update · 32+ commits", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "Spaces, PWAs & viewers", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Faster, safer, cleaner — across browsing, gestures, privacy, and themes.", 13.5f, col.ink, Kit.MEDIUM, lines = 2).apply {
+            Kit.text(act, "Workspaces, standalone Web Apps, inline PDF/Markdown viewers, and tighter security.", 13.5f, col.ink, Kit.MEDIUM, lines = 2).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },

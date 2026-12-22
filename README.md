@@ -35,7 +35,8 @@ The pill sits in thumb reach and adapts to whatever you're doing: idle title, se
 | **Swipe down** | Save the current page to Read later (or search on Home) |
 | **Swipe left / right** | Switch to previous / next tab |
 | **Swipe up** | Open all tabs as a stacked card deck (**Wallet**) |
-| **Hold** | Quick actions: bookmark, share, reader, translate, text size, pin, PDF, shield, settings… |
+| **Swipe up & hold** | Open the **Space fan** — drag onto a Space orb to move the current tab or switch Spaces |
+| **Hold** | Quick actions: bookmark, share, reader, translate, text size, pin, PDF, add to Home, move space, shield, settings… |
 
 - The round **`+`** beside the pill opens a new tab; hold it for an **Incognito** tab.
 - The **`( )`** arcs on either side appear when neighboring tabs exist, tinted to each tab's color.
@@ -44,7 +45,10 @@ The pill sits in thumb reach and adapts to whatever you're doing: idle title, se
 ## Features
 
 ### Tabs, Navigation & Reading
-- **Wallet tab deck:** Stacked cards tinted by each site's color, with smooth pill-to-card animation, pull-to-spread, swipe-to-close, long-press drag reorder, gather/close-all, tab pinning (swipe-protected), and a dedicated **Saved** read-later shelf.
+- **Wallet tab deck:** Stacked cards tinted by each site's color, with smooth pill-to-card animation, pull-to-spread, swipe-to-close, long-press drag reorder, Space-scoped close-all, tab pinning (swipe-protected), and a dedicated **Saved** read-later shelf.
+- **Spaces (workspaces):** Organize tabs into named, color-accented Spaces with a locked **OSIRIS** default, optional per-Space cookie/session isolation (`ProfileStore`), a Space filter bar in History, and the swipe-up-and-hold Space fan.
+- **Standalone Web Apps (PWAs):** Install `https://` sites to your Home screen with Web App Manifest parsing, adaptive safe-zone icons, separate Recents cards, Space-bound sessions, OAuth popup support, and a **Settings → Web apps** manager (launch, re-pin, inline two-tap delete).
+- **Built-in PDF & Markdown viewers:** Open PDFs inline via `PdfRenderer` (lazy zoom & paging) and view `.md` files safely with a strict CSP and Black, White, or Paper theme parity — including from Android **Open with**.
 - **Peek link previews:** Preview links in a bottom-anchored floating sheet with one-tap open in tab, open in Incognito, share, and drag-to-dismiss.
 - **Smart tab sleeping:** Idle tabs sleep to save RAM and restore with back/forward history intact.
 - **Three crafted themes:** **Black**, **White**, and **Paper** (textured grain, vignette, and serif book typography), plus optional **Dark pages** and **Full screen** modes.
@@ -118,17 +122,24 @@ orionKeyPassword=...
 ```text
 app/src/main/java/app/ember/browser/
   BrowserActivity.kt     tabs, WebView lifecycle, gestures, bottom strip, updates
+  WebAppActivity.kt      standalone chromeless PWA host (own Recents task)
+  WebViewSetup.kt        shared WebView hardening, redirect-safe fetchers & icons
+  Spaces.kt              workspaces model, profile scoping & JSON persistence
+  WebApps.kt             PWA manifest parser, scope matcher & icon selection
+  Markdown.kt            strict-CSP Markdown-to-HTML renderer
   UserClient.kt          browser presets, custom User-Agent & Client Hints
   Downloads.kt           download manager, notifications & safe file naming
-  MediaService.kt        background playback & Picture-in-Picture controls
+  MediaService.kt        background playback, seekbar & Picture-in-Picture
   Updater.kt             GitHub Releases checker, digest & cert verifier
   adblock/               JNI bridge to adblock-rust
   data/                  SQLite DB (WAL), bookmarks, history & preferences
   ext/                   experimental userscript & userstyle runtime
   ui/
     Island.kt            the bottom pill and all its morphing faces
-    Wallet.kt            stacked tab cards, pinning & saved shelf
+    SpaceFanOverlay.kt   swipe-up-and-hold Space orb fan
+    Wallet.kt            stacked tab cards, pinning, Spaces & saved shelf
     Peek.kt              floating link preview sheet
+    PdfViewer.kt         inline PdfRenderer viewer with zoom & paging
     Changelog.kt         categorized "What's new" update sheet
     ExtStoreScreen.kt    4-store extension browser & Not Baked gate
     SettingsScreen.kt    grouped One UI-style settings
