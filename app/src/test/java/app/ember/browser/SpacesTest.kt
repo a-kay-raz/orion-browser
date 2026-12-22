@@ -109,7 +109,7 @@ class SpacesTest {
     }
 
     @Test fun spaceFanModeAndReleaseOutcomes() {
-        assertEquals(SpaceFanMath.FanMode.MOVE, SpaceFanMath.fanModeFor(isHome = false, isInternal = false, incognito = false))
+        assertEquals(SpaceFanMath.FanMode.SWITCH, SpaceFanMath.fanModeFor(isHome = false, isInternal = false, incognito = false))
         assertEquals(SpaceFanMath.FanMode.SWITCH, SpaceFanMath.fanModeFor(isHome = true, isInternal = false, incognito = false))
         assertEquals(SpaceFanMath.FanMode.SWITCH, SpaceFanMath.fanModeFor(isHome = false, isInternal = true, incognito = false))
         assertEquals(SpaceFanMath.FanMode.SWITCH, SpaceFanMath.fanModeFor(isHome = false, isInternal = false, incognito = true))

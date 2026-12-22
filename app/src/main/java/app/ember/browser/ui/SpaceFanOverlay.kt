@@ -36,7 +36,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
     private var spaces: List<Space> = emptyList()
     private var createOnly: Boolean = false
     private var currentSpaceId: String = ""
-    private var mode: FanMode = FanMode.MOVE
+    private var mode: FanMode = FanMode.SWITCH
     private var orbViews: List<FrameLayout> = emptyList()
     private var orbCenters: List<SpaceFanMath.OrbCenter> = emptyList()
     private var hoveredIdx: Int = -1

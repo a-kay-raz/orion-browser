@@ -284,8 +284,7 @@ object SpaceFanMath {
     enum class FanAction { MOVE, SWITCH, CANCEL, OPEN_WALLET, CREATE_SPACE }
     data class OrbCenter(val x: Float, val y: Float)
 
-    fun fanModeFor(isHome: Boolean, isInternal: Boolean, incognito: Boolean): FanMode =
-        if (isHome || isInternal || incognito) FanMode.SWITCH else FanMode.MOVE
+    fun fanModeFor(isHome: Boolean, isInternal: Boolean, incognito: Boolean): FanMode = FanMode.SWITCH
 
     /**
      * Lay out [count] orbs above [anchorBottomY]. Uses a gentle single arc for <= 6 orbs,
