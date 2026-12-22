@@ -396,7 +396,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val checked = booleanArrayOf(true, false, true)
         Sheet(act, "Clear browsing data", "Open and saved tabs, bookmarks and settings stay")
             .check("History", checked[0]) { checked[0] = it }
-            .check("Cookies & site data", checked[1]) { checked[1] = it }
+            .check("Cookies & site data", checked[1], "You will be signed out of websites") { checked[1] = it }
             .check("Cache", checked[2]) { checked[2] = it }
             .buttons("Cancel", "Clear") {
                 if (checked[0]) Thread { Db.clearHistory() }.start()

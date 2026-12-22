@@ -163,6 +163,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private data class PendingGeo(val origin: String, val host: String, val incognito: Boolean, val cb: GeolocationPermissions.Callback)
 
+    // Login cookies must reach disk promptly: CookieManager only wrote them on
+    // onPause, so a kill/crash/update straight from the foreground lost the
+    // session set since the last pause and the account looked auto-logged-out.
+    private val cookieFlush = Runnable { flushCookies() }
+
     private var insetTop = 0
     private var insetBottom = 0
     private var insetNav = 0
@@ -463,18 +468,58 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         current?.takeIf { it.isHome }?.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
     }
 
+    /** The CookieManager that owns [incognito] tabs' cookies (own profile when supported). */
+    private fun cookieManagerForTab(incognito: Boolean): CookieManager =
+        if (incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching { ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+                ?: CookieManager.getInstance()
+        } else CookieManager.getInstance()
+
+    /**
+     * Identity-provider sites whose embedded login/rotation frames (accounts.google.com
+     * inside google/youtube, GitHub/Microsoft/Apple sign-in) need third-party cookies to
+     * keep the session alive — Chrome makes the same exception while blocking trackers.
+     * WebView has no per-origin exception, only per-WebView, so the top page's host decides.
+     */
+    private fun identityHost(host: String?): Boolean {
+        val h = host?.lowercase() ?: return false
+        return h == "github.com" || h.endsWith(".github.com") ||
+            h == "youtube.com" || h.endsWith(".youtube.com") || h == "youtu.be" ||
+            h.startsWith("google.") || ".google." in h ||
+            h == "login.microsoftonline.com" || h == "appleid.apple.com"
+    }
+
+    /** First-party cookies always accepted (explicitly: a login must never depend on a
+     *  default nobody set); third-party follow the setting, identity hosts excepted. */
+    private fun applyCookiePolicy(w: WebView, incognito: Boolean, host: String?) {
+        val cm = cookieManagerForTab(incognito)
+        cm.setAcceptCookie(true)
+        cm.setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies || identityHost(host))
+    }
+
+    /** Write cookies to disk now (default profile, plus incognito only if in use —
+     *  flushing must not create the incognito profile just to write nothing). */
+    private fun flushCookies() {
+        main.removeCallbacks(cookieFlush)
+        runCatching { CookieManager.getInstance().flush() }
+        if (tabs.any { it.incognito } && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+            runCatching { ProfileStore.getInstance().getProfile(INCOGNITO_PROFILE)?.cookieManager?.flush() }
+        }
+    }
+
+    /** A finished page (login redirect landing, SPA route change) may have just set the
+     *  session cookie: flush shortly after, coalesced, instead of waiting for onPause. */
+    private fun scheduleCookieFlush() {
+        main.removeCallbacks(cookieFlush)
+        main.postDelayed(cookieFlush, 2000)
+    }
+
     private fun refreshFromSettings() {
         // Settings is an internal tab, so onResume never fires for its toggles: this runs
         // when leaving that tab too, and must reach tabs that already exist.
         tabs.forEach { tab -> tab.webView?.let { w ->
             applyDarkPages(w)  // re-registers the document-start handler and toggles the live page
-            // Incognito tabs live on their own profile's CookieManager; the default
-            // one never reaches them, so the toggle used to skip incognito tabs.
-            val cm = if (tab.incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
-                    ?: CookieManager.getInstance()
-            } else CookieManager.getInstance()
-            cm.setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
+            applyCookiePolicy(w, tab.incognito, tab.host)
         } }
         // Shrink switched off while the pill was shrunk: onPageScroll returns early
         // with the setting off, so nothing would ever unshrink it.
@@ -502,10 +547,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         current?.let { captureThumb(it) }
         saveTabs(sync = true)
         val blocked = sessionBlocked.getAndSet(0); if (blocked > 0) Prefs.totalBlocked += blocked
-        CookieManager.getInstance().flush()
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager.flush() }
-        }
+        flushCookies()
     }
 
     // In the background (screen off, another app), playing media is held: the page can't pause it
@@ -515,10 +557,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (on && (!Prefs.mediaPopup || !mediaPlaying)) return
         w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h']($on)", null)
     }
-    override fun onStop() { super.onStop(); holdMedia(true) }
+    override fun onStop() { super.onStop(); flushCookies(); holdMedia(true) }
     override fun onStart() { super.onStart(); holdMedia(false) }
 
     override fun onDestroy() {
+        flushCookies()  // before the WebViews go: a recreate/update must not lose a login
         if (Adblock.onEngineChanged != null) Adblock.onEngineChanged = null
         app.ember.browser.ext.Extensions.onDocStartStorageChanged = null
         app.ember.browser.ext.Extensions.onOpenTabRequest = null
@@ -1928,13 +1971,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.setOnLongClickListener { onLongPress(t, w) }
         w.setFindListener { active, count, done -> if (done) island.setFindCount(if (count == 0) "0/0" else "${active + 1}/$count") }
         w.setOnScrollChangeListener { _, _, y, _, oldY -> onPageScroll(t, w, y, oldY) }
-        val cm = if (t.incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-            runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
-                ?: CookieManager.getInstance()
-        } else {
-            CookieManager.getInstance()
-        }
-        cm.setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
+        applyCookiePolicy(w, t.incognito, t.host)
         w.setBackgroundColor(Kit.Colors(this).bg)
         t.webView = w
         val saved = t.saved
@@ -2791,6 +2828,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageStarted(view: WebView, url: String, favicon: Bitmap?) {
+            // Third-party policy follows the top page: an identity site's embedded
+            // login frame must work even while tracker cookies stay blocked elsewhere.
+            applyCookiePolicy(view, t.incognito, Uri.parse(url).host)
             val sameHost = Uri.parse(url).host == t.host
             t.url = url; t.pageUrl = url; t.mainNavUrl = url
             // Persist the new address now: doUpdateVisitedHistory compares against
@@ -2867,6 +2907,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     }
                 }, 700)
             }
+            if (url.startsWith("http")) scheduleCookieFlush()
             t.title = view.title ?: ""
             // title (and final URL after redirects) into the saved session too
             if (!t.incognito && t in tabs) saveTabs()
@@ -2908,6 +2949,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val changed = url != t.url
             t.url = url; t.pageUrl = url
             if (changed && url.startsWith("http")) {
+                scheduleCookieFlush()  // SPA login (no full load) sets its cookie here
                 app.ember.browser.ext.Extensions.onHistoryStateUpdated(t, url)
             }
             if (changed && !t.incognito) saveTabs()
@@ -3417,6 +3459,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             settings.useWideViewPort = false
             settings.loadWithOverviewMode = false
             settings.textZoom = 100
+            applyCookiePolicy(this, incog, current?.host)
         }
         if (WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) {
             val listener = app.ember.browser.ext.Extensions.makeExtensionPageListener(ext, incog, popupTabId)
