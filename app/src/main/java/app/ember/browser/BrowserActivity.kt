@@ -483,10 +483,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      */
     private fun identityHost(host: String?): Boolean {
         val h = host?.lowercase() ?: return false
-        return h == "github.com" || h.endsWith(".github.com") ||
+        // "google" must be the registrable label (google.com, accounts.google.co.in) —
+        // a plain substring check also excepted lookalikes like google.evil.example.
+        val labels = h.split('.')
+        val google = labels.size >= 2 && (labels[labels.size - 2] == "google" ||
+            (labels.size >= 3 && labels[labels.size - 3] == "google" &&
+                labels[labels.size - 2] in setOf("co", "com", "org", "net", "ac", "gov", "edu")))
+        return google ||
+            h == "github.com" || h.endsWith(".github.com") ||
             h == "youtube.com" || h.endsWith(".youtube.com") || h == "youtu.be" ||
-            h.startsWith("google.") || ".google." in h ||
-            h == "login.microsoftonline.com" || h == "appleid.apple.com"
+            h.endsWith(".microsoftonline.com") || h == "login.microsoft.com" ||
+            h == "login.live.com" || h == "account.live.com" || h == "account.microsoft.com" ||
+            h == "appleid.apple.com"
     }
 
     /** First-party cookies always accepted (explicitly: a login must never depend on a
@@ -2744,7 +2752,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
             val uri = req.url
-            if (req.isForMainFrame) t.mainNavUrl = uri.toString()
+            if (req.isForMainFrame) {
+                t.mainNavUrl = uri.toString()
+                // Redirect hops reach here but may not re-fire onPageStarted: without
+                // this, a chain landing on an identity host (site -> accounts.google.com)
+                // kept the first host's blocked policy and its session-rotation frame
+                // stayed blocked — the "logged out after some days" path.
+                applyCookiePolicy(view, t.incognito, uri.host)
+            }
             // A genuine tap/link navigation cancels the back-bounce window below: result
             // links often arrive via a redirect (google.com/goto?...), whose second request
             // has no gesture flag — without this, tapping a result within 2.5s of Back was
@@ -2907,7 +2922,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     }
                 }, 700)
             }
-            if (url.startsWith("http")) scheduleCookieFlush()
+            if (url.startsWith("http")) {
+                // Final landing host after any redirect chain decides the policy for
+                // the frames this page is about to keep alive (session rotation).
+                applyCookiePolicy(view, t.incognito, Uri.parse(url).host)
+                scheduleCookieFlush()
+            }
             t.title = view.title ?: ""
             // title (and final URL after redirects) into the saved session too
             if (!t.incognito && t in tabs) saveTabs()
@@ -2949,6 +2969,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val changed = url != t.url
             t.url = url; t.pageUrl = url
             if (changed && url.startsWith("http")) {
+                applyCookiePolicy(view, t.incognito, Uri.parse(url).host)  // SPA route: no onPageStarted
                 scheduleCookieFlush()  // SPA login (no full load) sets its cookie here
                 app.ember.browser.ext.Extensions.onHistoryStateUpdated(t, url)
             }
