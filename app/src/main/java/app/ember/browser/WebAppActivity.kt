@@ -12,6 +12,8 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
+import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.Uri
 import android.net.http.SslError
 import android.os.Build
@@ -19,10 +21,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.view.WindowInsets
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
 import android.webkit.GeolocationPermissions
 import android.webkit.JavascriptInterface
 import android.webkit.PermissionRequest
@@ -35,6 +41,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.LinearLayout
@@ -79,6 +86,10 @@ class WebAppActivity : Activity(), Downloads.Ui {
     private lateinit var popupHost: FrameLayout
     private lateinit var fullscreen: FrameLayout
     private lateinit var toastBar: TextView
+    private lateinit var splashOverlay: FrameLayout
+    private lateinit var findBar: LinearLayout
+    private lateinit var findInput: EditText
+    private lateinit var findCount: TextView
     private lateinit var downloads: Downloads
 
     private val main = Handler(Looper.getMainLooper())
@@ -102,10 +113,13 @@ class WebAppActivity : Activity(), Downloads.Ui {
     private var mediaRate = 1f
     private var cachedIconBmp: Bitmap? = null
     private var inScope = true
+    private var splashDismissed = false
     private var insetTop = 0
     private var insetBottom = 0
+    private var insetIme = 0
     private val fadeChip = Runnable { menuChip.animate().alpha(0.25f).setDuration(320).start() }
     private val hideToast = Runnable { toastBar.animate().alpha(0f).setDuration(220).withEndAction { toastBar.visibility = View.GONE }.start() }
+    private val splashTimeout = Runnable { dismissSplash() }
     private val engineListener: () -> Unit = {
         WebViewSetup.refreshScriptlets(listOfNotNull(mainWeb, popupWeb), docStartScripts, scriptletHandles)
     }
@@ -138,9 +152,11 @@ class WebAppActivity : Activity(), Downloads.Ui {
         mainWeb = w
         webHost.addView(w, FrameLayout.LayoutParams(-1, -1))
         applyDesktop(tab, Prefs.isDesktopFor(tab.host), tab.host)
+        updateCacheMode(w)
         w.loadUrl(app.startUrl)
         updateScopeChrome(app.startUrl)
         scheduleChipFade()
+        main.postDelayed(splashTimeout, 1800L)
     }
 
     override fun onNewIntent(intent: Intent) {
@@ -191,11 +207,15 @@ class WebAppActivity : Activity(), Downloads.Ui {
 
     private fun buildUi() {
         val col = Kit.Colors(this)
-        root = FrameLayout(this).apply { background = col.background() }
+        val splashBg = WebApps.resolveSplashColor(app, col.bg)
+        val splashInk = if (Kit.luminance(splashBg) > 0.65) 0xFF111113.toInt() else Color.WHITE
+        root = FrameLayout(this).apply { setBackgroundColor(splashBg) }
         webHost = FrameLayout(this)
         swipe = SwipeRefreshLayout(this).apply {
             setColorSchemeColors(app.themeColor)
-            setOnRefreshListener { mainWeb?.reload() ?: run { isRefreshing = false } }
+            setOnRefreshListener {
+                mainWeb?.let { updateCacheMode(it); it.reload() } ?: run { isRefreshing = false }
+            }
             setOnChildScrollUpCallback { _, _ -> (mainWeb?.scrollY ?: 0) > 0 || !tab.atTop }
             addView(webHost, FrameLayout.LayoutParams(-1, -1))
         }
@@ -291,6 +311,97 @@ class WebAppActivity : Activity(), Downloads.Ui {
         }
         root.addView(toastBar, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
 
+        // Compact Find-in-page bar (lifted above bottom inset / IME)
+        findBar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            elevation = dp(12).toFloat()
+            background = GradientDrawable().apply {
+                cornerRadius = dp(999).toFloat()
+                setColor(col.card)
+                setStroke(dp(1), col.line)
+            }
+            setPadding(dp(14), dp(6), dp(6), dp(6))
+
+            findInput = EditText(this@WebAppActivity).apply {
+                hint = "Find in page…"
+                setTextColor(col.ink)
+                setHintTextColor(col.soft)
+                background = null
+                isSingleLine = true
+                textSize = 14f
+                imeOptions = EditorInfo.IME_ACTION_SEARCH
+                setOnEditorActionListener { _, id, _ ->
+                    if (id == EditorInfo.IME_ACTION_SEARCH) {
+                        mainWeb?.findNext(true)
+                        true
+                    } else false
+                }
+                addTextChangedListener(object : TextWatcher {
+                    override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) {}
+                    override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) {}
+                    override fun afterTextChanged(s: Editable?) {
+                        val q = s?.toString().orEmpty()
+                        if (q.isEmpty()) {
+                            mainWeb?.clearMatches()
+                            findCount.text = ""
+                        } else {
+                            mainWeb?.findAllAsync(q)
+                        }
+                    }
+                })
+            }
+            addView(findInput, LinearLayout.LayoutParams(0, -2, 1f))
+            findCount = Kit.text(this@WebAppActivity, "", 12f, col.soft, Kit.BOLD).apply {
+                setPadding(dp(6), 0, dp(4), 0)
+            }
+            addView(findCount)
+            addView(findIconBtn(R.drawable.ic_chevron_down, 180f, col, "Previous match") { mainWeb?.findNext(false) })
+            addView(findIconBtn(R.drawable.ic_chevron_down, 0f, col, "Next match") { mainWeb?.findNext(true) })
+            addView(findIconBtn(R.drawable.ic_close, 0f, col, "Close find") { closeFind() })
+        }
+        root.addView(findBar, FrameLayout.LayoutParams(-1, dp(46), Gravity.BOTTOM).apply {
+            marginStart = dp(12); marginEnd = dp(12)
+        })
+
+        // Instant branded splash overlay (cached adaptive icon + app name on background_color)
+        splashOverlay = FrameLayout(this).apply {
+            setBackgroundColor(splashBg)
+            elevation = dp(18).toFloat()
+            isClickable = true
+            isFocusable = true
+            val center = LinearLayout(this@WebAppActivity).apply {
+                orientation = LinearLayout.VERTICAL
+                gravity = Gravity.CENTER
+            }
+            val iconHolder: View = if (cachedIconBmp != null) {
+                ImageView(this@WebAppActivity).apply {
+                    setImageBitmap(cachedIconBmp)
+                    background = GradientDrawable().apply { cornerRadius = dp(22).toFloat() }
+                    clipToOutline = true
+                }
+            } else {
+                FrameLayout(this@WebAppActivity).apply {
+                    background = GradientDrawable().apply {
+                        cornerRadius = dp(22).toFloat()
+                        setColor((app.themeColor or 0xFF000000.toInt()))
+                    }
+                    addView(Kit.text(this@WebAppActivity, app.name.firstOrNull()?.uppercaseChar()?.toString() ?: "A", 32f, Color.WHITE, Kit.FUNKY),
+                        FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+                }
+            }
+            center.addView(iconHolder, LinearLayout.LayoutParams(dp(84), dp(84)))
+            center.addView(
+                Kit.text(this@WebAppActivity, app.name, 18f, splashInk, Kit.FUNKY, lines = 1).apply {
+                    gravity = Gravity.CENTER
+                    setPadding(dp(24), dp(14), dp(24), 0)
+                },
+            )
+            addView(center, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        }
+        root.addView(splashOverlay, FrameLayout.LayoutParams(-1, -1))
+
         fullscreen = FrameLayout(this).apply {
             visibility = View.GONE
             elevation = dp(20).toFloat()
@@ -302,17 +413,19 @@ class WebAppActivity : Activity(), Downloads.Ui {
         root.setOnApplyWindowInsetsListener { _, ins ->
             if (Build.VERSION.SDK_INT >= 30) {
                 val bars = ins.getInsets(WindowInsets.Type.systemBars() or WindowInsets.Type.displayCutout())
-                insetTop = bars.top; insetBottom = bars.bottom
+                val ime = ins.getInsets(WindowInsets.Type.ime())
+                insetTop = bars.top; insetBottom = bars.bottom; insetIme = ime.bottom
             } else {
                 @Suppress("DEPRECATION")
                 insetTop = ins.systemWindowInsetTop
                 @Suppress("DEPRECATION")
                 insetBottom = ins.systemWindowInsetBottom
+                insetIme = 0
             }
             applyLayoutInsets()
             ins
         }
-        applySystemBars(app.themeColor)
+        applySystemBars(if (splashDismissed) app.themeColor else splashBg)
     }
 
     private fun applyLayoutInsets() {
@@ -335,9 +448,68 @@ class WebAppActivity : Activity(), Downloads.Ui {
         }
         popupOverlay.requestLayout()
         (toastBar.layoutParams as FrameLayout.LayoutParams).apply {
-            bottomMargin = insetBottom + dp(20)
+            bottomMargin = maxOf(insetBottom, insetIme) + dp(if (findBar.visibility == View.VISIBLE) 74 else 20)
         }
         toastBar.requestLayout()
+        (findBar.layoutParams as FrameLayout.LayoutParams).apply {
+            bottomMargin = maxOf(insetBottom, insetIme) + dp(12)
+        }
+        findBar.requestLayout()
+    }
+
+    private fun findIconBtn(iconRes: Int, rotationDeg: Float, col: Kit.Colors, desc: String, onClick: () -> Unit): ImageView =
+        ImageView(this).apply {
+            setImageResource(iconRes)
+            rotation = rotationDeg
+            setColorFilter(col.ink)
+            contentDescription = desc
+            setPadding(dp(7), dp(7), dp(7), dp(7))
+            Kit.pressable(this)
+            setOnClickListener { Haptics.tap(it); onClick() }
+            layoutParams = LinearLayout.LayoutParams(dp(34), dp(34))
+        }
+
+    private fun openFind() {
+        findBar.visibility = View.VISIBLE
+        menuChip.visibility = View.GONE
+        applyLayoutInsets()
+        findInput.requestFocus()
+        getSystemService(InputMethodManager::class.java)?.showSoftInput(findInput, InputMethodManager.SHOW_IMPLICIT)
+        val q = findInput.text?.toString().orEmpty()
+        if (q.isNotEmpty()) mainWeb?.findAllAsync(q)
+    }
+
+    private fun closeFind() {
+        if (findBar.visibility != View.VISIBLE) return
+        findBar.visibility = View.GONE
+        mainWeb?.clearMatches()
+        findCount.text = ""
+        getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(findInput.windowToken, 0)
+        findInput.clearFocus()
+        if (inScope && customView == null) menuChip.visibility = View.VISIBLE
+        applyLayoutInsets()
+    }
+
+    private fun isOnline(): Boolean {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return true
+        val net = cm.activeNetwork ?: return false
+        val caps = cm.getNetworkCapabilities(net) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+    }
+
+    private fun updateCacheMode(w: WebView) {
+        w.settings.cacheMode = if (isOnline()) WebSettings.LOAD_DEFAULT else WebSettings.LOAD_CACHE_ELSE_NETWORK
+    }
+
+    private fun dismissSplash() {
+        if (splashDismissed || !::splashOverlay.isInitialized) return
+        splashDismissed = true
+        main.removeCallbacks(splashTimeout)
+        applySystemBars(if (inScope) app.themeColor else Kit.Colors(this).card)
+        splashOverlay.animate().alpha(0f).setDuration(240).withEndAction {
+            splashOverlay.visibility = View.GONE
+            root.setBackgroundColor(Kit.Colors(this).bg)
+        }.start()
     }
 
     private fun applySystemBars(bgColor: Int) {
@@ -442,6 +614,11 @@ class WebAppActivity : Activity(), Downloads.Ui {
         w.setDownloadListener { url, ua, cd, mime, _ ->
             downloads.start(w, url, ua, cd, mime, false, profileName = profileName) {}
         }
+        if (!isPopup) {
+            w.setFindListener { activeIdx, count, _ ->
+                findCount.text = if (count > 0) "${activeIdx + 1}/$count" else "0/0"
+            }
+        }
         w.webViewClient = AppClient(targetTab, isPopup)
         w.webChromeClient = AppChrome(targetTab, isPopup)
         targetTab.webView = w
@@ -509,6 +686,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
 
         override fun onPageCommitVisible(view: WebView, url: String) {
             view.setBackgroundColor(WebViewSetup.webBackgroundColor(this@WebAppActivity, url, false, committed = true))
+            if (!isPopup) main.postDelayed({ dismissSplash() }, 80L)
             if (!docStartScripts) {
                 view.evaluateJavascript(PageScripts.main, null)
                 if (Palette.theme == Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
@@ -718,7 +896,8 @@ class WebAppActivity : Activity(), Downloads.Ui {
         val curUrl = mainWeb?.url ?: app.startUrl
         val host = runCatching { Uri.parse(curUrl).host }.getOrNull()
         val s = Sheet(this, app.name, host?.removePrefix("www.") ?: curUrl)
-        s.option("Reload", null, R.drawable.ic_reload) { mainWeb?.reload() }
+        s.option("Reload", null, R.drawable.ic_reload) { mainWeb?.let { updateCacheMode(it); it.reload() } }
+        s.option("Find in page", null, R.drawable.ic_find) { openFind() }
         s.option("Copy link", null, R.drawable.ic_copy) {
             val clean = UrlUtil.clean(curUrl)
             getSystemService(ClipboardManager::class.java)?.setPrimaryClip(ClipData.newPlainText("URL", clean))
@@ -782,6 +961,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
         when {
             customView != null -> exitFullscreen()
             popupWeb != null -> closePopup()
+            findBar.visibility == View.VISIBLE -> closeFind()
             mainWeb?.canGoBack() == true -> mainWeb?.goBack()
             else -> moveTaskToBack(true)
         }
@@ -818,7 +998,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
 
     override fun onResume() {
         super.onResume()
-        mainWeb?.onResume()
+        mainWeb?.let { updateCacheMode(it); it.onResume() }
         mainWeb?.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h'](false)", null)
     }
 

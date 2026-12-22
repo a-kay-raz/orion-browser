@@ -33,12 +33,12 @@ object Changelog {
                 Entry(
                     R.drawable.ic_globe,
                     "Standalone Web Apps (PWAs)",
-                    "Install https:// sites to your Home screen with manifest parsing, adaptive safe-zone icons, separate Recents cards, Space-bound sessions, OAuth popup support, and a Settings → Web apps manager.",
+                    "Install https:// sites to your Home screen with manifest parsing, branded splash overlay, offline cache fallback, Find in page, adaptive safe-zone icons, separate Recents cards, Space-bound sessions, OAuth popups, and a Settings → Web apps manager.",
                 ),
                 Entry(
                     R.drawable.ic_reader,
                     "Built-in PDF & Markdown viewers",
-                    "Open PDFs inline with lazy PdfRenderer zoom and paging, and view .md files with a strict CSP and Black, White, or Paper theme parity — including from Android Open with.",
+                    "Open PDFs inline with lazy PdfRenderer zoom, go-to-page, and Android 15+ text search, and view .md files with a strict CSP and Black, White, or Paper theme parity — including from Android Open with.",
                 ),
             ),
         ),

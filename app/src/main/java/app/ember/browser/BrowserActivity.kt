@@ -236,7 +236,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         swipe.setOnRefreshListener { current?.webView?.reload() ?: run { swipe.isRefreshing = false } }
         swipe.setOnChildScrollUpCallback { _, _ ->
             val t = current
-            t == null || (t.webView?.scrollY ?: 0) > 0 || !t.atTop
+            t == null || t.isHome || t.internal != null || t.pdfFile != null || t.pdfUri != null ||
+                (t.webView?.scrollY ?: 0) > 0 || !t.atTop
         }
         setupInsets()
 
@@ -606,7 +607,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setTabCount(curSpaceTabs.size)
         val activeSp = spaceById(t.spaceId)
         island.setSpaceColor(if (activeSp.id != Spaces.DEFAULT_ID) activeSp.color else null)
-        swipe.isEnabled = !t.isHome && t.internal == null
+        val isPdf = t.pdfFile != null || t.pdfUri != null
+        swipe.isEnabled = !t.isHome && t.internal == null && !isPdf
         if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
         else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
@@ -1439,6 +1441,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.onResume()
         island.setReading(false)
         swipe.isRefreshing = false
+        swipe.isEnabled = false
         if (island.face == Face.FIND || island.face == Face.SHIELD || island.face == Face.ACTIONS) island.rest()
         updateIsland()
         updateLift()
@@ -2469,6 +2472,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 startUrl = manifest.startUrl,
                 scope = manifest.scope,
                 themeColor = manifest.themeColor,
+                backgroundColor = manifest.backgroundColor,
                 display = manifest.display,
                 spaceId = space.id,
                 createdAt = System.currentTimeMillis(),
@@ -4006,6 +4010,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         sc.onShow()
         island.setReading(false)
         swipe.isRefreshing = false
+        swipe.isEnabled = false
         if (island.face == Face.FIND || island.face == Face.SHIELD || island.face == Face.ACTIONS) island.rest()
         updateIsland()
         updateLift()
@@ -4092,6 +4097,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()
             (t?.screen as? app.ember.browser.ui.ExtStoreScreen)?.goBackIfPossible() == true -> Unit
+            (t?.screen as? app.ember.browser.ui.PdfViewer)?.closeSearchIfOpen() == true -> Unit
             t == null || !back(t) -> moveTaskToBack(true)
         }
     }

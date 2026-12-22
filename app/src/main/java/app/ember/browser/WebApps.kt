@@ -15,6 +15,7 @@ data class WebApp(
     val startUrl: String,
     val scope: String,
     val themeColor: Int,
+    val backgroundColor: Int = 0,
     val display: String = "standalone",
     val spaceId: String = Spaces.DEFAULT_ID,
     val iconPath: String = "",
@@ -52,9 +53,17 @@ object WebApps {
         val startUrl: String,
         val scope: String,
         val themeColor: Int,
+        val backgroundColor: Int = 0,
         val display: String,
         val icons: List<IconCandidate>,
     )
+
+    /** Splash screen color: manifest `background_color`, else `themeColor`, else OSIRIS theme bg. */
+    fun resolveSplashColor(app: WebApp, themeBg: Int): Int = when {
+        app.backgroundColor != 0 -> app.backgroundColor or 0xFF000000.toInt()
+        app.themeColor != 0 -> app.themeColor or 0xFF000000.toInt()
+        else -> themeBg
+    }
 
     fun isSafeId(id: String?): Boolean = id != null && SAFE_ID.matches(id)
 
@@ -272,6 +281,7 @@ object WebApps {
         }
 
         val themeColor = parseHexColor(obj["theme_color"] as? String) ?: fallbackColor
+        val backgroundColor = parseHexColor(obj["background_color"] as? String) ?: themeColor
         val display = (obj["display"] as? String)?.lowercase(Locale.US)?.takeIf { it in VALID_DISPLAY } ?: "standalone"
 
         val parsedIcons = ArrayList<IconCandidate>()
@@ -293,6 +303,7 @@ object WebApps {
             startUrl = startUrl,
             scope = scope,
             themeColor = themeColor,
+            backgroundColor = backgroundColor,
             display = display,
             icons = allIcons,
         )
@@ -308,6 +319,7 @@ object WebApps {
         startUrl = pageUrl,
         scope = defaultScopeFor(pageUrl),
         themeColor = fallbackColor,
+        backgroundColor = 0,
         display = "standalone",
         icons = pickBestIcons(fallbackIcons),
     )
@@ -362,6 +374,7 @@ object WebApps {
             append(",\"startUrl\":").append(ExtMeta.jsonQuote(a.startUrl))
             append(",\"scope\":").append(ExtMeta.jsonQuote(a.scope))
             append(",\"themeColor\":").append(a.themeColor)
+            append(",\"backgroundColor\":").append(a.backgroundColor)
             append(",\"display\":").append(ExtMeta.jsonQuote(a.display))
             append(",\"spaceId\":").append(ExtMeta.jsonQuote(a.spaceId))
             append(",\"iconPath\":").append(ExtMeta.jsonQuote(a.iconPath))
@@ -386,11 +399,12 @@ object WebApps {
             val scope = (m["scope"] as? String)?.takeIf { isSameOrigin(it, startUrl) } ?: defaultScopeFor(startUrl)
             val name = sanitizeName(m["name"] as? String)
             val color = (m["themeColor"] as? Number)?.toInt() ?: Spaces.DEFAULT_COLOR
+            val bgColor = (m["backgroundColor"] as? Number)?.toInt() ?: 0
             val display = (m["display"] as? String)?.takeIf { it in VALID_DISPLAY } ?: "standalone"
             val spaceId = (m["spaceId"] as? String)?.takeIf { it.isNotBlank() } ?: Spaces.DEFAULT_ID
             val iconPath = (m["iconPath"] as? String).orEmpty()
             val createdAt = (m["createdAt"] as? Number)?.toLong() ?: 0L
-            out += WebApp(id, name, startUrl, scope, color, display, spaceId, iconPath, createdAt)
+            out += WebApp(id, name, startUrl, scope, color, bgColor, display, spaceId, iconPath, createdAt)
         }
         return out
     }

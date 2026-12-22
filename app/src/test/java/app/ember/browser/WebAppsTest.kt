@@ -52,6 +52,7 @@ class WebAppsTest {
               "start_url": "https://evil.example/hijack",
               "scope": "https://evil.example/",
               "theme_color": "#1a2b3c",
+              "background_color": "#fefefe",
               "display": "minimal-ui",
               "icons": [
                 {"src": "https://cdn.example.com/logo.svg", "sizes": "any", "type": "image/svg+xml"},
@@ -73,6 +74,7 @@ class WebAppsTest {
         assertEquals("https://app.example.com/sub/home", parsed.startUrl)
         assertEquals("https://app.example.com/sub/", parsed.scope)
         assertEquals(0xFF1A2B3C.toInt(), parsed.themeColor)
+        assertEquals(0xFFFEFEFE.toInt(), parsed.backgroundColor)
         assertEquals("minimal-ui", parsed.display)
         assertEquals(3, parsed.icons.size)
         assertEquals("https://app.example.com/sub/icons/mask-512.png", parsed.icons[0].url)
@@ -111,12 +113,19 @@ class WebAppsTest {
     @Test
     fun remapSpaceAndJsonRoundTrip() {
         val apps = listOf(
-            WebApp("aaaa1111", "Personal", "https://a.example/", "https://a.example/", 0xFF4F8EF7.toInt(), spaceId = "default", iconPath = "/x/a.png", createdAt = 1L),
-            WebApp("bbbb2222", "Work", "https://b.example/", "https://b.example/", 0xFF22C55E.toInt(), spaceId = "deadbeef", iconPath = "/x/b.png", createdAt = 2L),
+            WebApp("aaaa1111", "Personal", "https://a.example/", "https://a.example/", 0xFF4F8EF7.toInt(), backgroundColor = 0xFFFFFFFF.toInt(), spaceId = "default", iconPath = "/x/a.png", createdAt = 1L),
+            WebApp("bbbb2222", "Work", "https://b.example/", "https://b.example/", 0xFF22C55E.toInt(), backgroundColor = 0, spaceId = "deadbeef", iconPath = "/x/b.png", createdAt = 2L),
         )
         val encoded = WebApps.encodeJson(apps)
         val decoded = WebApps.decodeJson(encoded)
         assertEquals(apps, decoded)
+
+        assertEquals(0xFFFFFFFF.toInt(), WebApps.resolveSplashColor(decoded[0], 0xFF000000.toInt()))
+        assertEquals(0xFF22C55E.toInt(), WebApps.resolveSplashColor(decoded[1], 0xFF000000.toInt()))
+        assertEquals(0xFF111111.toInt(), WebApps.resolveSplashColor(decoded[1].copy(themeColor = 0), 0xFF111111.toInt()))
+
+        val legacy = """[{"id":"cccc3333","name":"Legacy","startUrl":"https://c.example/","scope":"https://c.example/","themeColor":-16777216}]"""
+        assertEquals(0, WebApps.decodeJson(legacy).single().backgroundColor)
 
         val (remapped, count) = WebApps.remapSpace(decoded, "deadbeef")
         assertEquals(1, count)
