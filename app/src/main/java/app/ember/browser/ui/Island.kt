@@ -101,7 +101,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var mediaOn = false
     private var downloadOn = false
     private var pendingAsk: ((Boolean) -> Unit)? = null
-    private data class AskReq(val icon: String, val title: String, val sub: String, val no: String, val yes: String, val timeoutMs: Long, val cb: (Boolean) -> Unit)
+    private data class AskReq(val icon: String, val title: String, val sub: String, val no: String?, val yes: String, val timeoutMs: Long, val cb: (Boolean) -> Unit)
     private val askQueue = ArrayDeque<AskReq>()
     private var pendingCmd: Runnable? = null
     private var available = 0
@@ -1505,7 +1505,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /** A question inside the island (permissions, open in app, downloads). Dismissing = no. */
     /** timeoutMs > 0: a passing offer (not a question that must be answered) that quietly goes away. */
-    fun ask(icon: String, title: String, sub: String, no: String, yes: String, timeoutMs: Long = 0, cb: (Boolean) -> Unit) {
+    fun ask(icon: String, title: String, sub: String, no: String?, yes: String, timeoutMs: Long = 0, cb: (Boolean) -> Unit) {
         if (pendingAsk != null) {
             askQueue.addLast(AskReq(icon, title, sub, no, yes, timeoutMs, cb))
             return
@@ -1527,7 +1527,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         askGlyph.imageTintList = android.content.res.ColorStateList.valueOf(fg)
         askText.text = req.icon; askText.setTextColor(fg)
         askTitle.text = req.title; askSub.text = req.sub
-        askNo.text = req.no; askYes.text = req.yes
+        askNo.text = req.no ?: ""; askNo.visibility = if (req.no == null) GONE else VISIBLE; askYes.text = req.yes
         Haptics.tick(card)
         setFace(Face.ASK)
     }
