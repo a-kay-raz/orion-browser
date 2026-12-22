@@ -52,4 +52,32 @@ class PreprocessTest {
         assertFalse(Lists.adguardOnly("example.com#%#//scriptlet('x', ',cookie=1')"))
         assertFalse(Lists.adguardOnly("example.com\$\$div[data-x=',app=1']"))
     }
+
+    @Test fun popupRulesLiftedAsDocument() {
+        val list = """
+            ||ads.example^${'$'}popup
+            ||under.example^${'$'}popunder,domain=site.example
+            @@||login.example^${'$'}popup,domain=site.example
+            *${'$'}popup,domain=spam.example
+            ||both.example^${'$'}popup,popunder
+            ||all.example^${'$'}all
+            /banner[0-9]+/${'$'}popup
+            ||plain.example^
+            ||script.example^${'$'}script
+            ||notpopup.example^${'$'}~popup
+            ||path.example/popup,popunder=1
+            site.example##.popup
+            ! ||comment.example^${'$'}popup
+        """.trimIndent()
+        assertEquals(
+            "||ads.example^${'$'}document\n" +
+                "||under.example^${'$'}document,domain=site.example\n" +
+                "@@||login.example^${'$'}document,domain=site.example\n" +
+                "*${'$'}document,domain=spam.example\n" +
+                "||both.example^${'$'}document,document\n" +
+                "||all.example^${'$'}document\n" +
+                "/banner[0-9]+/${'$'}document\n",
+            Lists.popupRules(list),
+        )
+    }
 }

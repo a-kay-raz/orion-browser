@@ -57,21 +57,51 @@ object Lists {
         Regex("""(?:^|,)(app|network|replace|cookie|stealth|header|dnsrewrite|extension)(=|,|$)""")
 
     fun adguardOnly(line: String): Boolean {
-        // comments and cosmetic/HTML rules (##, #@#, #?#, #$#, #%#, #$?#, $$) are untouched
+        val mods = modifiersOf(line) ?: return false
+        return ADGUARD_ONLY.containsMatchIn(mods.second)
+    }
+
+    /**
+     * The modifier section of a network rule: index of its `$` in [line] and the text after it.
+     * Null for comments and cosmetic/HTML rules (##, #@#, #?#, #$#, #%#, #$?#, $$), which have
+     * no network modifiers. Only this section counts: a ",app=" inside the pattern (a path,
+     * a regex) is not a modifier.
+     */
+    fun modifiersOf(line: String): Pair<Int, String>? {
         if (line.startsWith("!") || "##" in line || "#@#" in line || "#?#" in line ||
-            "#\$#" in line || "#%#" in line || "#\$?#" in line || "\$\$" in line) return false
-        val rule = line.removePrefix("@@")
-        val mods = if (rule.startsWith("/")) {
+            "#\$#" in line || "#%#" in line || "#\$?#" in line || "\$\$" in line) return null
+        val base = if (line.startsWith("@@")) 2 else 0
+        val rule = line.substring(base)
+        if (rule.startsWith("/")) {
             // regex rule /pattern/$options: options follow the closing unescaped slash
             var i = 1
             while (i < rule.length && !(rule[i] == '/' && rule[i - 1] != '\\')) i++
-            if (i + 1 >= rule.length || rule[i + 1] != '\$') return false
-            rule.substring(i + 2)
-        } else {
-            val dollar = rule.indexOf('\$')
-            if (dollar < 0) return false
-            rule.substring(dollar + 1)
+            if (i + 1 >= rule.length || rule[i + 1] != '\$') return null
+            return (base + i + 1) to rule.substring(i + 2)
         }
-        return ADGUARD_ONLY.containsMatchIn(mods)
+        val dollar = rule.indexOf('\$')
+        if (dollar < 0) return null
+        return (base + dollar) to rule.substring(dollar + 1)
+    }
+
+    // adblock-rust does not implement $popup/$popunder at all: such rules (thousands in
+    // EasyList alone) are discarded at parse and match nothing, whatever request type is
+    // asked. So they are lifted out of every list, rewritten to $document, and built into
+    // a second engine that only popup checks query (as type "document"). $all covers
+    // popups in uBO too, so it is lifted the same way. Negated ~popup/~popunder rules
+    // mean "everything except popups" and stay only in the main engine.
+    private val POPUP_MOD = Regex("""(^|,)(popup|popunder|all)(?=,|$)""")
+
+    /** The $popup/$popunder/$all rules of a (preprocessed) list, rewritten as $document. */
+    fun popupRules(text: String): String {
+        val out = StringBuilder()
+        for (line in text.lineSequence()) {
+            val (dollar, mods) = modifiersOf(line) ?: continue
+            if (!POPUP_MOD.containsMatchIn(mods)) continue
+            out.append(line.substring(0, dollar + 1))
+                .append(POPUP_MOD.replace(mods) { "${it.groupValues[1]}document" })
+                .append('\n')
+        }
+        return out.toString()
     }
 }

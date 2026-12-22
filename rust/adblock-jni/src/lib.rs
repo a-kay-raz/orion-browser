@@ -207,8 +207,11 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_destroy(
     }));
 }
 
-/// Network check. Returns null = allow, "" = block, or a `data:` URL to serve instead
-/// (a `$redirect=` stub such as noop.js, so pages that expect the script don't break).
+/// Network check. Returns null = allow (nothing matched), "@@" = allow (an exception
+/// rule matched — the popup check needs to tell this from "nothing matched", so a
+/// $popup exception can overrule a plain domain block), "" = block, or a `data:` URL
+/// to serve instead (a `$redirect=` stub such as noop.js, so pages that expect the
+/// script don't break).
 #[no_mangle]
 pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_check(
     mut env: JNIEnv,
@@ -230,10 +233,13 @@ pub extern "system" fn Java_app_ember_browser_adblock_AdblockNative_check(
             return std::ptr::null_mut();
         };
         let r = e.check_network_request(&req);
+        if r.exception.is_some() {
+            return new_jstring(&mut env, "@@");
+        }
         if let Some(redirect) = r.redirect {
             return new_jstring(&mut env, &redirect);
         }
-        if r.filter.is_some() && r.exception.is_none() {
+        if r.filter.is_some() {
             return new_jstring(&mut env, "");
         }
         std::ptr::null_mut()
@@ -334,6 +340,28 @@ mod tests {
         let get = Request::new("https://track.example/hit", "https://example.com/", "xmlhttprequest", "GET").unwrap();
         assert!(m_engine.check_network_request(&post).filter.is_some());
         assert!(m_engine.check_network_request(&get).filter.is_none());
+    }
+
+    #[test]
+    fn popup_rules_need_document_rewrite() {
+        // adblock-rust discards $popup/$popunder: they match nothing, any type.
+        // The Kotlin side rewrites them to $document into a second engine, so
+        // that form must match a "document" request, exceptions included.
+        let e = engine_with(&[(
+            "||pop.example^$popup\n||under.example^$popunder\n||doc.example^$document\n\
+             ||plain.example^\n||other.example^$other\n@@||doc.example/ok^$document",
+            false,
+        )]);
+        let check = |url: &str| {
+            let req = Request::new(url, "https://site.example/", "document", "GET").unwrap();
+            e.check_network_request(&req)
+        };
+        assert!(check("https://pop.example/").filter.is_none(), "$popup must be dead in adblock-rust");
+        assert!(check("https://under.example/").filter.is_none(), "$popunder must be dead in adblock-rust");
+        assert!(check("https://doc.example/").filter.is_some(), "$document rewrite must match");
+        assert!(check("https://plain.example/").filter.is_some(), "plain domain rule must match document");
+        assert!(check("https://other.example/").filter.is_none(), "$other must not match document");
+        assert!(check("https://doc.example/ok").exception.is_some(), "$document exception must surface");
     }
 
     #[test]

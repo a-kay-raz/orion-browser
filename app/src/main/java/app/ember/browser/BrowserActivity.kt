@@ -239,7 +239,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (applicationInfo.flags and ApplicationInfo.FLAG_DEBUGGABLE != 0) WebView.setWebContentsDebuggingEnabled(true)
         PageScripts.load(this)
         docStartScripts = WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)
-        Adblock.onEngineChanged = { refreshScriptlets() }
+        Adblock.onEngineChanged = { refreshScriptlets(); releasePendingPopups() }
         app.ember.browser.ext.Extensions.onDocStartStorageChanged = { extId, incognito ->
             runOnUiThread {
                 // WebExtensions register content scripts dynamically (scripting API).
@@ -469,6 +469,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             CookieManager.getInstance().setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
         } }
         refreshScriptlets()
+        releasePendingPopups() // popup blocker may have been switched off in Settings
         applyFullscreen()
         updateIsland()
     }
@@ -1619,16 +1620,117 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // closeTab already handles the last-tab case (opens home) and reselecting the opener.
         main.post {
             if (t !in tabs) return@post
+            t.webView?.stopLoading() // the redirector page must not navigate/download meanwhile
             sessionBlocked.incrementAndGet()
             closeTab(t)
             island.flash("🛡 Popup blocked")
         }
     }
 
+    private fun clearPopup(t: Tab) {
+        t.popupFrom = null; t.popupLandedAt = 0L; t.popupFirstHost = null
+        t.popupLastUrl = null; t.popupPendingUrl = null
+    }
+
+    private fun hostOf(url: String?) = url?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+
+    /** Same site, subdomains included: www.example.com ↔ example.com ↔ m.example.com. */
+    private fun sameSite(a: String?, b: String?): Boolean =
+        a != null && b != null && (a == b || a.endsWith(".$b") || b.endsWith(".$a"))
+
+    /**
+     * The popup gate for one main-frame navigation. Returns true when the navigation
+     * must not proceed (blocked, or held until the filter engine is ready).
+     * Called from shouldOverrideUrlLoading (UI thread; GET, redirect and JS hops)
+     * and shouldInterceptRequest (IO thread; a POST popup only ever reaches this).
+     * The same navigation can arrive through both; popupLastUrl dedupes it.
+     */
+    private fun mainFrameGate(t: Tab, url: String, method: String, hasGesture: Boolean, isRedirect: Boolean): Boolean {
+        val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
+        if (uri.scheme != "http" && uri.scheme != "https") return false
+        val from = t.popupFrom
+        if (from == null) return swapGate(t, url, uri.host, method)
+        if (!Prefs.popupBlockerEnabled) { clearPopup(t); return false }
+        if (url == t.popupLastUrl) return false // already judged and allowed
+        val now = SystemClock.uptimeMillis()
+        if (t.popupLandedAt == 0L) {
+            // First navigation of a page-opened tab. Engine not ready yet (first
+            // launch): hold the load instead of waving the popup through for good.
+            // A held POST would lose its body, so it lands and its hops are judged.
+            if (Adblock.enginePending && method.equals("GET", true)) {
+                if (t.popupPendingUrl != url) {
+                    t.popupPendingUrl = url
+                    main.postDelayed({ releasePendingPopup(t, force = true) }, 20_000)
+                }
+                return true
+            }
+            if (Adblock.isPopupBlocked(url, from, method, popupRulesOnly = sameSite(uri.host, hostOf(from)))) {
+                blockPopup(t); return true
+            }
+            t.popupLandedAt = now; t.popupFirstHost = uri.host; t.popupLastUrl = url
+            return false
+        }
+        // Landed: redirect/JS hops are still part of the popup until the user
+        // taps something in it, or it has been sitting there a while. A slow
+        // meta-refresh/JS hop used to outwait a 2 s window and sail through.
+        if (hasGesture) { clearPopup(t); return false }
+        if (now - t.popupLandedAt > 10_000 && !isRedirect) { clearPopup(t); return false }
+        val source = t.popupLastUrl ?: from
+        val sameHost = uri.host == t.popupFirstHost
+        if (Adblock.isPopupBlocked(url, source, method, popupRulesOnly = sameHost)) {
+            blockPopup(t); return true
+        }
+        t.popupLastUrl = url
+        if (!sameHost) t.popupFirstHost = uri.host
+        return false
+    }
+
+    /**
+     * Popunder-swap: the click opened the intended page in a new tab and the page
+     * the user was on navigates itself to the ad. That navigation is in an ordinary
+     * tab, so the popup gate never sees it. Within a moment of opening a popup,
+     * a background tab sending itself cross-site to a list-matched address is the
+     * swap; stop it and the user keeps their page. (The reverse order — page
+     * navigates first, then opens the tab — cannot be told from a legit redirect.)
+     */
+    private fun swapGate(t: Tab, url: String, destHost: String?, method: String): Boolean {
+        if (!Prefs.popupBlockerEnabled || t.lastPopupAt == 0L || t === current) return false
+        if (SystemClock.uptimeMillis() - t.lastPopupAt > 1500) return false
+        if (sameSite(destHost, hostOf(t.pageUrl))) return false
+        if (!Adblock.isPopupBlocked(url, t.pageUrl, method)) return false
+        t.lastPopupAt = 0L
+        sessionBlocked.incrementAndGet()
+        main.post { island.flash("🛡 Popup blocked") }
+        return true
+    }
+
+    /** Judge popups held while the engine was building: load the clean, close the ad. */
+    private fun releasePendingPopups() {
+        tabs.filter { it.popupPendingUrl != null }.forEach { releasePendingPopup(it) }
+    }
+
+    private fun releasePendingPopup(t: Tab, force: Boolean = false) {
+        val url = t.popupPendingUrl ?: return
+        if (!force && Adblock.enginePending && Prefs.popupBlockerEnabled) return
+        t.popupPendingUrl = null
+        if (t !in tabs) return
+        val from = t.popupFrom
+        if (from != null && Adblock.isPopupBlocked(url, from, "GET",
+                popupRulesOnly = sameSite(hostOf(url), hostOf(from)))) {
+            blockPopup(t); return
+        }
+        // Clean (or blocker/lists switched off, or the 20 s hold ran out offline):
+        // land it; redirect hops from here are judged as usual.
+        t.popupLandedAt = SystemClock.uptimeMillis()
+        t.popupFirstHost = hostOf(url); t.popupLastUrl = url
+        t.webView?.loadUrl(url)
+    }
+
     private fun saveTabs(sync: Boolean = false) {
         if (!Prefs.restoreTabs) { if (sync) Prefs.commitSavedTabs("") else Prefs.savedTabs = ""; return }
         val arr = JSONArray()
-        val keep = tabs.filter { !it.incognito }
+        // A blank popup tab (url "") is not a page: saving it resurrects an empty tab.
+        val keep = tabs.filter { !it.incognito && it.url.isNotEmpty() }
         keep.forEach { arr.put(JSONObject().put("url", it.url).put("title", it.title).put("color", it.color).put("used", it.lastUsed).put("key", it.key).put("pinned", it.pinned)) }
         // current may be an incognito tab, which is never saved:
         // point at the most recently used saved tab instead of -1, so a restart lands
@@ -1650,7 +1752,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 // one malformed saved tab must not abort restoring the rest
                 runCatching {
                     val j = arr.getJSONObject(i)
-                    val tab = Tab(nextId++, j.getString("url"), j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0); j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k }; pinned = j.optBoolean("pinned") }
+                    val savedUrl = j.getString("url")
+                    if (savedUrl.isEmpty()) return@runCatching // blank popup tab saved by an older build
+                    val tab = Tab(nextId++, savedUrl, j.optString("title")).apply { color = j.optInt("color", 0); lastUsed = j.optLong("used", 0); j.optString("key").takeIf { k -> k.isNotEmpty() }?.let { k -> key = k }; pinned = j.optBoolean("pinned") }
                     tabs += tab
                     if (i == savedCur) curTab = tab
                 }
@@ -1737,12 +1841,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.webChromeClient = Chrome(t)
         w.setDownloadListener { url, ua, cd, mime, _ ->
             val blankPopup = t.parentId != null && t.isHome && w.copyBackForwardList().size == 0
+            // A popup tab that only ever redirected to this file (no page ever finished
+            // showing) is a download tab, not a page the user is reading: close it too.
+            // A popup page that did show stays — the user may download more from it.
+            val downloadOnlyPopup = t.popupFrom != null && !(t.url.startsWith("http") && t.progress >= 100)
+            fun closeDownloadTab() {
+                if (t === peekTab) { if (w.copyBackForwardList().size == 0) peek?.leave(0) }
+                else if (blankPopup || downloadOnlyPopup)
+                    main.post { if (t in tabs && t !== peekTab) closeTab(t) }
+            }
             val guessed = FileNames.guess(url, cd, mime)
             if (url.startsWith("https://", ignoreCase = true) &&
                 (app.ember.browser.ext.ExtMeta.isUserScriptUrl(url) || guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
             ) {
                 installExtensionUrl(url)
-                if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+                closeDownloadTab()
                 return@setDownloadListener
             }
             if (url.startsWith("https://", ignoreCase = true) &&
@@ -1750,7 +1863,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     mime.equals("application/x-chrome-extension", true) || mime.equals("application/x-xpinstall", true))
             ) {
                 installExtensionPackageUrl(url)
-                if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
+                closeDownloadTab()
                 return@setDownloadListener
             }
             // a download doesn't replace the page: the tab keeps the page's address, or it would
@@ -1761,8 +1874,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 if (t === peekTab && w.copyBackForwardList().size == 0) peek?.leave(0)
             }
             // target=_blank that only downloads: don't leave its blank tab behind
-            if (blankPopup && t !== peekTab)
-                main.post { if (t in tabs && t !== peekTab) closeTab(t) }
+            closeDownloadTab()
         }
         w.setOnLongClickListener { onLongPress(t, w) }
         w.setFindListener { active, count, done -> if (done) island.setFindCount(if (count == 0) "0/0" else "${active + 1}/$count") }
@@ -2063,7 +2175,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (u == HOME_URL) w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         else w.removeJavascriptInterface(PageScripts.HOME)
         t.fresh = true; t.backedHome = false
-        t.popupFrom = null; t.popupFirstHost = null // app/user-chosen address: an ordinary tab now
+        clearPopup(t) // app/user-chosen address: an ordinary tab now
         w.loadUrl(u)
         if (t === current) updateIsland()
     }
@@ -2550,23 +2662,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 main.post { if (view.canGoBack()) { t.backAt = SystemClock.uptimeMillis(); view.goBack() } else if (!back(t)) moveTaskToBack(true) }
                 return true
             }
-            // Popup/popunder check: a tab a page opened must pass the filter lists before
-            // it lands, and so must a quick cross-host hop right after landing (ad
-            // redirectors). A legit target=_blank (download host…) only dies if a list
-            // actually matches it as a popup. Once the window passes, the tab is ordinary.
-            if (req.isForMainFrame && t.popupFrom != null && (uri.scheme == "http" || uri.scheme == "https")) {
-                val now = SystemClock.uptimeMillis()
-                val landed = t.popupLandedAt
-                when {
-                    landed == 0L -> {
-                        if (Adblock.isPopupBlocked(uri.toString(), t.popupFrom)) { blockPopup(t); return true }
-                        t.popupLandedAt = now; t.popupFirstHost = uri.host
-                    }
-                    req.hasGesture() || now - landed > 2000 -> { t.popupFrom = null; t.popupFirstHost = null }
-                    uri.host != t.popupFirstHost && Adblock.isPopupBlocked(uri.toString(), t.popupFrom) -> {
-                        blockPopup(t); return true
-                    }
-                }
+            // Popup/popunder gate: a tab a page opened must pass the filter lists
+            // before it lands, and so must its redirect/JS hops; an ordinary tab
+            // that just opened a popup must not swap itself to an ad either.
+            // A legit target=_blank (download host…) only dies if a list matches.
+            if (req.isForMainFrame && mainFrameGate(t, uri.toString(), req.method ?: "GET",
+                    req.hasGesture(), req.isRedirect)) return true
+            // window.open('data:…') / file: / javascript: in a popup tab: the scheme
+            // is refused below, but the blank popup tab must not be left behind.
+            if (req.isForMainFrame && t.scriptOpened && t.popupLandedAt == 0L &&
+                uri.scheme?.lowercase() in BLOCKED_NAV_SCHEMES) {
+                if (Prefs.popupBlockerEnabled) blockPopup(t)
+                else main.post { if (t in tabs) closeTab(t) }
+                return true
             }
             if (req.isForMainFrame && uri.scheme == "http" && req.method == "GET") {
                 // A site that redirects https back to http doesn't have a working secure version.
@@ -2677,6 +2785,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            // window.open('about:blank') + document.write(ad iframe): no navigation
+            // ever reaches the gate. If the written page embeds a list-matched
+            // frame, it is a popup ad all the same. A blank placeholder that the
+            // opener later redirects (OAuth) has no such frame and is untouched;
+            // its eventual navigation is judged by the gate.
+            if (url == "about:blank" && t.popupFrom != null && t.popupLandedAt == 0L) {
+                val from = t.popupFrom
+                main.postDelayed({
+                    if (t in tabs && t.popupFrom == from && view.url == "about:blank") {
+                        runCatching { view.evaluateJavascript(
+                            "(function(){var s=[];document.querySelectorAll('iframe,frame,embed,object')" +
+                                ".forEach(function(e){var u=e.src||e.data;if(u)s.push(u)});return s.join('|')})()"
+                        ) { v ->
+                            val srcs = v?.trim('"')?.split('|').orEmpty()
+                            if (srcs.any { it.startsWith("http") && Adblock.isPopupBlocked(it, from) })
+                                blockPopup(t)
+                        } }
+                    }
+                }, 700)
+            }
             t.title = view.title ?: ""
             app.ember.browser.ext.Extensions.onPageFinished(t)
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
@@ -2726,6 +2854,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
             if (req.isForMainFrame) req.url?.toString()?.let { t.mainNavUrl = it }
+            // Popup gate again here: a POST target=_blank never reaches
+            // shouldOverrideUrlLoading, so this is the only place it can be
+            // judged (redirect hops do reach shouldOverride). Empty 204 stops
+            // the load; blockPopup closes
+            // the tab. GET navigations already judged there dedupe by URL.
+            if (req.isForMainFrame && req.url != null &&
+                mainFrameGate(t, req.url.toString(), req.method ?: "GET", req.hasGesture(), req.isRedirect)) {
+                return WebResourceResponse("text/plain", "utf-8", 204, "No Content",
+                    emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+            }
             // Extension stages must never crash/hang page load: any failure
             // falls through to the next stage / the original request.
             runCatching { app.ember.browser.ext.Extensions.intercept(req, t.incognito) }
@@ -2877,10 +3015,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (Prefs.popupBlockerEnabled && !isUserGesture) return false // popup blocker
+            val now = SystemClock.uptimeMillis()
+            // One popup per tap, as Chrome: a click handler looping window.open()
+            // gets one tab, the rest are refused instead of flooding the deck.
+            if (Prefs.popupBlockerEnabled && now - t.lastPopupAt < 500) return false
+            t.lastPopupAt = now
             val nt = openTab("", parent = t, incognito = t.incognito, select = true, load = false)
+            nt.scriptOpened = true
             // A gesture can still be a popunder (the tap was on the page, not on the ad):
             // remember who opened this tab so its first navigation can be checked
-            // against the filter lists in shouldOverrideUrlLoading. Blocker off =
+            // against the filter lists by the popup gate. Blocker off =
             // an ordinary tab, no check at all.
             if (Prefs.popupBlockerEnabled) nt.popupFrom = view.url ?: t.pageUrl
             (resultMsg.obj as WebView.WebViewTransport).webView = nt.webView
@@ -2889,7 +3033,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onCloseWindow(window: WebView) {
-            tabs.firstOrNull { it.webView === window }?.let { closeTab(it) }
+            // Only a tab a page opened may window.close() itself (OAuth popups do);
+            // a site must not be able to close the tab the user opened themselves.
+            tabs.firstOrNull { it.webView === window && it.scriptOpened }?.let { closeTab(it) }
         }
 
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {

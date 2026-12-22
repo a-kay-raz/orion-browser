@@ -15,7 +15,7 @@ object AdblockNative {
     /** Scriptlet + redirect resources (JSON). Only before the engine is shared. Returns the count, -1 on error. */
     @JvmStatic external fun useResources(handle: Long, json: String): Int
 
-    /** null = allow, "" = block, else a data: URL to serve instead (redirect stub). */
+    /** null = allow, "@@" = allow by exception rule, "" = block, else a data: URL (redirect stub). */
     @JvmStatic external fun check(handle: Long, url: String, sourceUrl: String, type: String, method: String): String?
 
     /** JSON: {"hide":[], "exceptions":[], "generichide":bool, "script":"", "procedural":[]} */

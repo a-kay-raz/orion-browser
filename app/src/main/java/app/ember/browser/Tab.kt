@@ -42,12 +42,24 @@ class Tab(
     /** Opened by another app: Back at the start of its history returns to that app. */
     var fromApp = false
     /** Opened by a page (window.open / target=_blank): the opener page URL, until the popup
-     *  check has passed and the redirect window has closed. Null for ordinary tabs. */
-    var popupFrom: String? = null
+     *  check has passed and the redirect window has closed. Null for ordinary tabs.
+     *  Volatile: the gate reads/writes these from WebView IO threads (a POST popup
+     *  only reaches shouldInterceptRequest) as well as the UI thread. */
+    @Volatile var popupFrom: String? = null
     /** When the popup's first allowed page started loading (0 = not landed yet). */
-    var popupLandedAt = 0L
+    @Volatile var popupLandedAt = 0L
     /** Host of that first page: a quick cross-host hop from it is still part of the popup. */
-    var popupFirstHost: String? = null
+    @Volatile var popupFirstHost: String? = null
+    /** Last main-frame URL the popup gate judged, so the same navigation arriving via
+     *  both shouldOverrideUrlLoading and shouldInterceptRequest is judged once. */
+    @Volatile var popupLastUrl: String? = null
+    /** First navigation held back because the filter engine was not ready yet;
+     *  judged (then loaded or the tab closed) when the engine lands. */
+    @Volatile var popupPendingUrl: String? = null
+    /** This tab was opened by a page script: only such a tab may window.close() itself. */
+    var scriptOpened = false
+    /** When this tab last opened a popup tab (popunder-swap + popup-flood guard). */
+    @Volatile var lastPopupAt = 0L
     /** Back reached the start and showed home: the next Back leaves instead of looping. */
     var backedHome = false
     /** When Back last went back a page, to spot a page that bounces straight forward again. */

@@ -61,12 +61,18 @@ object Adblock {
     private lateinit var app: Context
     private val lock = ReentrantReadWriteLock()
     @Volatile private var handle = 0L
+    /** Second engine holding only the lists' $popup/$popunder rules (see Lists.popupRules). */
+    @Volatile private var popupHandle = 0L
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile var status: String = "Starting…"
         private set
     val ready get() = handle != 0L
+    /** Lists are switched on but no engine has landed yet (first launch / rebuild):
+     *  a popup opened now cannot be judged yet, so the caller holds it instead of
+     *  waving it through. All lists off is not pending — that is a choice. */
+    val enginePending get() = handle == 0L && activeLists.isNotEmpty()
     private val listeners = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
     /** Called (main thread) after a new engine is in use, e.g. to refresh injected scriptlets. */
     @Volatile var onEngineChanged: (() -> Unit)? = null
@@ -92,12 +98,18 @@ object Adblock {
                 val h = runCatching { AdblockNative.deserialize(dat.readBytes()) }.getOrDefault(0L)
                 if (h != 0L) {
                     addResources(h)
-                    swap(h)
+                    val pdat = File(dir, "engine-popup-v$ENGINE_FORMAT.dat")
+                    val ph = if (pdat.exists())
+                        runCatching { AdblockNative.deserialize(pdat.readBytes()) }.getOrDefault(0L) else 0L
+                    swap(h, ph)
                     setStatus("Ready (loaded in ${(System.nanoTime() - t) / 1_000_000} ms)")
                 }
             }
             val lastTry = maxOf(Prefs.listsUpdatedAt, Prefs.listsAttemptAt)
-            if (handle == 0L || System.currentTimeMillis() - lastTry > UPDATE_EVERY_MS || Prefs.listsKey != listsKey()) {
+            // popupHandle == 0 with a main engine up means the cache predates the popup
+            // engine: rebuild once so $popup rules exist (list texts are already saved).
+            if (handle == 0L || (popupHandle == 0L && activeLists.isNotEmpty()) ||
+                System.currentTimeMillis() - lastTry > UPDATE_EVERY_MS || Prefs.listsKey != listsKey()) {
                 update()
             }
         }
@@ -136,8 +148,9 @@ object Adblock {
         if (lists.isEmpty()) {
             // Every list switched off: no engine at all, and no stale cached
             // engine may come back on the next start.
-            swap(0L)
+            swap(0L, 0L)
             runCatching { File(dir, "engine-v$ENGINE_FORMAT.dat").delete() }
+            runCatching { File(dir, "engine-popup-v$ENGINE_FORMAT.dat").delete() }
             Prefs.listsKey = listsKey()
             Prefs.listsAttemptAt = System.currentTimeMillis()
             setStatus("All filter lists off")
@@ -145,6 +158,7 @@ object Adblock {
         }
         setStatus("Updating filter lists…")
         val texts = ArrayList<String>()
+        val popupTexts = ArrayList<String>()
         val trusted = ArrayList<Boolean>()
         var failed = 0
         val meta = runCatching { JSONObject(File(dir, "meta.json").readText()) }.getOrDefault(JSONObject())
@@ -153,7 +167,10 @@ object Adblock {
             val txt = runCatching { download(l, f, meta) }.getOrNull()
             val raw = txt ?: if (f.exists()) f.readText() else null
             if (txt == null) failed++
-            if (raw != null) { texts += Lists.preprocess(raw) { include(it, l.url) }; trusted += l.trusted }
+            if (raw != null) {
+                val clean = Lists.preprocess(raw) { include(it, l.url) }
+                texts += clean; popupTexts += Lists.popupRules(clean); trusted += l.trusted
+            }
         }
         writeAtomicText(File(dir, "meta.json"), meta.toString())
         if (texts.isEmpty()) {
@@ -164,19 +181,15 @@ object Adblock {
         val t = System.nanoTime()
         val h = AdblockNative.createFromLists(texts.toTypedArray(), trusted.toBooleanArray())
         texts.clear()
+        val ph = AdblockNative.createFromLists(popupTexts.toTypedArray(), trusted.toBooleanArray())
+        popupTexts.clear()
         val ms = (System.nanoTime() - t) / 1_000_000
-        runCatching {
-            val bytes = AdblockNative.serialize(h)
-            if (bytes != null && bytes.isNotEmpty()) {
-                val target = File(dir, "engine-v$ENGINE_FORMAT.dat")
-                val tmp = File(dir, "engine-v$ENGINE_FORMAT.dat.tmp")
-                tmp.writeBytes(bytes)
-                if (!tmp.renameTo(target)) { target.writeBytes(bytes); tmp.delete() }
-                dir.listFiles { f -> f.name.endsWith(".dat") && f.name != target.name }?.forEach { it.delete() }
-            }
-        }
+        saveEngine(h, "engine-v$ENGINE_FORMAT.dat")
+        saveEngine(ph, "engine-popup-v$ENGINE_FORMAT.dat")
+        dir.listFiles { f -> f.name.endsWith(".dat") && !f.name.endsWith("-v$ENGINE_FORMAT.dat") }
+            ?.forEach { it.delete() }
         addResources(h)
-        swap(h)
+        swap(h, ph)
         Prefs.listsKey = listsKey()
         Prefs.listsAttemptAt = System.currentTimeMillis()
         if (failed == 0) Prefs.listsUpdatedAt = System.currentTimeMillis()
@@ -264,9 +277,24 @@ object Adblock {
         Log.i(TAG, "resources: $n")
     }
 
-    private fun swap(h: Long) {
-        val old = lock.write { val o = handle; handle = h; o }
+    private fun saveEngine(h: Long, name: String) {
+        runCatching {
+            val bytes = AdblockNative.serialize(h)
+            if (bytes != null && bytes.isNotEmpty()) {
+                val target = File(dir, name)
+                val tmp = File(dir, "$name.tmp")
+                tmp.writeBytes(bytes)
+                if (!tmp.renameTo(target)) { target.writeBytes(bytes); tmp.delete() }
+            }
+        }
+    }
+
+    private fun swap(h: Long, ph: Long) {
+        val (old, oldPopup) = lock.write {
+            val o = handle to popupHandle; handle = h; popupHandle = ph; o
+        }
         if (old != 0L) AdblockNative.destroy(old)
+        if (oldPopup != 0L) AdblockNative.destroy(oldPopup)
         main.post { onEngineChanged?.invoke() }
     }
 
@@ -292,6 +320,7 @@ object Adblock {
         val type = requestType(req)
         val method = req.method?.takeIf { it.isNotBlank() } ?: "GET"
         val r = lock.read { if (handle != 0L) AdblockNative.check(handle, url, source, type, method) else null } ?: return null
+        if (r == "@@") return null // an exception rule matched: allow, whatever else matched
         if (r.startsWith("data:")) dataResponse(r)?.let { return it }
         // A failed-looking reply, as uBO gives; harmless stand-ins only where a rule asks
         // ($redirect, above). Media gets a real error: a 200-empty segment makes HLS/DASH
@@ -303,20 +332,50 @@ object Adblock {
 
     /**
      * Should a popup/popunder tab headed to [url] (opened from [sourceUrl]) be blocked?
-     * Checked as type "popup": $popup rules match, and so do plain domain rules
-     * (||ads.example^ matches every type). A redirect stub counts as blocked too —
-     * a popup has nowhere to serve a stub. Main-frame loads in ordinary tabs are
-     * never checked; this is only for tabs a page opened.
+     * Two checks, both as type "document" (adblock-rust has no "popup" type — asking for
+     * it silently matched $other rules and never a $popup rule):
+     *  1. the popup engine: the lists' $popup/$popunder rules, rewritten to $document.
+     *     An @@…$popup exception there allows the popup outright.
+     *  2. unless [popupRulesOnly], the main engine: $document rules and plain
+     *     ||ads.example^ domain rules as "document", plus generic patterns
+     *     (||ads.example/banner^) as "other" — adblock-rust only upgrades the
+     *     exact host-anchor shape to document, and a popup tab is not a page
+     *     the user typed, so generic list patterns should still stop it.
+     * [popupRulesOnly] is for hops that stay on the opener's own site, where a plain
+     * subresource rule matching a path must not kill a legit same-site new tab.
+     * A redirect stub counts as blocked — a popup has nowhere to serve a stub.
+     * Main-frame loads in ordinary tabs are never checked; only tabs a page opened.
      */
-    fun isPopupBlocked(url: String, sourceUrl: String?): Boolean {
+    fun isPopupBlocked(url: String, sourceUrl: String?, method: String = "GET",
+                       popupRulesOnly: Boolean = false): Boolean {
         // Its own switch, independent of the master adblock toggle: the lists
         // still decide what counts as a popup, so no lists on = nothing blocked.
-        if (!Prefs.popupBlockerEnabled || handle == 0L) return false
+        if (!Prefs.popupBlockerEnabled) return false
         val u = url.substringBefore('#')
         if (!u.startsWith("http")) return false
         val source = sourceUrl?.takeIf { it.startsWith("http") } ?: u
-        if (Prefs.isAdblockDisabledFor(Uri.parse(source).host)) return false
-        return lock.read { handle != 0L && AdblockNative.check(handle, u, source, "popup", "GET") != null }
+        // Per-site adblock off trusts the site both ways: popups it opens, and
+        // popups headed to it (a trusted download/login host a plain rule names).
+        if (Prefs.isAdblockDisabledFor(runCatching { Uri.parse(source).host }.getOrNull()) ||
+            Prefs.isAdblockDisabledFor(runCatching { Uri.parse(u).host }.getOrNull())) return false
+        val m = method.takeIf { it.isNotBlank() } ?: "GET"
+        return lock.read {
+            val pr = if (popupHandle != 0L) AdblockNative.check(popupHandle, u, source, "document", m) else null
+            when {
+                pr == "@@" -> false
+                pr != null -> true
+                popupRulesOnly || handle == 0L -> false
+                else -> {
+                    val r = AdblockNative.check(handle, u, source, "document", m)
+                    if (r == "@@") false
+                    else if (r != null) true
+                    else {
+                        val o = AdblockNative.check(handle, u, source, "other", m)
+                        o != null && o != "@@"
+                    }
+                }
+            }
+        }
     }
 
     /** Stubs are fetched cross-origin by the page, so let it read them. */
