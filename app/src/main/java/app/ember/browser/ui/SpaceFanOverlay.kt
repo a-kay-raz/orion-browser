@@ -34,6 +34,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
     }
 
     private var spaces: List<Space> = emptyList()
+    private var createOnly: Boolean = false
     private var currentSpaceId: String = ""
     private var mode: FanMode = FanMode.MOVE
     private var orbViews: List<FrameLayout> = emptyList()
@@ -63,8 +64,8 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
         anchorView: View,
         dragStartRawY: Float,
     ) {
-        if (spaces.size < 2) return
         dismissCleanup?.let { removeCallbacks(it) }; dismissCleanup = null
+        this.createOnly = spaces.size < 2
         this.spaces = spaces
         this.currentSpaceId = currentSpaceId
         this.mode = mode
@@ -97,8 +98,9 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
         orbViews.forEach { it.stopSprings(); it.animate().cancel(); removeView(it) }
         val w = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
         val anchorBottomY = (anchorLoc[1] - selfLoc[1]) - context.dp(24f)
+        val count = if (createOnly) 1 else spaces.size
         val centers = SpaceFanMath.computeOrbCenters(
-            count = spaces.size,
+            count = count,
             centerX = w / 2f,
             anchorBottomY = anchorBottomY,
             maxWidth = w - context.dp(28f),
@@ -106,13 +108,43 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
             gap = gapPx,
         )
         orbCenters = centers
-        hitRadius = orbSizePx / 2f + context.dp(14f)
+        hitRadius = orbSizePx / 2f + context.dp(if (createOnly) 22f else 14f)
 
-        val views = ArrayList<FrameLayout>(spaces.size)
+        val views = ArrayList<FrameLayout>(count)
         val ringInk = col.ink
         val badgeBg = if (dark) 0xFF1C1C1E.toInt() else Color.WHITE
         val badgeStroke = if (dark) 0x33FFFFFF else 0x22000000
-        spaces.forEachIndexed { i, sp ->
+        if (createOnly) {
+            val orb = FrameLayout(context).apply {
+                elevation = context.dp(9f)
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (Palette.theme == Theme.PAPER) Palette.SOLID else if (dark) 0xFF1C1C1E.toInt() else Color.WHITE)
+                    setStroke(context.dp(1.5f).toInt().coerceAtLeast(1), if (dark) 0x38FFFFFF else 0x24000000)
+                }
+                addView(
+                    Kit.icon(context, R.drawable.ic_plus, col.ink, 22f),
+                    LayoutParams(context.dp(22f).toInt(), context.dp(22f).toInt(), Gravity.CENTER),
+                )
+            }
+            val sizeInt = orbSizePx.toInt()
+            val c = centers[0]
+            addView(orb, LayoutParams(sizeInt, sizeInt).apply {
+                leftMargin = (c.x - orbSizePx / 2f).toInt()
+                topMargin = (c.y - orbSizePx / 2f).toInt()
+            })
+            orb.translationX = originX - c.x
+            orb.translationY = originY - c.y
+            orb.scaleX = 0.2f
+            orb.scaleY = 0.2f
+            orb.alpha = 0f
+            orb.spring(Spring.TX, 0f, 380f, 0.72f)
+            orb.spring(Spring.TY, 0f, 380f, 0.72f)
+            orb.spring(Spring.SCALE_X, 1f, 420f, 0.66f)
+            orb.spring(Spring.SCALE_Y, 1f, 420f, 0.66f)
+            orb.spring(Spring.ALPHA, 1f, 450f, 1f)
+            views += orb
+        } else spaces.forEachIndexed { i, sp ->
             val orb = FrameLayout(context).apply {
                 elevation = context.dp(9f)
                 clipChildren = false
@@ -213,7 +245,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
             v.spring(Spring.SCALE_Y, targetScale, 520f, 0.62f)
             v.spring(Spring.TY, liftY, 520f, 0.68f)
         }
-        val hoveredSpace = spaces.getOrNull(hoveredIdx)
+        val hoveredSpace = if (createOnly) null else spaces.getOrNull(hoveredIdx)
         updatePreviewText(hoveredSpace)
         val w = (width.takeIf { it > 0 } ?: resources.displayMetrics.widthPixels).toFloat()
         previewPill.post {
@@ -226,6 +258,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
 
     private fun updatePreviewText(sp: Space?) {
         previewPill.text = when {
+            createOnly -> if (hoveredIdx == 0) "New Space" else "Slide to + · release for tabs"
             sp == null -> "Slide to a Space · release to open tabs"
             sp.id == currentSpaceId -> "Current: ${sp.name} · release to cancel"
             mode == FanMode.MOVE -> "Move to ${sp.name}"
@@ -236,8 +269,17 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
     fun finish(rawX: Float, rawY: Float, cancelled: Boolean): Pair<FanAction, Space?> {
         if (!showing) return FanAction.CANCEL to null
         if (!cancelled) updateTouch(rawX, rawY)
-        val hovered = spaces.getOrNull(hoveredIdx)
         val pulledUp = !cancelled && rawY < pillTopRawY - context.dp(12f)
+        if (createOnly) {
+            val action = if (cancelled) {
+                FanAction.CANCEL
+            } else {
+                SpaceFanMath.resolveCreateRelease(hoveredIdx == 0, pulledUp)
+            }
+            dismiss()
+            return action to null
+        }
+        val hovered = spaces.getOrNull(hoveredIdx)
         val action = if (cancelled) {
             FanAction.CANCEL
         } else {

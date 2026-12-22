@@ -9,9 +9,15 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PathMeasure
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffColorFilter
 import android.graphics.RectF
+import android.graphics.RenderEffect
+import android.graphics.RenderNode
+import android.graphics.Shader
 import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.text.Editable
@@ -626,6 +632,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val prev = face
         face = f
         if (prev != f) {
+            stopJellyImmediately()
             faces[prev]?.let { v ->
                 v.animate().cancel()
                 v.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setStartDelay(0).setDuration(110)
@@ -783,7 +790,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (lp.marginStart != m) { lp.marginStart = m; plus.layoutParams = lp }
         }
         val over = (t - 1f).coerceAtLeast(0f) * dp(PILL_H + plusGap)
-        plus.translationX = over
+        plus.translationX = over + plusLagX
         brR.translationX += over - overPx; overPx = over   // the ) bracket makes way for the overshoot
         val s = 0.42f + 0.58f * tl
         plus.scaleX = s * (1f + dropWob); plus.scaleY = s * (1f - dropWob)
@@ -797,6 +804,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
      * but cut out of their insides, so it only melts their rims together where they join.
      */
     override fun dispatchDraw(c: Canvas) {
+        if (jellyActive) {
+            // Draw the bent, blurred mesh behind the + drop & brackets so nothing looks clipped.
+            super.dispatchDraw(c)
+            drawJelly(c)
+            return
+        }
         super.dispatchDraw(c)
         drawNeck(c)
     }
@@ -808,8 +821,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val r1 = card.height * card.scaleY / 2f
         val r2 = plus.height * plus.scaleY / 2f
         if (r1 <= 0f || r2 <= 0f) return
-        val cy = card.y + card.height / 2f
-        val x1 = card.x + card.width / 2f + card.width * card.scaleX / 2f - r1
+        val ccx = card.x + card.pivotX + (card.width / 2f - card.pivotX) * card.scaleX
+        val cy = card.y + card.pivotY + (card.height / 2f - card.pivotY) * card.scaleY
+        val x1 = ccx + card.width * card.scaleX / 2f - r1
         val x2 = plus.x + plus.width / 2f
         val y2 = plus.y + plus.height / 2f
         val d = hypot(x2 - x1, y2 - cy)
@@ -849,7 +863,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val inset = dp(1.6f)
         clip.reset()
         val cw = card.width * card.scaleX / 2f; val ch = card.height * card.scaleY / 2f
-        val ccx = card.x + card.width / 2f
         rr.set(ccx - cw + inset, cy - ch + inset, ccx + cw - inset, cy + ch - inset)
         clip.addRoundRect(rr, r1 - inset, r1 - inset, Path.Direction.CW)
         // the drop's inside, less where the pill lies over it (the pill's rim crosses it there)
@@ -889,6 +902,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // ------------------------------------------------------------------ gestures (small faces)
 
     private var sx = 0f; private var sy = 0f; private var moved = false; private var crossed = false
+    /** 0 = undecided, 1 = horizontal (tabs), 2 = vertical (Wallet / Space fan / Save). */
+    private var dragAxis = 0
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
     private var navTouch = false; private var navCrossedDir = 0; private var navHoldFired = false
     private var fanArmed = false; private var fanActive = false
@@ -896,6 +911,274 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var fanLastX = 0f; private var fanLastY = 0f
     private var vt: VelocityTracker? = null
     private val slop = ViewConfiguration.get(ctx).scaledTouchSlop
+    private var jellyActive = false
+    private var jellyDragging = false
+    private var jellyBmp: Bitmap? = null
+    private var jellyCardLeft = 0f
+    private var jellyCardTop = 0f
+    private var jellyCardW = 0f
+    private var jellyCardH = 0f
+    private var jellyFingerU = 0.5f
+    private var jellyPullX = 0f
+    private var jellyPullY = 0f
+    private var jellyBlurX = 0f
+    private var jellyBlurY = 0f
+    private var jellyAxis = 0
+    private var jellyNode: Any? = null
+    private val jellyMeshW = 24
+    private val jellyMeshH = 6
+    private val jellyVerts = FloatArray((jellyMeshW + 1) * (jellyMeshH + 1) * 2)
+    private val jellyPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+    private val jellyShadowPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+        colorFilter = PorterDuffColorFilter(0x33000000, PorterDuff.Mode.SRC_IN)
+    }
+    private val JELLY_X = Spring.prop<Island>("jellyX", { it.jellyPullX }, { v, x -> v.jellyPullX = x; v.invalidate() })
+    private val JELLY_Y = Spring.prop<Island>("jellyY", { it.jellyPullY }, { v, y -> v.jellyPullY = y; v.invalidate() })
+    private val JELLY_BX = Spring.prop<Island>("jellyBX", { it.jellyBlurX }, { v, x -> v.jellyBlurX = x.coerceAtLeast(0f); v.invalidate() })
+    private val JELLY_BY = Spring.prop<Island>("jellyBY", { it.jellyBlurY }, { v, y -> v.jellyBlurY = y.coerceAtLeast(0f); v.invalidate() })
+    private var jellyReleasing = 0
+
+    private fun startJelly(axis: Int, downRawX: Float) {
+        if (card.width <= 0 || card.height <= 0 || face.big) return
+        stopJellyImmediately()
+        // Capture the crisp, un-squished resting capsule right before dragging begins.
+        card.cancelSpring(Spring.SCALE_X)
+        card.cancelSpring(Spring.SCALE_Y)
+        card.scaleX = 1f; card.scaleY = 1f
+        card.translationX = 0f; card.translationY = 0f
+        card.pivotX = card.width / 2f; card.pivotY = card.height / 2f
+        val bmp = try {
+            Bitmap.createBitmap(card.width, card.height, Bitmap.Config.ARGB_8888).also { b ->
+                val bc = Canvas(b)
+                card.draw(bc)
+            }
+        } catch (_: Throwable) {
+            return
+        }
+        val loc = IntArray(2); card.getLocationOnScreen(loc)
+        jellyFingerU = ((downRawX - loc[0]) / card.width.toFloat()).coerceIn(0.14f, 0.86f)
+        jellyBmp = bmp
+        jellyCardLeft = card.left.toFloat()
+        jellyCardTop = card.top.toFloat()
+        jellyCardW = card.width.toFloat()
+        jellyCardH = card.height.toFloat()
+        jellyAxis = axis
+        jellyPullX = 0f; jellyPullY = 0f
+        jellyBlurX = 0f; jellyBlurY = 0f
+        jellyActive = true
+        jellyDragging = true
+        jellyReleasing = 0
+        card.alpha = 0f
+        invalidate()
+    }
+
+    private fun stopJellyImmediately() {
+        cancelSpring(JELLY_X); cancelSpring(JELLY_Y)
+        cancelSpring(JELLY_BX); cancelSpring(JELLY_BY)
+        jellyActive = false
+        jellyDragging = false
+        jellyReleasing = 0
+        jellyPullX = 0f; jellyPullY = 0f
+        jellyBlurX = 0f; jellyBlurY = 0f
+        card.alpha = 1f
+        jellyBmp?.recycle()
+        jellyBmp = null
+        if (Build.VERSION.SDK_INT >= 31) {
+            (jellyNode as? RenderNode)?.setRenderEffect(null)
+        }
+        invalidate()
+    }
+
+    private fun buildJellyVerts() {
+        val w = jellyCardW
+        val h = jellyCardH
+        val ox = jellyCardLeft
+        val oy = jellyCardTop
+        val pullX = jellyPullX
+        val pullY = jellyPullY
+        val pfx = (abs(pullX) / dp(32f)).coerceIn(0f, 1.35f)
+        val pfy = (abs(pullY) / dp(34f)).coerceIn(0f, 1.35f)
+        var idx = 0
+        for (row in 0..jellyMeshH) {
+            val v = row.toFloat() / jellyMeshH
+            val vc = v - 0.5f // -0.5..0.5
+            // Parabolic curve so vertical ends bow like pulled gelatin.
+            val hBow = 1f - vc * vc * 4f
+            for (col in 0..jellyMeshW) {
+                val u = col.toFloat() / jellyMeshW
+                var px = ox + u * w
+                var py = oy + v * h
+
+                if (abs(pullX) > 0.01f) {
+                    val stretch = if (pullX > 0f) u else 1f - u
+                    val factor = 0.24f + 0.76f * stretch
+                    val bowBoost = 0.84f + 0.24f * hBow
+                    px += pullX * factor * bowBoost
+                    // Subtle volume-preserving waist pinch as the pill stretches sideways.
+                    py += vc * (-pfx * 0.19f * stretch * h)
+                }
+
+                if (abs(pullY) > 0.01f) {
+                    // Gaussian hump centered right under the user's thumb.
+                    val du = (u - jellyFingerU) / 0.46f
+                    val bell = kotlin.math.exp(-du * du)
+                    val arc = 0.18f + 0.82f * bell
+                    val edgeBias = if (pullY < 0f) 1.22f - 0.44f * v else 0.78f + 0.44f * v
+                    py += pullY * arc * edgeBias
+                    // Narrow horizontally around the pulled dome to feel like real jelly volume.
+                    px += (u - jellyFingerU) * (-pfy * 0.11f * bell * w)
+                }
+
+                jellyVerts[idx++] = px
+                jellyVerts[idx++] = py
+            }
+        }
+    }
+
+    private fun drawJelly(c: Canvas) {
+        val bmp = jellyBmp ?: return
+        if (bmp.isRecycled) return
+        buildJellyVerts()
+        val bx = jellyBlurX
+        val by = jellyBlurY
+        val shadow = !Palette.light || abs(jellyPullY) > 0.5f || abs(jellyPullX) > 0.5f
+        if (Build.VERSION.SDK_INT >= 31 && c.isHardwareAccelerated && (bx > 0.25f || by > 0.25f)) {
+            val pad = dpi(64f)
+            val node = (jellyNode as? RenderNode) ?: RenderNode("jelly").also { jellyNode = it }
+            node.setPosition(0, 0, width + pad * 2, height + pad * 2)
+            node.setClipToBounds(false)
+            node.setRenderEffect(
+                RenderEffect.createBlurEffect(
+                    bx.coerceAtLeast(0.01f),
+                    by.coerceAtLeast(0.01f),
+                    Shader.TileMode.CLAMP,
+                )
+            )
+            val nc = node.beginRecording()
+            nc.translate(pad.toFloat(), pad.toFloat())
+            if (shadow && Palette.light) {
+                nc.save()
+                nc.translate(0f, dp(4f))
+                nc.drawBitmapMesh(bmp, jellyMeshW, jellyMeshH, jellyVerts, 0, null, 0, jellyShadowPaint)
+                nc.restore()
+            }
+            nc.drawBitmapMesh(bmp, jellyMeshW, jellyMeshH, jellyVerts, 0, null, 0, jellyPaint)
+            node.endRecording()
+            c.save()
+            c.translate(-pad.toFloat(), -pad.toFloat())
+            c.drawRenderNode(node)
+            c.restore()
+            return
+        }
+        if (shadow && Palette.light) {
+            c.save()
+            c.translate(0f, dp(4f))
+            c.drawBitmapMesh(bmp, jellyMeshW, jellyMeshH, jellyVerts, 0, null, 0, jellyShadowPaint)
+            c.restore()
+        }
+        c.drawBitmapMesh(bmp, jellyMeshW, jellyMeshH, jellyVerts, 0, null, 0, jellyPaint)
+    }
+
+    private var neckFollowTicks = 0
+    private var plusLagX = 0f
+    private val PLUS_LAG_X = Spring.prop<Island>("plusLagX", { it.plusLagX }, { v, x ->
+        v.plusLagX = x
+        v.plus.translationX = v.overPx + x
+        v.invalidate()
+    })
+    private val neckFollow = object : Runnable {
+        override fun run() {
+            invalidate()
+            val moving = abs(card.translationX) > 0.25f ||
+                abs(card.translationY) > 0.25f ||
+                abs(plusLagX) > 0.25f ||
+                abs(plus.translationY) > 0.25f ||
+                abs(card.scaleX - 1f) > 0.003f ||
+                abs(card.scaleY - 1f) > 0.003f ||
+                jellyActive
+            if (moving && ++neckFollowTicks < 90) postOnAnimation(this) else neckFollowTicks = 0
+        }
+    }
+
+    private fun rubberBand(d: Float, limit: Float): Float = d * limit / (abs(d) + limit)
+
+    private fun applyJellyHorizontal(dx: Float) {
+        val rx = rubberBand(dx * 0.68f, dp(32f))
+        val hx = (abs(rx) / dp(32f)).coerceIn(0f, 1f)
+        if (jellyActive) {
+            jellyPullX = rx
+            jellyPullY = 0f
+            jellyBlurX = hx * dp(2.4f)
+            jellyBlurY = hx * dp(0.35f)
+            plusLagX = if (dx > 0f) rx * 0.56f else rx * 0.42f
+            plus.translationX = overPx + plusLagX
+            plus.translationY = 0f
+            brL.translationX = (if (dx > 0f) rx * 0.24f else rx * 1.04f) * 0.85f
+            brR.translationX = overPx + (if (dx > 0f) rx * 1.04f else rx * 0.24f) * 0.85f
+            val brScale = 1f + 0.26f * hx
+            if (dx > 0f) { brL.scaleY = brScale; brR.scaleY = if (face == Face.MINI) 0.65f else 1f }
+            else { brR.scaleY = brScale; brL.scaleY = if (face == Face.MINI) 0.65f else 1f }
+            invalidate()
+            return
+        }
+        invalidate()
+    }
+
+    private fun applyJellyVertical(dy: Float) {
+        val ry = rubberBand(dy * 0.72f, dp(34f))
+        val vf = (abs(ry) / dp(34f)).coerceIn(0f, 1f)
+        if (jellyActive) {
+            jellyPullX = 0f
+            jellyPullY = ry
+            jellyBlurX = vf * dp(0.35f)
+            jellyBlurY = vf * dp(2.4f)
+            plusLagX = 0f
+            plus.translationX = overPx
+            plus.translationY = ry * 0.28f
+            invalidate()
+            return
+        }
+        invalidate()
+    }
+
+    private fun resetJelly(vx: Float = 0f, vy: Float = 0f) {
+        val restBrY = if (face == Face.MINI) 0.65f else 1f
+        jellyDragging = false
+        if (jellyActive) {
+            val needX = abs(jellyPullX) > 0.1f || abs(vx) > 10f
+            val needY = abs(jellyPullY) > 0.1f || abs(vy) > 10f
+            if (!needX && !needY) {
+                stopJellyImmediately()
+            } else {
+                jellyReleasing = (if (needX) 1 else 0) + (if (needY) 1 else 0)
+                val onDone = {
+                    if (!jellyDragging && --jellyReleasing <= 0) stopJellyImmediately()
+                }
+                // Blur snaps sharp quickly while the gelatinous body springs & overshoots back to rest.
+                spring(JELLY_BX, 0f, 680f, 0.95f)
+                spring(JELLY_BY, 0f, 680f, 0.95f)
+                if (needX) spring(JELLY_X, 0f, 320f, 0.34f, velocity = vx * 0.22f, end = onDone)
+                if (needY) spring(JELLY_Y, 0f, 320f, 0.34f, velocity = vy * 0.22f, end = onDone)
+            }
+        }
+        spring(Spring.TX, 0f, Spring.SOFT, 0.48f)
+        card.spring(Spring.TX, 0f, 340f, 0.42f)
+        card.spring(Spring.TY, 0f, 340f, 0.42f)
+        card.spring(Spring.SCALE_X, 1f, 380f, 0.38f)
+        card.spring(Spring.SCALE_Y, 1f, 380f, 0.38f)
+        card.elevation = dp(8f)
+        spring(PLUS_LAG_X, 0f, 290f, 0.40f, velocity = vx * 0.12f)
+        plus.spring(Spring.TY, 0f, 290f, 0.40f, velocity = vy * 0.12f)
+        brL.spring(Spring.TX, 0f, Spring.SOFT, 0.46f)
+        brR.spring(Spring.TX, overPx, Spring.SOFT, 0.46f)
+        brL.spring(Spring.SCALE_Y, restBrY, Spring.SOFT, 0.48f)
+        brR.spring(Spring.SCALE_Y, restBrY, Spring.SOFT, 0.48f)
+        removeCallbacks(neckFollow)
+        neckFollowTicks = 0
+        postOnAnimation(neckFollow)
+        invalidate()
+    }
+
     private val navHold = Runnable {
         if (navTouch && !moved && canForward) {
             navHoldFired = true
@@ -910,7 +1193,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (fanArmed && !fanActive && takeover == null && (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA)) {
             fanArmed = false
             main.removeCallbacks(longPress)
-            card.spring(Spring.TY, 0f, Spring.STIFF, Spring.SMOOTH)
+            resetJelly()
             if (host.islandSpaceFanStart()) {
                 fanActive = true
                 brL.hot = false; brR.hot = false
@@ -943,8 +1226,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         when (e.actionMasked) {
             MotionEvent.ACTION_DOWN -> {
                 activePointerId = e.getPointerId(0)
-                sx = e.rawX; sy = e.rawY; moved = false; crossed = false
+                sx = e.rawX; sy = e.rawY; moved = false; crossed = false; dragAxis = 0
                 fanArmed = false; fanActive = false
+                removeCallbacks(neckFollow); neckFollowTicks = 0
                 fanAnchorX = e.rawX; fanAnchorY = e.rawY
                 fanLastX = e.rawX; fanLastY = e.rawY
                 main.removeCallbacks(fanDwell)
@@ -958,7 +1242,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 }
                 vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
                 main.postDelayed(longPress, 430)
-                card.spring(Spring.SCALE_X, 0.97f); card.spring(Spring.SCALE_Y, 0.97f)
+                card.pivotX = card.width / 2f; card.pivotY = card.height / 2f
+                card.spring(Spring.SCALE_X, 1.02f, 480f, 0.48f)
+                card.spring(Spring.SCALE_Y, 0.93f, 480f, 0.48f)
+                removeCallbacks(neckFollow); neckFollowTicks = 0; postOnAnimation(neckFollow)
             }
             MotionEvent.ACTION_POINTER_DOWN -> return // Ignore secondary fingers so rawX/rawY never jump.
             MotionEvent.ACTION_POINTER_UP -> {
@@ -1003,31 +1290,41 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     return
                 }
                 val dx = curX - sx; val dy = curY - sy
-                if (!moved && hypot(dx, dy) > slop) { moved = true; main.removeCallbacks(longPress) }
-                if (moved && abs(dx) > abs(dy)) {
+                if (!moved && hypot(dx, dy) > slop) {
+                    moved = true
+                    dragAxis = if (abs(dx) >= abs(dy)) 1 else 2
+                    main.removeCallbacks(longPress)
+                    // Hand control from the tap-down squish spring directly to the drag curve.
+                    cancelSpring(Spring.TX)
+                    cancelSpring(PLUS_LAG_X)
+                    card.cancelSpring(Spring.TX)
+                    card.cancelSpring(Spring.TY)
+                    card.cancelSpring(Spring.SCALE_X)
+                    card.cancelSpring(Spring.SCALE_Y)
+                    plus.cancelSpring(Spring.TY)
+                    brL.cancelSpring(Spring.TX); brR.cancelSpring(Spring.TX)
+                    brL.cancelSpring(Spring.SCALE_Y); brR.cancelSpring(Spring.SCALE_Y)
+                    startJelly(dragAxis, sx)
+                }
+                if (moved && dragAxis == 1) {
                     fanArmed = false; main.removeCallbacks(fanDwell)
-                    card.spring(Spring.TY, 0f, Spring.STIFF, Spring.SMOOTH)
-                    translationX = dx * 0.28f
+                    applyJellyHorizontal(dx)
                     brL.hot = dx > dp(30f); brR.hot = dx < -dp(30f)
                     val over = abs(dx) > dp(56f)
                     if (over && !crossed) { crossed = true; Haptics.threshold(card) } else if (!over) crossed = false
-                } else if (moved && takeover == null && (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA)) {
-                    val verticalUp = dy < -dp(12f) && abs(dy) > abs(dx)
-                    if (verticalUp && host.islandCanSpaceFan()) {
-                        card.translationY = (dy * 0.14f).coerceAtLeast(-dp(10f))
-                        if (dy < -dp(36f) && abs(dy) > abs(dx) * 1.2f) {
-                            if (!fanArmed || hypot(curX - fanAnchorX, curY - fanAnchorY) > dp(10f)) {
-                                fanArmed = true
-                                fanAnchorX = curX; fanAnchorY = curY
-                                main.removeCallbacks(fanDwell)
-                                main.postDelayed(fanDwell, 180)
-                            }
-                        } else if (fanArmed) {
-                            fanArmed = false; main.removeCallbacks(fanDwell)
+                } else if (moved && dragAxis == 2) {
+                    brL.hot = false; brR.hot = false
+                    applyJellyVertical(dy)
+                    val canFan = takeover == null && (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA) && host.islandCanSpaceFan()
+                    if (canFan && dy < -dp(36f)) {
+                        if (!fanArmed || hypot(curX - fanAnchorX, curY - fanAnchorY) > dp(10f)) {
+                            fanArmed = true
+                            fanAnchorX = curX; fanAnchorY = curY
+                            main.removeCallbacks(fanDwell)
+                            main.postDelayed(fanDwell, 180)
                         }
                     } else if (fanArmed) {
                         fanArmed = false; main.removeCallbacks(fanDwell)
-                        card.spring(Spring.TY, 0f, Spring.STIFF, Spring.SMOOTH)
                     }
                 }
             }
@@ -1054,12 +1351,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 main.removeCallbacks(longPress)
                 main.removeCallbacks(fanDwell)
                 fanArmed = false
-                card.spring(Spring.SCALE_X, 1f); card.spring(Spring.SCALE_Y, 1f)
-                card.spring(Spring.TY, 0f, Spring.STIFF, Spring.SMOOTH)
+                dragAxis = 0
                 vt?.addMovement(e); vt?.computeCurrentVelocity(1000)
                 val vx = vt?.xVelocity ?: 0f; val vy = vt?.yVelocity ?: 0f
                 vt?.recycle(); vt = null
-                spring(Spring.TX, 0f, Spring.SOFT, 0.55f, velocity = vx * 0.28f)
+                resetJelly(vx, vy)
                 if (fanActive) {
                     fanActive = false
                     brL.hot = false; brR.hot = false
@@ -1176,6 +1472,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean, art: Bitmap? = null) {
+        if (jellyActive && !jellyDragging) stopJellyImmediately()
         siteColor = color
         incognito = incog
         idleFav.set(color, letter, icon); idleFav.setArt(art)
@@ -1587,10 +1884,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     override fun onDetachedFromWindow() {
         super.onDetachedFromWindow()
+        stopJellyImmediately()
         pendingCmd = null
         main.removeCallbacks(fanDwell)
         main.removeCallbacksAndMessages(null)
         removeCallbacks(dripWhenPill)
+        removeCallbacks(neckFollow); neckFollowTicks = 0
         vt?.recycle(); vt = null
         tintAnim?.cancel()
     }

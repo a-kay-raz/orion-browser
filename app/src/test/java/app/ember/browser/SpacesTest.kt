@@ -157,5 +157,19 @@ class SpacesTest {
         assertEquals(1, SpaceFanMath.hitTestOrb(arc[1].x + 5f, arc[1].y - 4f, arc, hitRadius = 36f))
         assertEquals(-1, SpaceFanMath.hitTestOrb(arc[1].x, arc[1].y - 80f, arc, hitRadius = 36f))
         assertEquals(-1, SpaceFanMath.hitTestOrb(0f, 0f, emptyList(), hitRadius = 36f))
+
+        // Single-Space pull-up-and-hold "+" Create Space release rules.
+        assertEquals(
+            SpaceFanMath.FanAction.CREATE_SPACE,
+            SpaceFanMath.resolveCreateRelease(hoveredCreate = true, pulledUp = true),
+        )
+        assertEquals(
+            SpaceFanMath.FanAction.OPEN_WALLET,
+            SpaceFanMath.resolveCreateRelease(hoveredCreate = false, pulledUp = true),
+        )
+        assertEquals(
+            SpaceFanMath.FanAction.CANCEL,
+            SpaceFanMath.resolveCreateRelease(hoveredCreate = false, pulledUp = false),
+        )
     }
 }

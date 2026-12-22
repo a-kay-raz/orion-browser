@@ -281,7 +281,7 @@ object Spaces {
 /** Pure geometry, hit-testing, and release rules for the swipe-up-and-hold Space fan. */
 object SpaceFanMath {
     enum class FanMode { MOVE, SWITCH }
-    enum class FanAction { MOVE, SWITCH, CANCEL, OPEN_WALLET }
+    enum class FanAction { MOVE, SWITCH, CANCEL, OPEN_WALLET, CREATE_SPACE }
     data class OrbCenter(val x: Float, val y: Float)
 
     fun fanModeFor(isHome: Boolean, isInternal: Boolean, incognito: Boolean): FanMode =
@@ -352,6 +352,13 @@ object SpaceFanMath {
     ): FanAction = when {
         hoveredSpaceId != null && hoveredSpaceId == currentSpaceId -> FanAction.CANCEL
         hoveredSpaceId != null -> if (mode == FanMode.MOVE) FanAction.MOVE else FanAction.SWITCH
+        !pulledUp -> FanAction.CANCEL
+        else -> FanAction.OPEN_WALLET
+    }
+
+    /** Release rule for the single `+` Create Space orb shown when only the default Space exists. */
+    fun resolveCreateRelease(hoveredCreate: Boolean, pulledUp: Boolean): FanAction = when {
+        hoveredCreate -> FanAction.CREATE_SPACE
         !pulledUp -> FanAction.CANCEL
         else -> FanAction.OPEN_WALLET
     }

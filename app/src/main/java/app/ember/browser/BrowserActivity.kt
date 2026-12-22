@@ -226,6 +226,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         root.addView(bottomStrip, FrameLayout.LayoutParams(-1, 0, Gravity.BOTTOM))
         island = Island(this, this)
+        root.clipChildren = false
+        root.clipToPadding = false
         root.addView(island, FrameLayout.LayoutParams(-2, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL))
         spaceFan = app.ember.browser.ui.SpaceFanOverlay(this)
         root.addView(spaceFan, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))
@@ -946,10 +948,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
-    override fun islandCanSpaceFan(): Boolean = spaces.size >= 2 && peek == null && !wallet.showing
+    override fun islandCanSpaceFan(): Boolean = peek == null && !wallet.showing
 
     override fun islandSpaceFanStart(): Boolean {
-        if (spaces.size < 2 || peek != null || wallet.showing) return false
+        if (peek != null || wallet.showing) return false
         val t = current
         val mode = SpaceFanMath.fanModeFor(
             isHome = t?.isHome == true,
@@ -977,6 +979,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             SpaceFanMath.FanAction.SWITCH -> {
                 if (target != null) switchToSpace(target)
             }
+            SpaceFanMath.FanAction.CREATE_SPACE -> openCreateSpaceSheet()
             SpaceFanMath.FanAction.OPEN_WALLET -> islandOpenTabs()
             SpaceFanMath.FanAction.CANCEL -> {}
         }

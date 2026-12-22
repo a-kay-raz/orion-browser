@@ -66,6 +66,14 @@ fun <T : View> T.spring(
     a.animateToFinalPosition(to)
 }
 
+fun View.cancelSpring(prop: FloatPropertyCompat<*>) {
+    @Suppress("UNCHECKED_CAST")
+    val map = getTag(R.id.springs) as? HashMap<Any, SpringSlot> ?: return
+    val slot = map[prop] ?: return
+    slot.onEnd = null
+    slot.anim.cancel()
+}
+
 fun View.stopSprings() {
     @Suppress("UNCHECKED_CAST")
     val map = getTag(R.id.springs) as? HashMap<Any, SpringSlot> ?: return
