@@ -2548,8 +2548,10 @@ object WebExtShim {
         sb.append("      if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', fn, { once: true }); else fn();\n")
         sb.append("      return;\n")
         sb.append("    }\n")
-        sb.append("    if (document.readyState === 'complete') setTimeout(fn, 0);\n")
-        sb.append("    else window.addEventListener('load', () => setTimeout(fn, 0), { once: true });\n")
+        // document_idle: Chrome runs it around DOMContentLoaded, not after full
+        // window load (heavy pages left Dark Reader/cosmetics minutes late).
+        sb.append("    if (document.readyState === 'loading') document.addEventListener('DOMContentLoaded', () => setTimeout(fn, 0), { once: true });\n")
+        sb.append("    else setTimeout(fn, 0);\n")
         sb.append("  }\n")
         for (e in entries) {
             sb.append("  (function(){\n")

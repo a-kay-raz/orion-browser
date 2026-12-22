@@ -387,7 +387,7 @@ object ExtUi {
             Extensions.list().sortedByDescending { Extensions.config(it.row.id).pinned }.filter { ext ->
                 ext.row.enabled && ext.kind == "webext" &&
                     (tab == null || !tab.incognito || ext.row.incognito) &&
-                    (!ext.webExt?.action?.defaultPopup.isNullOrBlank() || !ext.webExt?.optionsPage.isNullOrBlank())
+                    (ext.webExt?.action != null || !ext.webExt?.optionsPage.isNullOrBlank())
             }
         } else emptyList()
         val matching = if (tab != null && url.startsWith("http")) {
@@ -410,7 +410,11 @@ object ExtUi {
         for (ext in popupExts) {
             val badge = Extensions.actionBadge(ext.row.id).takeIf(String::isNotBlank)?.let { " [$it]" } ?: ""
             val title = Extensions.actionTitle(ext.row.id, ext.webExt?.action?.defaultTitle ?: ext.row.name)
-            val subText = if (!ext.webExt?.action?.defaultPopup.isNullOrBlank()) "Open extension popup" else "Open extension options"
+            val subText = when {
+                !ext.webExt?.action?.defaultPopup.isNullOrBlank() -> "Open extension popup"
+                !ext.webExt?.optionsPage.isNullOrBlank() -> "Open extension options"
+                else -> "Run extension"
+            }
             s.option("$title$badge", subText, R.drawable.ic_extensions) {
                 onOpenPopup?.invoke(ext)
             }

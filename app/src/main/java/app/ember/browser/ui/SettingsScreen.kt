@@ -112,12 +112,13 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
         section()
         toggle(R.drawable.ic_shield, "Block ads & trackers", Prefs.adblockEnabled) { Prefs.adblockEnabled = it }
+        toggle(R.drawable.ic_external, "Block popups", Prefs.popupBlockerEnabled) { Prefs.popupBlockerEnabled = it }
         toggle(R.drawable.ic_cookie, "Hide cookie banners", Prefs.hideCookieBanners) { Prefs.hideCookieBanners = it; Adblock.update() }
         toggle(R.drawable.ic_lock, "HTTPS first", Prefs.httpsFirst) { Prefs.httpsFirst = it }
         toggle(R.drawable.ic_eye_off, "Block third-party cookies", Prefs.blockThirdPartyCookies) { Prefs.blockThirdPartyCookies = it }
         row(R.drawable.ic_key, "Passwords", app.ember.browser.Passwords.providerName(this) ?: "Off") { app.ember.browser.Passwords.sheet(act) }
         row(R.drawable.ic_extensions, "Extensions", extSummary()) { (act as? BrowserActivity)?.openExtStore() ?: openExtensions() }
-        row(R.drawable.ic_refresh, "Filter lists", listsStatus()) { Adblock.update(); build(); toast("Updating filter lists…") }
+        row(R.drawable.ic_refresh, "Filter lists", listsStatus()) { filterListsSheet() }
         row(R.drawable.ic_trash, "Clear browsing data", null) { clearData() }
 
         section()
@@ -177,17 +178,30 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         }
     }
 
-    private fun listsStatus() = Adblock.status.let {
-        when {
-            it.startsWith("Updating") -> "Updating…"
-            it.startsWith("Ready") -> {
-                val m = Regex("""(\d+)/(\d+) lists""").find(it)
-                if (m != null && m.groupValues[1] != m.groupValues[2])
-                    "${m.groupValues[1]}/${m.groupValues[2]} lists updated"
-                else "Up to date"
+    private fun listsStatus(): String {
+        val on = Adblock.allLists.count { Prefs.filterListEnabled(it.id) }
+        val base = "$on/${Adblock.allLists.size} on"
+        return if (Adblock.status.startsWith("Updating")) "$base · Updating…" else base
+    }
+
+    /** Every inbuilt filter list with its own switch; a change recompiles the
+     *  engine without (or with) that list. Cookie lists also follow the
+     *  "Hide cookie banners" switch above. */
+    private fun filterListsSheet() {
+        val s = Sheet(act, "Filter lists",
+            "Turn a list off and the engine rebuilds without it. Cookie lists also need \"Hide cookie banners\" on.")
+        Adblock.allLists.forEach { l ->
+            s.check(l.name, Prefs.filterListEnabled(l.id),
+                if (l.cookies) "Cookie banners" else null) { on ->
+                Prefs.setFilterListEnabled(l.id, on)
+                Adblock.update()
+                build()
             }
-            else -> it
         }
+        s.option("Update now", Adblock.status, R.drawable.ic_refresh) {
+            Adblock.update(); build(); toast("Updating filter lists…")
+        }
+        s.show()
     }
 
     // ------------------------------------------------------------------ rows

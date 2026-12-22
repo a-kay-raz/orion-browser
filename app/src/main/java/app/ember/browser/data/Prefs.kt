@@ -72,6 +72,20 @@ object Prefs {
         get() = p.getBoolean("adblock", true)
         set(v) = p.edit().putBoolean("adblock", v).apply()
 
+    /** Inbuilt popup/popunder blocker. Default on, as it always behaved. */
+    var popupBlockerEnabled: Boolean
+        get() = p.getBoolean("popupBlocker", true)
+        set(v) = p.edit().putBoolean("popupBlocker", v).apply()
+
+    /** Filter lists the user turned off by id; empty (the default) = every list on. */
+    fun filterListEnabled(id: String) = id !in p.getStringSet("filterListsOff", emptySet()).orEmpty()
+    @Synchronized
+    fun setFilterListEnabled(id: String, on: Boolean) {
+        val s = HashSet(p.getStringSet("filterListsOff", emptySet()).orEmpty())
+        if (on) s.remove(id) else s.add(id)
+        p.edit().putStringSet("filterListsOff", s).apply()
+    }
+
     var blockThirdPartyCookies: Boolean
         get() = p.getBoolean("block3pc", true)
         set(v) = p.edit().putBoolean("block3pc", v).apply()

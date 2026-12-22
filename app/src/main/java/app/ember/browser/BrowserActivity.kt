@@ -344,15 +344,37 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 if (w == null) cb(null) else w.evaluateJavascript(js) { r -> cb(r) }
             }
         }
+        // RPC arrives off the main thread; runOnUiThread alone returned null
+        // before the action ran, so tabs.update/capture always answered empty.
         app.ember.browser.ext.Extensions.onWxTabAction = { action, tabId, props ->
-            var result: Any? = null
-            runOnUiThread { result = wxTabAction(action, tabId, props) }
-            result
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                wxTabAction(action, tabId, props)
+            } else {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var result: Any? = null
+                runOnUiThread {
+                    try {
+                        if (!isFinishing && !isDestroyed) result = wxTabAction(action, tabId, props)
+                    } finally { latch.countDown() }
+                }
+                latch.await(3L, java.util.concurrent.TimeUnit.SECONDS)
+                result
+            }
         }
         app.ember.browser.ext.Extensions.onWxCaptureTab = { tabId, format, quality ->
-            var result: String? = null
-            runOnUiThread { result = wxCaptureTab(tabId, format, quality) }
-            result
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) {
+                wxCaptureTab(tabId, format, quality)
+            } else {
+                val latch = java.util.concurrent.CountDownLatch(1)
+                var result: String? = null
+                runOnUiThread {
+                    try {
+                        if (!isFinishing && !isDestroyed) result = wxCaptureTab(tabId, format, quality)
+                    } finally { latch.countDown() }
+                }
+                latch.await(5L, java.util.concurrent.TimeUnit.SECONDS)
+                result
+            }
         }
         app.ember.browser.ext.Extensions.onWxOpenActionPopup = { ext, path ->
             runOnUiThread {
@@ -2549,7 +2571,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val target = app.ember.browser.ext.Extensions.list()
                     .firstOrNull { it.row.id == extId && it.row.enabled }
                 if (target != null) {
-                    val path = uri.path?.trimStart('/').orEmpty()
+                    val path = uri.path?.trimStart('/').orEmpty() +
+                        (uri.encodedQuery?.let { "?$it" } ?: "") +
+                        (uri.encodedFragment?.let { "#$it" } ?: "")
                     val blankPopupTab = t.url.isEmpty()
                     main.post {
                         openExtPopup(target, path)
@@ -2841,12 +2865,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
-            if (!isUserGesture) return false // popup blocker
+            if (Prefs.popupBlockerEnabled && !isUserGesture) return false // popup blocker
             val nt = openTab("", parent = t, incognito = t.incognito, select = true, load = false)
             // A gesture can still be a popunder (the tap was on the page, not on the ad):
             // remember who opened this tab so its first navigation can be checked
-            // against the filter lists in shouldOverrideUrlLoading.
-            nt.popupFrom = view.url ?: t.pageUrl
+            // against the filter lists in shouldOverrideUrlLoading. Blocker off =
+            // an ordinary tab, no check at all.
+            if (Prefs.popupBlockerEnabled) nt.popupFrom = view.url ?: t.pageUrl
             (resultMsg.obj as WebView.WebViewTransport).webView = nt.webView
             resultMsg.sendToTarget()
             return true
@@ -3089,13 +3114,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.flash("Enable ${ext.row.name} in Incognito first")
             return
         }
+        // Tapping the extension is the user gesture: click-mode site access
+        // grants this host for the session before anything runs.
+        app.ember.browser.ext.Extensions.grantClickAccess(ext, current?.host)
         val popupPath = if (pageOverride == null) {
             ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
         } else null
         val pagePath = pageOverride?.takeIf(String::isNotBlank)
             ?: popupPath
             ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
-            ?: return
+        if (pagePath == null) {
+            // No popup/options: the tap itself is the action (action.onClicked).
+            app.ember.browser.ext.Extensions.fireActionClicked(ext, current)
+            island.flash(ext.row.name)
+            return
+        }
         app.ember.browser.ext.WebExtBgHost.ensureStarted(ext)
         island.rest()
 
@@ -3137,7 +3170,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                             it.row.enabled
                     }
                     if (other != null) {
-                        val path = req.url?.path?.trimStart('/').orEmpty()
+                        val path = req.url?.path?.trimStart('/').orEmpty() +
+                            (req.url?.encodedQuery?.let { "?$it" } ?: "") +
+                            (req.url?.encodedFragment?.let { "#$it" } ?: "")
                         peek?.leave(0)
                         main.postDelayed({ openExtPopup(other, path) }, 400)
                     }

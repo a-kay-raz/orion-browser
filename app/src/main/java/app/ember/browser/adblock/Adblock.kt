@@ -52,8 +52,9 @@ object Adblock {
         FilterList("easylist-cookies", "EasyList Cookie", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt", cookies = true),
     )
 
-    /** The lists in use with the current settings. */
-    val activeLists get() = allLists.filter { !it.cookies || Prefs.hideCookieBanners }
+    /** The lists in use with the current settings: per-list switch on, and cookie
+     *  lists only while "Hide cookie banners" is on. */
+    val activeLists get() = allLists.filter { Prefs.filterListEnabled(it.id) && (!it.cookies || Prefs.hideCookieBanners) }
     private fun listsKey() = activeLists.joinToString(",") { it.id }
 
     private lateinit var dir: File
@@ -86,7 +87,7 @@ object Adblock {
             val dat = File(dir, "engine-v$ENGINE_FORMAT.dat")
             // Only serve the cached engine if it was built from the lists now in use;
             // a stale set (cookie lists toggled) is rebuilt below instead of served.
-            if (dat.exists() && Prefs.listsKey == listsKey()) {
+            if (dat.exists() && activeLists.isNotEmpty() && Prefs.listsKey == listsKey()) {
                 val t = System.nanoTime()
                 val h = runCatching { AdblockNative.deserialize(dat.readBytes()) }.getOrDefault(0L)
                 if (h != 0L) {
@@ -131,8 +132,18 @@ object Adblock {
     }
 
     private fun updateNow() {
-        setStatus("Updating filter lists…")
         val lists = activeLists
+        if (lists.isEmpty()) {
+            // Every list switched off: no engine at all, and no stale cached
+            // engine may come back on the next start.
+            swap(0L)
+            runCatching { File(dir, "engine-v$ENGINE_FORMAT.dat").delete() }
+            Prefs.listsKey = listsKey()
+            Prefs.listsAttemptAt = System.currentTimeMillis()
+            setStatus("All filter lists off")
+            return
+        }
+        setStatus("Updating filter lists…")
         val texts = ArrayList<String>()
         val trusted = ArrayList<Boolean>()
         var failed = 0
@@ -298,7 +309,9 @@ object Adblock {
      * never checked; this is only for tabs a page opened.
      */
     fun isPopupBlocked(url: String, sourceUrl: String?): Boolean {
-        if (!Prefs.adblockEnabled || handle == 0L) return false
+        // Its own switch, independent of the master adblock toggle: the lists
+        // still decide what counts as a popup, so no lists on = nothing blocked.
+        if (!Prefs.popupBlockerEnabled || handle == 0L) return false
         val u = url.substringBefore('#')
         if (!u.startsWith("http")) return false
         val source = sourceUrl?.takeIf { it.startsWith("http") } ?: u

@@ -492,12 +492,16 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
     }
 
     /** A row with a switch (multi-choice). */
-    fun check(label: String, value: Boolean, onChange: (Boolean) -> Unit) = apply {
+    fun check(label: String, value: Boolean, sub: String? = null, onChange: (Boolean) -> Unit) = apply {
         val row = LinearLayout(a).apply {
             gravity = Gravity.CENTER_VERTICAL; minimumHeight = a.dp(56f).toInt()
             setPadding(a.dp(16f).toInt(), 0, a.dp(14f).toInt(), 0)
         }
-        row.addView(Kit.text(a, label, 16f, col.ink, Kit.MEDIUM), LinearLayout.LayoutParams(0, -2, 1f))
+        val texts = LinearLayout(a).apply { orientation = LinearLayout.VERTICAL }
+        texts.addView(Kit.text(a, label, 16f, col.ink, Kit.MEDIUM))
+        if (sub != null) texts.addView(Kit.text(a, sub, 13f, col.soft),
+            LinearLayout.LayoutParams(-2, -2).apply { topMargin = a.dp(3f).toInt() })
+        row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         val sw = OSwitch(a, value, col.accent, col.raised).apply { this.onChange = onChange }
         row.addView(sw)
         row.setOnClickListener { sw.toggle() }
