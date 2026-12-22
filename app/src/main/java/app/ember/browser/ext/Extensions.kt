@@ -312,6 +312,7 @@ object Extensions {
                 }
             }
         }
+        Prefs.migrateExtensionsMaster(Db.extensions().isNotEmpty())
         reloadFromDb()
         checkAutoUpdates()
     }
@@ -319,7 +320,7 @@ object Extensions {
     /** Silent update check for extensions with auto-update on and a known source. */
     private fun checkAutoUpdates() {
         val due = loadedList.filter {
-            it.row.enabled && !it.row.sourceUrl.isNullOrBlank() && config(it.row.id).autoUpdate
+            running(it) && !it.row.sourceUrl.isNullOrBlank() && config(it.row.id).autoUpdate
         }
         if (due.isEmpty()) return
         rpcIo.execute {
@@ -354,6 +355,11 @@ object Extensions {
 
     fun list(): List<LoadedExt> = loadedList
 
+    /** Actually running: its own Enabled switch AND the master "Enable extensions"
+     *  switch. Every runtime path checks this, never row.enabled alone — the master
+     *  switch used to only show/hide the store while extensions kept running. */
+    fun running(ext: LoadedExt): Boolean = Prefs.extensionsEnabled && ext.row.enabled
+
     fun reloadFromDb() = synchronized(reloadLock) {
         val rows = Db.extensions()
         val list = ArrayList<LoadedExt>(rows.size)
@@ -374,7 +380,7 @@ object Extensions {
         refreshDnrRules()
         WebExtBgHost.syncEnabled(list)
         for (ext in list) {
-            if (ext.row.enabled && ext.kind == "webext") {
+            if (running(ext) && ext.kind == "webext") {
                 if (ext.webExt?.background != null) WebExtBgHost.ensureStarted(ext)
                 rescheduleAlarms(ext)
             } else {
@@ -465,7 +471,7 @@ object Extensions {
         val normal = ArrayList<WebExtDnr.Rule>()
         val incog = ArrayList<WebExtDnr.Rule>()
         for (ext in loadedList) {
-            if (!ext.row.enabled || ext.kind != "webext") continue
+            if (!running(ext) || ext.kind != "webext") continue
             // Revoked DNR permission (either spelling) removes its rules entirely.
             // "click" site access stays in the index: evaluate() site-checks per host,
             // so rules apply only after the user taps the extension on that host.
@@ -705,7 +711,7 @@ object Extensions {
 
     private fun forEachWebExt(tab: Tab?, fn: (LoadedExt) -> Unit) {
         for (ext in loadedList) {
-            if (!ext.row.enabled || ext.kind != "webext") continue
+            if (!running(ext) || ext.kind != "webext") continue
             if (tab != null && tab.incognito && !ext.row.incognito) continue
             fn(ext)
         }
@@ -780,7 +786,7 @@ object Extensions {
     }
 
     fun invokeContextMenu(item: CtxMenuItem, info: JSONObject, tab: JSONObject) {
-        val ext = byId[item.extId] ?: return
+        val ext = byId[item.extId]?.takeIf { running(it) } ?: return
         WebExtBgHost.ensureStarted(ext)
         rpcIo.execute {
             awaitBgProxy(ext, 2_500L)
@@ -805,7 +811,7 @@ object Extensions {
             wxAlarmRunnables.remove(key)
             wxAlarmTimes.remove(key)
             val ext = byId[extId]
-            if (ext != null && ext.row.enabled) {
+            if (ext != null && running(ext)) {
                 WebExtBgHost.ensureStarted(ext)
                 rpcIo.execute {
                     awaitBgProxy(ext, 2_500L)
@@ -1071,7 +1077,7 @@ object Extensions {
         var modifiedHeaders: LinkedHashMap<String, String>? = null
         for ((extId, stages) in wxWebRequestRegs) {
             val ext = byId[extId] ?: continue
-            if (!ext.row.enabled || ext.kind != "webext") continue
+            if (!running(ext) || ext.kind != "webext") continue
             if (incognito && !ext.row.incognito) continue
             if (!siteAllowed(ext, hostOf(pageUrl) ?: hostOf(urlStr))) continue
             if (isPermRevoked(ext, "webRequestBlocking")) continue
@@ -1150,7 +1156,7 @@ object Extensions {
         for ((extId, stages) in wxWebRequestRegs) {
             val regs = stages["onErrorOccurred"] ?: continue
             val ext = byId[extId] ?: continue
-            if (!ext.row.enabled || (incognito && !ext.row.incognito)) continue
+            if (!running(ext) || (incognito && !ext.row.incognito)) continue
             val anyMatch = (0 until regs.length()).mapNotNull { regs.optJSONObject(it) }
                 .any { webRequestMatches(it, url, "other") }
             if (!anyMatch) continue
@@ -2185,7 +2191,7 @@ object Extensions {
                 description = m.description,
                 sourceUrl = preview.sourceUrl ?: existing?.row?.sourceUrl,
                 enabled = existing?.row?.enabled ?: true,
-                incognito = if (existing != null) existing.row.incognito else incognito,
+                incognito = incognito,
                 manifestJson = env.toString(),
                 entryPath = "pkg/manifest.json",
                 installedAt = existing?.row?.installedAt ?: now,
@@ -2196,6 +2202,7 @@ object Extensions {
                 val oldState = File(oldDir, "wx-state.json")
                 if (oldState.isFile) oldState.copyTo(File(dir, "wx-state.json"), overwrite = true)
             }
+            Prefs.extensionsEnabled = true // installing is opting in: the master switch follows
             Db.upsertExtension(row)
             oldDir.deleteRecursively()
             bundleCache.keys.removeIf { it.startsWith("$id|") }
@@ -2204,7 +2211,7 @@ object Extensions {
             reloadFromDb()
             val loaded = byId[id] ?: error("Package vanished after reload")
             // An update must run the new background code, not the old host.
-            if (existing != null && loaded.row.enabled) WebExtBgHost.restart(loaded)
+            if (existing != null && running(loaded)) WebExtBgHost.restart(loaded)
             return loaded
         } catch (t: Throwable) {
             runCatching { preview.stageDir.deleteRecursively() }
@@ -2263,7 +2270,7 @@ object Extensions {
                 id = id, kind = m.kind, name = m.name, version = m.version,
                 description = m.description, sourceUrl = preview.sourceUrl ?: existing?.row?.sourceUrl,
                 enabled = existing?.row?.enabled ?: true,
-                incognito = existing?.row?.incognito ?: incognito,
+                incognito = incognito,
                 manifestJson = manifest, entryPath = entryName,
                 installedAt = existing?.row?.installedAt ?: now, updatedAt = now,
             )
@@ -2280,7 +2287,8 @@ object Extensions {
                 if (oldState.isFile) oldState.copyTo(File(dir, "wx-state.json"), overwrite = true)
             }
             try {
-                Db.upsertExtension(row)
+                Prefs.extensionsEnabled = true // installing is opting in: the master switch follows
+            Db.upsertExtension(row)
             } catch (t: Throwable) {
                 dir.renameTo(stageDir)
                 if (hadExistingDir) oldDir.renameTo(dir)
@@ -2420,7 +2428,7 @@ object Extensions {
     fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
         // Pre-read extension bundles and storage outside `lock` so I/O never stalls other tabs/detach.
         val active = if (tab.noExtensions) emptyList()
-            else loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
+            else loadedList.filter { running(it) && (!tab.incognito || it.row.incognito) }
         val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
         val useIso = isIsolatedWorldSupported()
         val isoExts = if (active.isNotEmpty() && webMsgOk && useIso) active.filter { !it.runsInPageWorld } else emptyList()
@@ -2514,7 +2522,7 @@ object Extensions {
     fun onFallbackPageCommit(w: WebView, tab: Tab) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
-        val active = loadedList.filter { it.row.enabled && (!tab.incognito || it.row.incognito) }
+        val active = loadedList.filter { running(it) && (!tab.incognito || it.row.incognito) }
         if (active.isEmpty()) return
         val specs = active.mapNotNull { buildSpec(it, tab.incognito) }
         if (specs.isEmpty()) return
@@ -2605,7 +2613,7 @@ object Extensions {
     fun refreshStorageScripts(extId: String, incognito: Boolean, tabs: List<Tab>, docStartSupported: Boolean) {
         synchronized(lock) {
             val ext = byId[extId] ?: return
-            if (!ext.row.enabled) return
+            if (!running(ext)) return
             val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             if (!webMsgOk) return
             val useIso = isIsolatedWorldSupported()
@@ -2622,10 +2630,10 @@ object Extensions {
                         // Rebuild the shared page handle with EVERY extension's
                         // MAIN bundle, not just this one, or the others vanish.
                         val mainJs = loadedList
-                            .filter { it.row.enabled && (!t.incognito || it.row.incognito) && it.kind == "webext" }
+                            .filter { running(it) && (!t.incognito || it.row.incognito) && it.kind == "webext" }
                             .mapNotNull { buildWebExtContentBundle(it, worldFilter = "MAIN", includeApiShim = false) }
                         val pageExts = loadedList.filter {
-                            it.row.enabled && (!t.incognito || it.row.incognito) && it.runsInPageWorld
+                            running(it) && (!t.incognito || it.row.incognito) && it.runsInPageWorld
                         }
                         val specs = pageExts.mapNotNull { buildSpec(it, t.incognito) }
                         if (mainJs.isNotEmpty() || specs.isNotEmpty()) {
@@ -2666,14 +2674,14 @@ object Extensions {
                 } else {
                     st.pageHandle?.let { runCatching { it.remove() } }
                     st.pageHandle = null
-                    val pageExts = loadedList.filter { it.row.enabled && (!t.incognito || it.row.incognito) && (!useIso || it.runsInPageWorld) }
+                    val pageExts = loadedList.filter { running(it) && (!t.incognito || it.row.incognito) && (!useIso || it.runsInPageWorld) }
                     val specs = pageExts.mapNotNull { buildSpec(it, t.incognito) }
                     val wxJs = if (!useIso) loadedList
-                        .filter { it.row.enabled && (!t.incognito || it.row.incognito) && it.kind == "webext" }
+                        .filter { running(it) && (!t.incognito || it.row.incognito) && it.kind == "webext" }
                         .mapNotNull { buildWebExtContentBundle(it, worldFilter = "ISOLATED", includeApiShim = true, bridgeName = PAGE_BRIDGE) }
                     else emptyList()
                     val mainJs = loadedList
-                        .filter { it.row.enabled && (!t.incognito || it.row.incognito) && it.kind == "webext" }
+                        .filter { running(it) && (!t.incognito || it.row.incognito) && it.kind == "webext" }
                         .mapNotNull { buildWebExtContentBundle(it, worldFilter = "MAIN", includeApiShim = false) }
                     if ((specs.isNotEmpty() || wxJs.isNotEmpty() || mainJs.isNotEmpty()) && docStartSupported) {
                         if (!st.pageBridgeBound) {
@@ -2722,7 +2730,7 @@ object Extensions {
 
     /** Toolbar tap on an extension with no popup: fire action.onClicked in its background. */
     fun fireActionClicked(ext: LoadedExt, tab: Tab?) {
-        if (ext.kind != "webext" || !ext.row.enabled) return
+        if (ext.kind != "webext" || !running(ext)) return
         grantClickAccess(ext, tab?.host)
         rpcIo.execute {
             awaitBgProxy(ext)
@@ -2734,10 +2742,11 @@ object Extensions {
     }
 
     fun menuCommands(tabId: Long): List<MenuCmd> =
-        menus[tabId]?.let { list -> synchronized(list) { list.toList() } } ?: emptyList()
+        if (!Prefs.extensionsEnabled) emptyList()
+        else menus[tabId]?.let { list -> synchronized(list) { list.toList() } } ?: emptyList()
 
     fun invokeMenuCommand(cmd: MenuCmd) {
-        val ext = byId[cmd.extId] ?: return
+        val ext = byId[cmd.extId]?.takeIf { running(it) } ?: return
         val lp = proxies[cmd.extId]?.get(cmd.frameKey) ?: return
         val msg = JSONObject().put("sec", ext.secret).put("push", "menuInvoke").put("cmdId", cmd.cmdId).toString()
         main.post { runCatching { lp.proxy.postMessage(msg) } }
@@ -2846,7 +2855,7 @@ object Extensions {
         val prefix = "https://$extId${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}/"
         if (!targetUrl.startsWith(prefix)) return null
         val ext = byId[extId]
-        if (ext == null || !ext.row.enabled || (incognito && !ext.row.incognito)) return null
+        if (ext == null || !running(ext) || (incognito && !ext.row.incognito)) return null
         val rawRel = targetUrl.removePrefix(prefix).substringBefore('#').substringBefore('?').trimStart('/').replace('\\', '/')
         if (rawRel.isEmpty() || '\u0000' in rawRel || rawRel.split('/').any { it == ".." }) return null
         val war = ext.webExt?.webAccessible ?: return null
@@ -2895,7 +2904,7 @@ object Extensions {
 
         val id = host.removeSuffix(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)
         val ext = byId[id]
-        if (ext == null || !ext.row.enabled || (incognito && !ext.row.incognito)) {
+        if (ext == null || !running(ext) || (incognito && !ext.row.incognito)) {
             return emptyResp(404, "Not Found")
         }
 
@@ -2966,7 +2975,7 @@ object Extensions {
         } else {
             bySecret[sec] ?: return@WebMessageListener
         }
-        if (!ext.row.enabled || (incognito && !ext.row.incognito)) return@WebMessageListener
+        if (!running(ext) || (incognito && !ext.row.incognito)) return@WebMessageListener
         // User-revoked permissions: the matching API refuses, like Chrome after revocation.
         val revokedGate = when {
             op.startsWith("wx.cookies.") -> "cookies"

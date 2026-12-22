@@ -453,7 +453,7 @@ class ExtStoreScreen(
         val labelCol = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL }
         labelCol.addView(Kit.text(this, "Enable extensions", 14.5f, c.ink, Kit.BOLD))
         labelCol.addView(
-            Kit.text(this, "Show the experimental store", 12f, c.soft, Kit.REGULAR),
+            Kit.text(this, "Off stops every extension and hides the store", 12f, c.soft, Kit.REGULAR),
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(2f) },
         )
         toggleCard.addView(labelCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dpi(12f) })
@@ -462,6 +462,11 @@ class ExtStoreScreen(
         sw.onChange = { on ->
             Haptics.confirm(sw)
             app.ember.browser.data.Prefs.extensionsEnabled = on
+            // Master switch, not just the store gate: background hosts, alarms
+            // and DNR follow reloadFromDb, open tabs re-attach without (or with)
+            // their content scripts.
+            Extensions.reloadFromDb()
+            (act as? BrowserActivity)?.onExtensionsChanged(null, fromSettings = true)
             applyExtensionsGate(animate = true)
         }
         toggleCard.setOnClickListener { sw.toggle() }
@@ -1751,8 +1756,10 @@ class ExtStoreScreen(
             "Scripts run on the pages they match. Prefer well-known authors and read the preview — only continue if its permissions fit the job."))
         s.add(helpRow(R.drawable.ic_settings, 0xFF8E8E93.toInt(), "Manage anytime, privately",
             "Installed lists everything on this phone. Toggle off/on to update open tabs, or tap for runtime missing-API reports and removal. Files stay local (no account or sync) and off in Incognito unless allowed."))
-        s.option("Hide extensions screen", "Go back to the Not Baked page", R.drawable.ic_eye_off) {
+        s.option("Turn extensions off", "Stops every extension; back to the Not Baked page", R.drawable.ic_eye_off) {
             app.ember.browser.data.Prefs.extensionsEnabled = false
+            Extensions.reloadFromDb()
+            (act as? BrowserActivity)?.onExtensionsChanged(null, fromSettings = true)
             applyExtensionsGate(animate = true)
         }
         s.buttons(null, "Got it") { }

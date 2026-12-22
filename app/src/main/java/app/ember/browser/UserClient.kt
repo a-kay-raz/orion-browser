@@ -193,12 +193,15 @@ object UserClient {
     fun openPickerSheet(
         act: Activity,
         host: String?,
+        siteOnlyInit: Boolean? = null,
         onApplied: (siteOnly: Boolean, preset: Preset) -> Unit,
     ) {
         val cleanHost = host?.removePrefix("www.")
         val siteOverride = Prefs.userClientFor(host)
-        var siteOnly = host != null
-        val activePreset = Preset.fromId(siteOverride ?: Prefs.userClientId)
+        var siteOnly = siteOnlyInit ?: (host != null)
+        // The tick must show what the current scope actually uses: site scope
+        // shows the site override (or global), global scope shows the global.
+        val activePreset = Preset.fromId(if (siteOnly) siteOverride ?: Prefs.userClientId else Prefs.userClientId)
         val sub = if (cleanHost != null) {
             "Current on $cleanHost: ${activePreset.label}"
         } else {
@@ -207,7 +210,12 @@ object UserClient {
 
         val s = Sheet(act, "User client", sub)
         if (cleanHost != null) {
-            s.check("Only for $cleanHost", siteOnly) { siteOnly = it }
+            // Flipping scope reopens the sheet so the tick moves to the preset
+            // that scope really uses; before, it stayed on the other scope's.
+            s.check("Only for $cleanHost", siteOnly) { on ->
+                s.dismiss()
+                openPickerSheet(act, host, siteOnlyInit = on, onApplied = onApplied)
+            }
         }
         Preset.values().forEach { p ->
             val selected = p == activePreset

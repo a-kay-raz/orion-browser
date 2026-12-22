@@ -51,7 +51,7 @@ object WebExtBgHost {
     fun ensureStarted(ext: Extensions.LoadedExt) {
         val m = ext.webExt ?: return
         val bg = m.background ?: return
-        if (!ext.row.enabled) return
+        if (!Extensions.running(ext)) return
         if (hosts.containsKey(ext.row.id)) {
             touch(ext.row.id)
             return
@@ -68,11 +68,11 @@ object WebExtBgHost {
 
     /** Tear down hosts for extensions that were disabled or uninstalled. */
     fun syncEnabled(activeExts: List<Extensions.LoadedExt>) {
-        val keep = activeExts.filter { it.row.enabled && it.webExt?.background != null }.map { it.row.id }.toSet()
+        val keep = activeExts.filter { Extensions.running(it) && it.webExt?.background != null }.map { it.row.id }.toSet()
         for (id in hosts.keys.toList()) {
             if (id !in keep) stop(id)
         }
-        val keepOff = activeExts.filter { it.row.enabled }.map { it.row.id }.toSet()
+        val keepOff = activeExts.filter { Extensions.running(it) }.map { it.row.id }.toSet()
         for (id in offscreens.keys.toList()) {
             if (id !in keepOff) closeOffscreen(id)
         }
@@ -126,7 +126,7 @@ object WebExtBgHost {
     fun createOffscreen(ext: Extensions.LoadedExt, path: String): Boolean {
         if (offscreens.containsKey(ext.row.id)) return true
         val ctx = appCtx ?: return false
-        if (!ext.row.enabled) return false
+        if (!Extensions.running(ext)) return false
         main.post {
             if (offscreens.containsKey(ext.row.id)) return@post
             if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return@post
@@ -178,7 +178,7 @@ object WebExtBgHost {
 
     @SuppressLint("SetJavaScriptEnabled")
     private fun startOnMain(ctx: Context, ext: Extensions.LoadedExt, bg: WebExtPkg.Background) {
-        val live = Extensions.list().firstOrNull { it.row.id == ext.row.id && it.row.enabled } ?: return
+        val live = Extensions.list().firstOrNull { it.row.id == ext.row.id && Extensions.running(it) } ?: return
         if (hosts.containsKey(live.row.id)) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         main.postDelayed({
@@ -234,7 +234,7 @@ object WebExtBgHost {
                 if (retries <= MAX_CRASH_RETRIES) {
                     val backoffMs = (2_000L shl (retries - 1)).coerceAtMost(30_000L)
                     main.postDelayed({
-                        Extensions.list().firstOrNull { it.row.id == ext.row.id && it.row.enabled }?.let(::ensureStarted)
+                        Extensions.list().firstOrNull { it.row.id == ext.row.id && Extensions.running(it) }?.let(::ensureStarted)
                     }, backoffMs)
                 }
                 return true

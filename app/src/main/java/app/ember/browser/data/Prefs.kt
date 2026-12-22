@@ -67,18 +67,18 @@ object Prefs {
 
     var searchEngine: SearchEngine
         get() = runCatching { SearchEngine.valueOf(p.getString("engine", "GOOGLE")!!) }.getOrDefault(SearchEngine.GOOGLE)
-        set(v) = p.edit().putString("engine", v.name).apply()
+        set(v) { p.edit().putString("engine", v.name).commit() }
 
     /** Custom search URL with %s for the query. */
     var customSearch: String
         get() = p.getString("customSearch", "") ?: ""
-        set(v) = p.edit().putString("customSearch", v).apply()
+        set(v) { p.edit().putString("customSearch", v).commit() }
 
     /** Black (default), White, Paper or Glass. Older installs with the white pill style start on White. */
     var theme: Theme
         get() = runCatching { Theme.valueOf(p.getString("theme", null) ?: if (p.getString("islandStyle2", "") == "WHITE") "WHITE" else "BLACK") }
             .getOrDefault(Theme.BLACK)
-        set(v) = p.edit().putString("theme", v.name).apply()
+        set(v) { p.edit().putString("theme", v.name).commit() }
 
     /** Glass theme clarity 0..100: navigation pill only — higher = lighter tint, halka blur. */
     var glassClarity: Int
@@ -87,16 +87,16 @@ object Prefs {
 
     var searchSuggestions: Boolean
         get() = p.getBoolean("suggest", true)
-        set(v) = p.edit().putBoolean("suggest", v).apply()
+        set(v) { p.edit().putBoolean("suggest", v).commit() }
 
     var adblockEnabled: Boolean
         get() = p.getBoolean("adblock", true)
-        set(v) = p.edit().putBoolean("adblock", v).apply()
+        set(v) { p.edit().putBoolean("adblock", v).commit() }
 
     /** Inbuilt popup/popunder blocker. Default on, as it always behaved. */
     var popupBlockerEnabled: Boolean
         get() = p.getBoolean("popupBlocker", true)
-        set(v) = p.edit().putBoolean("popupBlocker", v).apply()
+        set(v) { p.edit().putBoolean("popupBlocker", v).commit() }
 
     /** Filter lists the user turned off by id; empty (the default) = every list on. */
     fun filterListEnabled(id: String) = id !in p.getStringSet("filterListsOff", emptySet()).orEmpty()
@@ -104,24 +104,36 @@ object Prefs {
     fun setFilterListEnabled(id: String, on: Boolean) {
         val s = HashSet(p.getStringSet("filterListsOff", emptySet()).orEmpty())
         if (on) s.remove(id) else s.add(id)
-        p.edit().putStringSet("filterListsOff", s).apply()
+        p.edit().putStringSet("filterListsOff", s).commit()
     }
 
     var blockThirdPartyCookies: Boolean
         get() = p.getBoolean("block3pc", true)
-        set(v) = p.edit().putBoolean("block3pc", v).apply()
+        set(v) { p.edit().putBoolean("block3pc", v).commit() }
 
-    /** Extensions screen opt-in gate: off by default so shipping builds show the "Not Baked" screen. */
+    /** Master extension switch: off stops every extension running and hides the store
+     *  behind the "Not Baked" gate. Default off for a fresh install with none installed. */
     var extensionsEnabled: Boolean
         get() = p.getBoolean("extEnabled", false)
-        set(v) = p.edit().putBoolean("extEnabled", v).apply()
+        set(v) { p.edit().putBoolean("extEnabled", v).commit() }
+
+    /** One-time: this switch used to only show/hide the store while installed extensions
+     *  kept running either way. Now it is the master switch, so an existing install with
+     *  extensions must not have them silently stop on update — carry "they were running"
+     *  over as on. Afterwards the switch is the user's, exactly as set. */
+    fun migrateExtensionsMaster(hasInstalled: Boolean) {
+        if (p.getBoolean("extMasterFix1", false)) return
+        val e = p.edit().putBoolean("extMasterFix1", true)
+        if (hasInstalled && !p.getBoolean("extEnabled", false)) e.putBoolean("extEnabled", true)
+        e.commit()
+    }
 
     /** Home screen widgets (all off by default: a clean home). They live in one swipeable stack. */
     val WIDGETS = listOf(
         "crushed" to "Ads crushed", "moon" to "Moon tonight", "note" to "Sticky note", "back" to "Jump back in", "later" to "Read later",
     )
     fun widgetOn(id: String) = p.getBoolean("w_$id", false)
-    fun setWidget(id: String, on: Boolean) = p.edit().putBoolean("w_$id", on).apply()
+    fun setWidget(id: String, on: Boolean) { p.edit().putBoolean("w_$id", on).commit() }
 
     /** Pages saved for later (swipe the pill down): JSON [{u, t}], newest first. */
     var readLater: List<Pair<String, String>>
@@ -165,7 +177,7 @@ object Prefs {
      *  Default off: a restart returns to the tab that was current when the app was left. */
     var homeOnStart: Boolean
         get() = p.getBoolean("homeOnStart", false)
-        set(v) = p.edit().putBoolean("homeOnStart", v).apply()
+        set(v) { p.edit().putBoolean("homeOnStart", v).commit() }
 
     /** The version whose "What's new" was last shown ("" = never: a fresh install skips it). */
     var seenVersion: String
@@ -175,16 +187,16 @@ object Prefs {
     /** Orion always runs full screen: status and navigation bars hidden (an edge swipe shows them for a moment). */
     var fullscreen: Boolean
         get() = p.getBoolean("fullscreen", false)
-        set(v) = p.edit().putBoolean("fullscreen", v).apply()
+        set(v) { p.edit().putBoolean("fullscreen", v).commit() }
 
     /** Quick actions (hold the pill) the user took out of the menu. */
     var hiddenActions: Set<String>
         get() = p.getStringSet("hiddenActions", emptySet())?.toSet() ?: emptySet()
-        set(v) = p.edit().putStringSet("hiddenActions", v).apply()
+        set(v) { p.edit().putStringSet("hiddenActions", v).commit() }
 
     var restoreTabs: Boolean
         get() = p.getBoolean("restoreTabs", true)
-        set(v) = p.edit().putBoolean("restoreTabs", v).apply()
+        set(v) { p.edit().putBoolean("restoreTabs", v).commit() }
 
     var savedTabs: String
         get() = p.getString("tabs", "") ?: ""
@@ -212,7 +224,7 @@ object Prefs {
     /** Cookie-notice filter lists (uBO + EasyList Cookie). */
     var hideCookieBanners: Boolean
         get() = p.getBoolean("hideCookies", true)
-        set(v) = p.edit().putBoolean("hideCookies", v).apply()
+        set(v) { p.edit().putBoolean("hideCookies", v).commit() }
 
     /** Sites whose CSP refused the scriptlet <script>: the app injects scriptlets there itself (LRU-capped). */
     private const val MAX_CSP_ORIGINS = 64
@@ -236,27 +248,27 @@ object Prefs {
     /** Darken light pages when the phone is in dark mode. */
     var darkPages: Boolean
         get() = p.getBoolean("darkPages", false)
-        set(v) = p.edit().putBoolean("darkPages", v).apply()
+        set(v) { p.edit().putBoolean("darkPages", v).commit() }
 
     /** Try https:// first for links and addresses that say http://. */
     var httpsFirst: Boolean
         get() = p.getBoolean("httpsFirst", true)
-        set(v) = p.edit().putBoolean("httpsFirst", v).apply()
+        set(v) { p.edit().putBoolean("httpsFirst", v).commit() }
 
     /** Download method (Settings → Downloads). Default in-app, as before. */
     var downloadMethod: DownloadMethod
         get() = runCatching { DownloadMethod.valueOf(p.getString("downloadMethod", "IN_APP")!!) }.getOrDefault(DownloadMethod.IN_APP)
-        set(v) = p.edit().putString("downloadMethod", v.name).apply()
+        set(v) { p.edit().putString("downloadMethod", v.name).commit() }
 
     /** Default external download app (package name); "" = system chooser every time. */
     var downloadApp: String
         get() = p.getString("downloadApp", "") ?: ""
-        set(v) = p.edit().putString("downloadApp", v).apply()
+        set(v) { p.edit().putString("downloadApp", v).commit() }
 
     /** Media keeps playing in the background with a notification, and videos pop out when you leave. */
     var mediaPopup: Boolean
         get() = p.getBoolean("mediaPopup", true)
-        set(v) = p.edit().putBoolean("mediaPopup", v).apply()
+        set(v) { p.edit().putBoolean("mediaPopup", v).commit() }
 
     /** Asked once for the download notification permission (Android 13+), never nagged again. */
     var askedDownloadNotifications: Boolean
@@ -271,7 +283,7 @@ object Prefs {
     /** The pill shrinks out of the way while you scroll down a page. */
     var shrinkWhileReading: Boolean
         get() = p.getBoolean("shrinkReading", true)
-        set(v) = p.edit().putBoolean("shrinkReading", v).apply()
+        set(v) { p.edit().putBoolean("shrinkReading", v).commit() }
 
     /** Translate target language (ISO code); empty = the phone's language. */
     var translateTo: String
@@ -293,7 +305,7 @@ object Prefs {
     private fun toggleHost(key: String, host: String, on: Boolean) {
         val s = HashSet(hostSet(key))
         if (on) s.add(host) else s.remove(host)
-        p.edit().putStringSet(key, s).apply()
+        p.edit().putStringSet(key, s).commit()
     }
 
     // www.x and x are the same site for the per-site toggle: store/check without the
@@ -305,7 +317,7 @@ object Prefs {
         val s = HashSet(hostSet("abOff"))
         s.removeAll { normHost(it) == normHost(host) } // also drops a legacy www. entry
         if (disabled) s.add(normHost(host))
-        p.edit().putStringSet("abOff", s).apply()
+        p.edit().putStringSet("abOff", s).commit()
     }
 
     /** Site permissions the user allowed (kind: cam / mic / geo / drm), remembered per site. */
@@ -330,12 +342,12 @@ object Prefs {
     /** Global User client preset ID (see [app.ember.browser.UserClient.Preset]). */
     var userClientId: String
         get() = p.getString("userClient", "default") ?: "default"
-        set(v) = p.edit().putString("userClient", v).apply()
+        set(v) { p.edit().putString("userClient", v).commit() }
 
     /** Global custom User-Agent string when [userClientId] == "custom". */
     var customUserAgent: String
         get() = p.getString("customUa", "") ?: ""
-        set(v) = p.edit().putString("customUa", v).apply()
+        set(v) { p.edit().putString("customUa", v).commit() }
 
     /** Per-site User client override (null = use global [userClientId]). */
     fun userClientFor(host: String?): String? {
@@ -351,7 +363,7 @@ object Prefs {
         } else {
             e.putString("ua_$base", id)
         }
-        e.apply()
+        e.commit()
     }
 
     fun customUserAgentFor(host: String?): String? {
@@ -367,7 +379,7 @@ object Prefs {
         } else {
             e.putString("uac_$base", ua)
         }
-        e.apply()
+        e.commit()
     }
 
     /** Global pill position the user set: true = pill up, false = pill down, null = auto
@@ -383,8 +395,9 @@ object Prefs {
 
     /** Text size per site, in percent (100 = the site's own). */
     fun textZoomFor(host: String?): Int = if (host == null) 100 else p.getInt("zoom_$host", 100)
-    fun setTextZoomFor(host: String, pct: Int) =
-        if (pct == 100) p.edit().remove("zoom_$host").apply() else p.edit().putInt("zoom_$host", pct).apply()
+    fun setTextZoomFor(host: String, pct: Int) {
+        if (pct == 100) p.edit().remove("zoom_$host").commit() else p.edit().putInt("zoom_$host", pct).commit()
+    }
 
     /** Hosts where https:// didn't work, so Orion stays on http:// there. */
     fun isHttpOnly(host: String?) = host != null && host in hostSet("httpOnly")

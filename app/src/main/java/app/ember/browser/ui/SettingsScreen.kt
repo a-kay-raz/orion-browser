@@ -150,6 +150,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun extSummary(): String {
         val list = app.ember.browser.ext.Extensions.list()
         if (list.isEmpty()) return "None"
+        if (!Prefs.extensionsEnabled) return "Off"
         return "${list.count { it.row.enabled }} active"
     }
 

@@ -69,9 +69,10 @@ object ExtUi {
         val ver = live.row.version.takeIf { it.isNotEmpty() }?.let { "v$it · " } ?: ""
         val desc = live.row.description.ifBlank { (live.matches + live.includes).take(3).joinToString(", ") }
         val s = Sheet(act, live.row.name, "$ver$kindLabel" + if (desc.isNotBlank()) "\n$desc" else "")
-        val curHost = siteHost?.takeIf { it.isNotBlank() }
-            ?: tabs.firstOrNull { it.url.startsWith("http") }?.host
-                ?.removePrefix("www.")?.takeIf { it.isNotBlank() }
+        // Only the site the caller actually came from. Guessing "the first http
+        // tab" put the Run-on switch on whatever site happened to be first in
+        // the tab list, so flipping it changed a different site than shown.
+        val curHost = siteHost?.takeIf { it.isNotBlank() }?.removePrefix("www.")
 
         s.check("Enabled", live.row.enabled) { on ->
             Extensions.setEnabled(live.row.id, on)
@@ -81,7 +82,7 @@ object ExtUi {
             Extensions.setIncognito(live.row.id, on)
             onChanged(live.row.id)
         }
-        s.check("Pin to toolbar", cfg.pinned) { on ->
+        s.check("Pin to top", cfg.pinned) { on ->
             Extensions.saveConfig(live.row.id, Extensions.config(live.row.id).copy(pinned = on))
             onChanged(live.row.id)
         }
@@ -148,7 +149,7 @@ object ExtUi {
                             revokedPerms = if (revoked) c0.revokedPerms - perm else (c0.revokedPerms + perm).distinct(),
                         ))
                         onChanged(live.row.id)
-                        openDetailSheet(act, live, tabs, onChanged = onChanged)
+                        openDetailSheet(act, live, tabs, siteHost = curHost, onChanged = onChanged)
                     }
                 }
             }
@@ -172,7 +173,7 @@ object ExtUi {
                     addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF59E0B.toInt()), lines.joinToString("\n"))
                     s.option("Clear error log", null, R.drawable.ic_trash) {
                         Extensions.clearRuntimeLog(live.row.id)
-                        openDetailSheet(act, live, tabs, onChanged = onChanged)
+                        openDetailSheet(act, live, tabs, siteHost = curHost, onChanged = onChanged)
                     }
                 }
                 else -> addInfoRow(act, s, R.drawable.ic_check, compatColor(s, 0xFF2FBF71.toInt()),
@@ -385,7 +386,7 @@ object ExtUi {
         val cmds = if (tab != null) Extensions.menuCommands(tab.id) else emptyList()
         val popupExts = if (onOpenPopup != null) {
             Extensions.list().sortedByDescending { Extensions.config(it.row.id).pinned }.filter { ext ->
-                ext.row.enabled && ext.kind == "webext" &&
+                Extensions.running(ext) && ext.kind == "webext" &&
                     (tab == null || !tab.incognito || ext.row.incognito) &&
                     (ext.webExt?.action != null || !ext.webExt?.optionsPage.isNullOrBlank())
             }

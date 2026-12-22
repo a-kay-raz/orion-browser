@@ -464,10 +464,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun refreshFromSettings() {
         // Settings is an internal tab, so onResume never fires for its toggles: this runs
         // when leaving that tab too, and must reach tabs that already exist.
-        tabs.forEach { it.webView?.let { w ->
+        tabs.forEach { tab -> tab.webView?.let { w ->
             applyDarkPages(w)  // re-registers the document-start handler and toggles the live page
-            CookieManager.getInstance().setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
+            // Incognito tabs live on their own profile's CookieManager; the default
+            // one never reaches them, so the toggle used to skip incognito tabs.
+            val cm = if (tab.incognito && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                runCatching { androidx.webkit.ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+                    ?: CookieManager.getInstance()
+            } else CookieManager.getInstance()
+            cm.setAcceptThirdPartyCookies(w, !Prefs.blockThirdPartyCookies)
         } }
+        // Shrink switched off while the pill was shrunk: onPageScroll returns early
+        // with the setting off, so nothing would ever unshrink it.
+        if (!Prefs.shrinkWhileReading && island.isReading) { island.setReading(false); updateLift() }
         refreshScriptlets()
         releasePendingPopups() // popup blocker may have been switched off in Settings
         applyFullscreen()
@@ -1096,6 +1105,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                         if (!next) {
                             val siteClient = UserClient.Preset.fromId(Prefs.userClientFor(h))
                             if (siteClient.isDesktop) Prefs.setUserClientFor(h, null)
+                            // Global client is a desktop preset and this site has no
+                            // override: clearing the desktop flag alone changed
+                            // nothing (resolve still gave a desktop UA, tile stayed
+                            // on). Pin this site to the mobile client instead;
+                            // toggling Desktop back on resolves it to desktop again.
+                            else if (Prefs.userClientFor(h) == null &&
+                                UserClient.Preset.fromId(Prefs.userClientId).isDesktop)
+                                Prefs.setUserClientFor(h, UserClient.Preset.DEFAULT.id)
                         }
                     }
                     applyDesktop(it, next)
@@ -2040,6 +2057,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.evaluateJavascript("window.__emberReaderTheme='$theme';$js") { r ->
             if (r == "true") { t.reader = true; island.flash("📖 " + if (t.readMinutes > 0) "${t.readMinutes} min read" else "Reader view") }
             else island.flash("No article found on this page")
+            // The menu tile flips from t.reader, which only settles here — the
+            // refresh right after the tap still showed the old state.
+            island.refreshActions(actions(), menuZoom())
         }
     }
 
@@ -2700,7 +2720,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (req.isForMainFrame && uri.host?.endsWith(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) == true) {
                 val extId = uri.host!!.removeSuffix(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)
                 val target = app.ember.browser.ext.Extensions.list()
-                    .firstOrNull { it.row.id == extId && it.row.enabled }
+                    .firstOrNull { it.row.id == extId && app.ember.browser.ext.Extensions.running(it) }
                 if (target != null) {
                     val path = uri.path?.trimStart('/').orEmpty() +
                         (uri.encodedQuery?.let { "?$it" } ?: "") +
@@ -3290,7 +3310,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** Hold a link: it opens as a live card over the page (see [Peek]); the page stays as it was. */
     @SuppressLint("SetJavaScriptEnabled")
     private fun openExtPopup(ext: app.ember.browser.ext.Extensions.LoadedExt, pageOverride: String? = null) {
-        if (peek != null || !ext.row.enabled) return
+        if (peek != null || !app.ember.browser.ext.Extensions.running(ext)) return
         val incog = current?.incognito == true
         if (incog && !ext.row.incognito) {
             island.flash("Enable ${ext.row.name} in Incognito first")
@@ -3349,7 +3369,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 if (uHost != null && uHost.endsWith(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)) {
                     val other = app.ember.browser.ext.Extensions.list().firstOrNull {
                         it.row.id == uHost.removeSuffix(app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) &&
-                            it.row.enabled
+                            app.ember.browser.ext.Extensions.running(it)
                     }
                     if (other != null) {
                         val path = req.url?.path?.trimStart('/').orEmpty() +
