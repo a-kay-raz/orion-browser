@@ -1670,7 +1670,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val uri = runCatching { Uri.parse(url) }.getOrNull() ?: return false
         if (uri.scheme != "http" && uri.scheme != "https") return false
         val from = t.popupFrom
-        if (from == null) return swapGate(t, url, uri.host, method)
+        if (from == null) return swapGate(t, url, uri.host, method, hasGesture)
         if (!Prefs.popupBlockerEnabled) { clearPopup(t); return false }
         if (url == t.popupLastUrl) return false // already judged and allowed
         val now = SystemClock.uptimeMillis()
@@ -1695,10 +1695,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // taps something in it, or it has been sitting there a while. A slow
         // meta-refresh/JS hop used to outwait a 2 s window and sail through.
         if (hasGesture) { clearPopup(t); return false }
-        if (now - t.popupLandedAt > 10_000 && !isRedirect) { clearPopup(t); return false }
+        if (now - t.popupLandedAt > 10_000) { clearPopup(t); return false }
         val source = t.popupLastUrl ?: from
         val sameHost = uri.host == t.popupFirstHost
-        if (Adblock.isPopupBlocked(url, source, method, popupRulesOnly = sameHost)) {
+        // A server redirect is the landed site's own move (a domain change,
+        // movies4u.fly -> movies4u.fast): only the lists' explicit $popup
+        // rules may kill it, never a plain subresource/generic pattern that
+        // happens to match the new home. JS/meta hops keep the full check —
+        // that is how a redirector page sends a popunder to a plain-rule ad.
+        if (Adblock.isPopupBlocked(url, source, method, popupRulesOnly = sameHost || isRedirect)) {
             blockPopup(t); return true
         }
         t.popupLastUrl = url
@@ -1714,8 +1719,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      * swap; stop it and the user keeps their page. (The reverse order — page
      * navigates first, then opens the tab — cannot be told from a legit redirect.)
      */
-    private fun swapGate(t: Tab, url: String, destHost: String?, method: String): Boolean {
-        if (!Prefs.popupBlockerEnabled || t.lastPopupAt == 0L || t === current) return false
+    private fun swapGate(t: Tab, url: String, destHost: String?, method: String, hasGesture: Boolean): Boolean {
+        // A navigation the user tapped is never the swap, wherever the tab sits.
+        if (hasGesture || !Prefs.popupBlockerEnabled || t.lastPopupAt == 0L || t === current) return false
         if (SystemClock.uptimeMillis() - t.lastPopupAt > 1500) return false
         if (sameSite(destHost, hostOf(t.pageUrl))) return false
         if (!Adblock.isPopupBlocked(url, t.pageUrl, method)) return false
@@ -2206,6 +2212,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         else w.removeJavascriptInterface(PageScripts.HOME)
         t.fresh = true; t.backedHome = false
         clearPopup(t) // app/user-chosen address: an ordinary tab now
+        t.lastPopupAt = 0L // and its redirect is the site's own move, never a swap
         w.loadUrl(u)
         if (!t.incognito && t in tabs) saveTabs()
         if (t === current) updateIsland()
