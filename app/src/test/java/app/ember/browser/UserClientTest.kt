@@ -10,30 +10,31 @@ class UserClientTest {
     private val mobileUa = "Mozilla/5.0 (Linux; Android 15; SM-S931B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private val chrome = "Chrome/131.0.0.0"
 
-    @Test fun resolvesMobileAndPromotesDesktopToWindows() {
+    @Test fun resolvesMobileViewportIndependentlyOfPreset() {
         val mob = UserClient.resolve("default", desktopToggle = false, customUa = null, mobileUa = mobileUa, chromeVersion = chrome)
         assertEquals(mobileUa, mob.userAgent)
         assertFalse(mob.desktopViewport)
         assertTrue(mob.mobileHint)
         assertEquals("Android", mob.platform)
 
+        // Desktop toggle wins the viewport only; the UA stays the chosen preset's.
         val desk = UserClient.resolve("default", desktopToggle = true, customUa = null, mobileUa = mobileUa, chromeVersion = chrome)
-        assertTrue(desk.userAgent.contains("Windows NT 10.0; Win64; x64"))
+        assertEquals(mobileUa, desk.userAgent)
         assertTrue(desk.desktopViewport)
-        assertFalse(desk.mobileHint)
-        assertEquals("Windows", desk.platform)
+        assertTrue(desk.mobileHint)
+        assertEquals("Android", desk.platform)
     }
 
     @Test fun resolvesPresetsAndSanitizesCustomUa() {
         val mac = UserClient.resolve("macos", desktopToggle = false, customUa = null, mobileUa = mobileUa, chromeVersion = chrome)
         assertTrue(mac.userAgent.contains("Macintosh"))
-        assertTrue(mac.desktopViewport)
+        assertFalse(mac.desktopViewport)
         assertEquals("macOS", mac.platform)
 
         val custom = UserClient.resolve("custom", desktopToggle = false, customUa = "MyClient/2.0\nEvilHeader: x\t", mobileUa = mobileUa, chromeVersion = chrome)
         assertEquals("MyClient/2.0 EvilHeader: x", custom.userAgent)
         assertFalse(custom.userAgent.contains("\n"))
-        assertTrue(custom.desktopViewport)
+        assertFalse(custom.desktopViewport)
     }
 
     @Test fun siteKeyGroupsSubdomainsAndIsolatesMultiTenantHosts() {

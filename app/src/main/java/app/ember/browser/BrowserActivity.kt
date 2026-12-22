@@ -26,6 +26,7 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.provider.MediaStore
+import android.view.MotionEvent
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -1055,13 +1056,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 "pin" -> t?.let { togglePin(it) }
                 "desktop" -> t?.let {
                     val next = !it.desktop
-                    it.host?.let { h ->
-                        Prefs.setDesktopFor(h, next)
-                        if (!next) {
-                            val siteClient = UserClient.Preset.fromId(Prefs.userClientFor(h))
-                            if (siteClient.isDesktop) Prefs.setUserClientFor(h, null)
-                        }
-                    }
+                    it.host?.let { h -> Prefs.setDesktopFor(h, next) }
                     applyDesktop(it, next)
                     val curUrl = it.webView?.url ?: it.url
                     val desktopUrl = if (next) desktopUrlFor(curUrl) else curUrl
@@ -1106,7 +1101,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "client" -> t?.let { tab ->
                 val curUrl = tab.webView?.url ?: tab.url
                 UserClient.openPickerSheet(this, tab.host) { _, chosen ->
-                    val wantDesktop = Prefs.isDesktopFor(tab.host) || chosen.isDesktop
+                    val wantDesktop = Prefs.isDesktopFor(tab.host)
                     applyDesktop(tab, wantDesktop, tab.host)
                     val targetUrl = if (wantDesktop) desktopUrlFor(curUrl) else curUrl
                     if (targetUrl != curUrl) tab.webView?.loadUrl(targetUrl) else tab.webView?.reload()
@@ -1595,6 +1590,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
             }
         }
+        w.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> { userTouching = true; lastUserTouchAt = SystemClock.uptimeMillis() }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { userTouching = false; lastUserTouchAt = SystemClock.uptimeMillis() }
+            }
+            false
+        }
         val profileName = profileNameFor(t)
         if (profileName != null) {
             ProfileStore.getInstance().getOrCreateProfile(profileName)
@@ -1983,12 +1985,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setReadProgress(p)
         val dy = y - oldY
         if (island.face.big || !Prefs.shrinkWhileReading) return
-        val atBottom = p >= 0.96f
-        if (dy > dp(6) && y > dp(120) && !atBottom && !island.isReading) {
+        // Scroll events fired by our own bar-inset resize must never toggle reading-mini:
+        // they are the feedback half of the lift/mini oscillation loop.
+        if (barInsetAnim?.isRunning == true) { readAccumPx = 0; return }
+        val now = SystemClock.uptimeMillis()
+        // Only genuine user-driven scroll counts: a recent touch (covers fling momentum) and a
+        // finished main-frame load. Layout shifts from endless loading are ignored entirely.
+        val userDriven = userTouching || now - lastUserTouchAt < 1500L
+        if (!userDriven || w.progress < 100) { readAccumPx = 0; return }
+        readAccumPx += dy
+        val cooldownOk = now - lastReadToggleAt >= 1200L
+        val atBottom = p >= 0.985f
+        if (!island.isReading && cooldownOk && readAccumPx > dp(48) && y > dp(120) && !atBottom) {
             island.setReading(true)
+            lastReadToggleAt = now; readAccumPx = 0
             updateLift()
-        } else if ((dy < -dp(10) || atBottom || y <= 0) && island.isReading) {
+        } else if (island.isReading && cooldownOk && (readAccumPx < -dp(48) || atBottom || y <= 0)) {
             island.setReading(false)
+            lastReadToggleAt = now; readAccumPx = 0
             updateLift()
         }
     }
@@ -2885,6 +2899,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var bottomStripColor = 0
     private var bottomStripAnim: android.animation.ValueAnimator? = null
     private var imeOpen = false
+    // Lift flip-flop guard: changing barInsetPx resizes the WebView, which fires scroll/layout
+    // events that can re-enter updateLift() with the opposite answer. A 900ms cooldown (with a
+    // deferred re-check) makes a resize-driven toggle loop impossible.
+    private var liftOn = false
+    private var lastLiftFlipAt = 0L
+    private val liftRetry = Runnable { updateLift() }
+    private var readAccumPx = 0
+    private var lastReadToggleAt = 0L
+    // Real user scroll tracking: endless-loading pages (Reddit feeds etc.) generate layout-shift
+    // scroll events with no finger down; those must never drive shrink/mini detection.
+    private var userTouching = false
+    private var lastUserTouchAt = 0L
     private fun updateLift() {
         // While the keyboard is open, freeze the inset as-is so the WebView isn't resized
         // under the IME (some editors blur on every resize).
@@ -2899,7 +2925,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // Keep the reserved strip compact & balanced around the 38dp pill (12dp bottom + 10dp top = 60dp).
         val want = if (on) dp(60) else 0
         updateBottomStripColor(on)
-        if (want == liftPx) return
+        if (on == liftOn) { main.removeCallbacks(liftRetry); return }
+        val now = SystemClock.uptimeMillis()
+        val sinceFlip = now - lastLiftFlipAt
+        if (sinceFlip < 900L) {
+            main.removeCallbacks(liftRetry)
+            main.postDelayed(liftRetry, 900L - sinceFlip)
+            return
+        }
+        liftOn = on
+        lastLiftFlipAt = now
         liftPx = want
         barInsetAnim?.cancel()
         barInsetAnim = android.animation.ValueAnimator.ofInt(barInsetPx, want).apply {

@@ -793,7 +793,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         plus.translationX = over + plusLagX
         brR.translationX += over - overPx; overPx = over   // the ) bracket makes way for the overshoot
         val s = 0.42f + 0.58f * tl
-        plus.scaleX = s * (1f + dropWob); plus.scaleY = s * (1f - dropWob)
+        // Clamp the wobble so the circular + can never squash into a distorted oval.
+        val wob = dropWob.coerceIn(-0.06f, 0.06f)
+        plus.scaleX = s * (1f + wob); plus.scaleY = s * (1f - wob)
         plusIcon.alpha = ((t - 0.72f) / 0.28f).coerceIn(0f, 1f)
         plus.visibility = if (t > 0.02f) VISIBLE else INVISIBLE
         invalidate()

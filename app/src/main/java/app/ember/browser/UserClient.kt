@@ -106,17 +106,14 @@ object UserClient {
         mobileUa: String,
         chromeVersion: String,
     ): Resolved {
+        // UA identity and viewport width are independent choices: the preset only picks the
+        // User-Agent (+ Sec-CH-UA hints); the Desktop toggle alone controls desktopViewport.
         val rawPreset = Preset.fromId(presetId)
-        val effective = if (desktopToggle && (rawPreset == Preset.DEFAULT || rawPreset == Preset.IPHONE)) {
-            Preset.WINDOWS
-        } else {
-            rawPreset
-        }
-        return when (effective) {
+        return when (rawPreset) {
             Preset.DEFAULT -> Resolved(
                 preset = Preset.DEFAULT,
                 userAgent = mobileUa,
-                desktopViewport = false,
+                desktopViewport = desktopToggle,
                 platform = "Android",
                 platformVersion = "",
                 architecture = "",
@@ -126,7 +123,7 @@ object UserClient {
             Preset.WINDOWS -> Resolved(
                 preset = Preset.WINDOWS,
                 userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) $chromeVersion Safari/537.36",
-                desktopViewport = true,
+                desktopViewport = desktopToggle,
                 platform = "Windows",
                 platformVersion = "10.0.0",
                 architecture = "x86",
@@ -136,7 +133,7 @@ object UserClient {
             Preset.MACOS -> Resolved(
                 preset = Preset.MACOS,
                 userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-                desktopViewport = true,
+                desktopViewport = desktopToggle,
                 platform = "macOS",
                 platformVersion = "14.7.0",
                 architecture = "x86",
@@ -146,7 +143,7 @@ object UserClient {
             Preset.LINUX -> Resolved(
                 preset = Preset.LINUX,
                 userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) $chromeVersion Safari/537.36",
-                desktopViewport = true,
+                desktopViewport = desktopToggle,
                 platform = "Linux",
                 platformVersion = "",
                 architecture = "x86",
@@ -166,7 +163,7 @@ object UserClient {
             Preset.FIREFOX -> Resolved(
                 preset = Preset.FIREFOX,
                 userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
-                desktopViewport = true,
+                desktopViewport = desktopToggle,
                 platform = "Windows",
                 platformVersion = "10.0.0",
                 architecture = "x86",
@@ -175,7 +172,7 @@ object UserClient {
             )
             Preset.CUSTOM -> {
                 val clean = sanitizeCustomUa(customUa).ifEmpty { mobileUa }
-                val desktop = desktopToggle || !looksMobile(clean)
+                val desktop = desktopToggle
                 Resolved(
                     preset = Preset.CUSTOM,
                     userAgent = clean,
@@ -274,7 +271,6 @@ object UserClient {
                 Prefs.setUserClientFor(host, p.id)
                 if (customUa != null) Prefs.setCustomUserAgentFor(host, customUa)
             }
-            Prefs.setDesktopFor(host, p.isDesktop)
         } else {
             Prefs.userClientId = p.id
             if (customUa != null) Prefs.customUserAgent = customUa
