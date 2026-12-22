@@ -1310,6 +1310,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             .show()
     }
 
+    override fun askCookieDownload(name: String, go: (external: Boolean) -> Unit) {
+        val def = Downloads.appLabel(this, app.ember.browser.data.Prefs.downloadApp)
+        Sheet(this, name, "This site uses cookies, which an external app can't use — the file may come back as a login page.")
+            .option("In app", "Fast parallel downloading inside OSIRIS, cookies work", R.drawable.ic_download) { go(false) }
+            .option("External app anyway",
+                if (def != null) "Hand the link to $def without cookies" else "Hand the link to a download app without cookies",
+                R.drawable.ic_external) { go(true) }
+            .show()
+    }
+
     override fun say(text: String) = island.flash(text)
 
     override fun downloadState(name: String?, progress: Float, sub: String, done: Boolean) {

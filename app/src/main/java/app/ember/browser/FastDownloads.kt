@@ -120,7 +120,8 @@ object FastDownloads {
                     j.pos[i] >= j.starts[i] && (j.ends[i] == Long.MAX_VALUE || j.pos[i] <= j.ends[i] + 1)) { "bad chunk $i" }
                 if (!partFile(c, id).exists()) { f.delete(); return@runCatching } // orphan meta
                 j.done.set(j.pos.indices.sumOf { j.pos[it] - j.starts[it] })
-                j.state = State.PAUSED
+                j.error = o.optString("error")
+                j.state = if (o.optBoolean("failed")) State.FAILED else State.PAUSED
                 synchronized(jobs) { if (jobs.none { it.id == id }) jobs.add(j) }
                 keepParts += "$id.part"
             }.onFailure { f.delete() }
@@ -146,7 +147,8 @@ object FastDownloads {
                     .put("id", j.id).put("url", if (done) "" else j.url).put("name", j.name).put("mime", j.mime)
                     .put("ua", if (done) "" else j.ua ?: "").put("cookie", if (done) "" else j.cookie ?: "")
                     .put("referer", if (done) "" else j.referer ?: "")
-                    .put("done", done).put("uri", j.uri?.toString() ?: "")
+                    .put("done", done).put("failed", j.state == State.FAILED).put("error", j.error)
+                    .put("uri", j.uri?.toString() ?: "")
                     .put("incognito", false).put("total", j.total).put("created", j.created)
                     .put("etag", j.etag ?: "").put("lastMod", j.lastMod ?: "")
                     .put("starts", JSONArray(j.starts.toList())).put("ends", JSONArray(j.ends.toList()))
@@ -264,6 +266,22 @@ object FastDownloads {
 
     private class Fail(msg: String) : Exception(msg)
 
+    /** Server encoded the body despite Accept-Encoding: identity — decode it,
+     *  never save the compressed bytes as if they were the file. */
+    private fun decoded(conn: HttpURLConnection): java.io.InputStream {
+        val enc = conn.getHeaderField("Content-Encoding")?.trim()?.lowercase()
+        val raw = conn.inputStream
+        return when (enc) {
+            "gzip", "x-gzip" -> java.util.zip.GZIPInputStream(raw)
+            "deflate" -> java.util.zip.InflaterInputStream(raw)
+            else -> raw
+        }
+    }
+    private fun encoded(conn: HttpURLConnection): Boolean {
+        val enc = conn.getHeaderField("Content-Encoding")
+        return !enc.isNullOrBlank() && !enc.equals("identity", true)
+    }
+
     /** 429/503: the host asked us to slow down — wait (Retry-After), then resume, not fail. */
     private class Throttled(val waitMs: Long) : Exception()
 
@@ -341,15 +359,24 @@ object FastDownloads {
             if (j.cancel || j.pause) return finish(c, j)
             if (errors.isNotEmpty()) throw errors[0]
             if (j.total > 0 && j.done.get() < j.total) throw Fail("Connection dropped, try again")
+            if (j.cancel || j.pause) return finish(c, j)
             publish(c, j, part)
+            if (j.cancel) { // cancelled while copying out: take the copy back
+                j.uri?.let { u -> runCatching {
+                    if (u.scheme == "file") u.path?.let { File(it).delete() }
+                    else c.contentResolver.delete(u, null, null)
+                } }
+                j.uri = null; return finish(c, j)
+            }
             j.state = State.DONE; j.speed = 0.0
             part.delete(); saveMeta(c, j) // keep the card (and its Uri) across restarts
             DownloadService.notifyFinished(c, j)
         } catch (e: Exception) {
             if (j.cancel || j.pause) return finish(c, j)
             j.state = State.FAILED
-            j.error = when (e) {
-                is Fail -> e.message ?: "Download failed"
+            j.error = when {
+                e is Fail -> e.message ?: "Download failed"
+                e.message?.contains("No space", true) == true -> "Not enough storage"
                 else -> "Connection dropped, try again"
             }
             saveMeta(c, j) // keep partial: retry resumes
@@ -391,15 +418,15 @@ object FastDownloads {
                         ?.let { Regex("bytes (\\d+)-(\\d+)/(\\d+|\\*)").find(it) }
                     val total = cr?.groupValues?.get(3)?.toLongOrNull() ?: -1
                     j.total = total; adoptValidators(j, conn); adoptName(j, conn)
-                    val enc = conn.getHeaderField("Content-Encoding")
-                    val encoded = !enc.isNullOrBlank() && !enc.equals("identity", true)
-                    if (encoded) single(j) // ranges of a gzipped entity don't assemble
+                    val encoded = encoded(conn)
+                    if (encoded) { j.total = -1; single(j) } // ranges of a gzipped entity don't assemble
                     else if (total > 0) layout(j, total) else single(j)
                     if (!encoded && (j.starts.size > 1 || (total > 0 && conn.contentLengthLong in 1..total)))
                         streamProbeBody(c, j, conn, if (total > 0) minOf(total, MAX_SEGMENT) else MAX_SEGMENT)
                 }
                 200 -> { // no Range support: this body IS the download, stream it now
-                    j.total = conn.contentLengthLong; adoptValidators(j, conn); adoptName(j, conn)
+                    j.total = if (encoded(conn)) -1 else conn.contentLengthLong
+                    adoptValidators(j, conn); adoptName(j, conn)
                     single(j)
                     streamProbeBody(c, j, conn, Long.MAX_VALUE)
                 }
@@ -451,7 +478,7 @@ object FastDownloads {
             val channel = raf.channel
             // a no-Range body can be the whole file: keep island/notification/speed live
             var lastTick = System.currentTimeMillis(); var lastBytes = 0L; var lastSave = 0L
-            conn.inputStream.use { input ->
+            decoded(conn).use { input ->
                 val buf = ByteArray(BUFFER)
                 while (written < cap) {
                     if (j.cancel || j.pause) break
@@ -563,7 +590,7 @@ object FastDownloads {
                         checkValidators(j, conn, want > j.starts[i])
                         j.done.addAndGet(-(j.pos[i] - j.starts[i])); j.pos[i] = j.starts[i]
                         channel.truncate(0)
-                        j.total = conn.contentLengthLong
+                        j.total = if (encoded(conn)) -1 else conn.contentLengthLong
                         j.ends[i] = if (j.total > 0) j.total - 1 else Long.MAX_VALUE
                     } else if (code == 206 && ranged) {
                         // verify the server sent exactly the slice asked for, of the same file
@@ -591,11 +618,11 @@ object FastDownloads {
                             else -> "Download failed ($code)"
                         })
                     } else checkValidators(j, conn, want > j.starts[i])
-                    if (j.total < 0 && conn.contentLengthLong > 0 && !ranged) {
+                    if (j.total < 0 && conn.contentLengthLong > 0 && !ranged && !encoded(conn)) {
                         j.total = conn.contentLengthLong
                         if (j.starts.size == 1 && j.ends[i] == Long.MAX_VALUE) j.ends[i] = j.total - 1
                     }
-                    conn.inputStream.use { input ->
+                    decoded(conn).use { input ->
                         val buf = ByteArray(BUFFER)
                         while (true) {
                             if (j.cancel || j.pause || j.abort) return

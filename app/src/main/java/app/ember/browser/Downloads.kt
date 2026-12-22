@@ -33,6 +33,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         fun askDownload(name: String, go: () -> Unit)
         /** Ask-every-time picker: true = external app, false = in app. Dismissed = no download. */
         fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit)
+        /** External chosen but the site set cookies the other app can't use:
+         *  true = external anyway, false = in app (cookies work there). */
+        fun askCookieDownload(name: String, go: (external: Boolean) -> Unit)
         fun say(text: String)
         /** progress 0..1, or -1 when unknown. done=true once finished. name=null clears. */
         fun downloadState(name: String?, progress: Float, sub: String, done: Boolean)
@@ -77,11 +80,20 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 incognito -> { onWebDone?.invoke(); ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) } }
                 else -> { onWebDone?.invoke(); when (force ?: Prefs.downloadMethod) {
                     DownloadMethod.IN_APP -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) }
-                    DownloadMethod.EXTERNAL -> ui.askDownload(name) { external(url, name, userAgent, mime, referer) }
-                    DownloadMethod.ASK -> ui.askDownloadMethod(name) { ext ->
-                        if (ext) external(url, name, userAgent, mime, referer)
-                        else enqueue(url, name, userAgent, mime, incognito, referer)
-                    }
+                    // cookies never leave the app: a login-walled file handed out
+                    // comes back as a login page or 403, silently. Say so first.
+                    DownloadMethod.EXTERNAL, DownloadMethod.ASK ->
+                        if (!CookieManager.getInstance().getCookie(url).isNullOrBlank())
+                            ui.askCookieDownload(name) { ext ->
+                                if (ext) external(url, name, userAgent, mime, referer)
+                                else enqueue(url, name, userAgent, mime, incognito, referer)
+                            }
+                        else if ((force ?: Prefs.downloadMethod) == DownloadMethod.EXTERNAL)
+                            ui.askDownload(name) { external(url, name, userAgent, mime, referer) }
+                        else ui.askDownloadMethod(name) { ext ->
+                            if (ext) external(url, name, userAgent, mime, referer)
+                            else enqueue(url, name, userAgent, mime, incognito, referer)
+                        }
                 } }
             }
         }
@@ -97,21 +109,49 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
      * No app to take it → fall back to the in-app engine, never lose the download.
      */
     private fun external(url: String, name: String, ua: String?, mime: String?, referer: String?) {
-        val intent = Intent(Intent.ACTION_VIEW).setDataAndType(Uri.parse(url), typeOf(name, mime))
-            .addCategory(Intent.CATEGORY_BROWSABLE)
-            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        referer?.let { intent.putExtra("Referer", it); intent.putExtra("referer", it) }
-        ua?.let { intent.putExtra("User-Agent", it); intent.putExtra("userAgent", it) }
-        intent.putExtra("filename", name); intent.putExtra("fileName", name)
-        intent.putExtra(Intent.EXTRA_TITLE, name)
+        // a raw space/quote in the link breaks some download managers' parsers
+        val uri = Uri.parse(url.replace(" ", "%20"))
+        val web = url.startsWith("http://", true) || url.startsWith("https://", true)
+        fun base(type: String?, browsable: Boolean): Intent {
+            val i = Intent(Intent.ACTION_VIEW)
+            if (type != null) i.setDataAndType(uri, type) else i.data = uri
+            if (browsable) i.addCategory(Intent.CATEGORY_BROWSABLE)
+            i.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            referer?.let { i.putExtra("Referer", it); i.putExtra("referer", it) }
+            ua?.let { i.putExtra("User-Agent", it); i.putExtra("userAgent", it) }
+            i.putExtra("filename", name); i.putExtra("fileName", name)
+            i.putExtra("url", url)
+            i.putExtra(Intent.EXTRA_TITLE, name)
+            return i
+        }
+        // Download managers differ: some need BROWSABLE, some refuse it, some only
+        // claim octet-stream and miss an extensionless link typed */*. Try each
+        // shape; the first that a real download app (not a browser, which would
+        // just open the page again) can take is the one handed out.
+        val type = typeOf(name, mime)
+        val shapes = if (web) listOf(
+            type to true, type to false,
+            "application/octet-stream" to false, null to false,
+        ).distinct() else listOf(null to false)
+        val browsers = if (!web) emptySet() else runCatching {
+            activity.packageManager.queryIntentActivities(
+                Intent(Intent.ACTION_VIEW)
+                    .setDataAndType(Uri.parse("https://example.com/"), "text/html")
+                    .addCategory(Intent.CATEGORY_BROWSABLE), 0)
+                .map { it.activityInfo.packageName }.toSet()
+        }.getOrDefault(emptySet())
+        val dlApps = if (web) downloadApps(activity).map { it.first }.toSet() else emptySet()
+        fun handlers(i: Intent) = runCatching {
+            activity.packageManager.queryIntentActivities(i, 0).filter {
+                val pkg = it.activityInfo.packageName
+                pkg != activity.packageName && (pkg !in browsers || pkg in dlApps)
+            }
+        }.getOrDefault(emptyList())
+
         // default app first: only if still installed, enabled, and able to take this link
         val def = Prefs.downloadApp
         if (def.isNotEmpty() && def != activity.packageName) {
-            // some download managers don't declare BROWSABLE: try with, then without
-            val noBrowsable = Intent(intent).setPackage(def)
-            noBrowsable.removeCategory(Intent.CATEGORY_BROWSABLE)
-            val tries = listOf(Intent(intent).setPackage(def), noBrowsable)
-            val direct = tries.firstOrNull { t ->
+            val direct = shapes.map { (t, b) -> base(t, b).setPackage(def) }.firstOrNull { t ->
                 runCatching {
                     val ai = activity.packageManager.getApplicationInfo(def, 0)
                     ai.enabled && activity.packageManager.resolveActivity(t, 0) != null
@@ -121,23 +161,38 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 appLabel(activity, def)?.let { ui.say("Downloading with $it") }
                 return
             }
-            // app gone/disabled or refused: fall through to the chooser below
+            // app gone/disabled/refused: say so, then the chooser below — never silent
+            ui.say("Default download app couldn't take it")
         }
-        val handlers = runCatching {
-            activity.packageManager.queryIntentActivities(intent, 0)
-                .filter { it.activityInfo.packageName != activity.packageName }
-        }.getOrDefault(emptyList())
-        if (handlers.isEmpty()) {
-            ui.say("No download app found — downloading in app")
-            enqueue(url, name, ua, mime, false, referer); return
-        }
-        val chooser = Intent.createChooser(intent, "Download with")
-        if (Build.VERSION.SDK_INT >= 24) chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS,
-            arrayOf(android.content.ComponentName(activity, BrowserActivity::class.java)))
-        runCatching { activity.startActivity(chooser) }
-            .onFailure {
+        val picked = shapes.map { (t, b) -> base(t, b) }
+            .map { it to handlers(it) }.firstOrNull { it.second.isNotEmpty() }
+        if (picked == null) {
+            if (web) {
                 ui.say("No download app found — downloading in app")
                 enqueue(url, name, ua, mime, false, referer)
+            } else ui.say("No app can open this link")
+            return
+        }
+        val (intent, found) = picked
+        val chooser = Intent.createChooser(intent, "Download with")
+        if (Build.VERSION.SDK_INT >= 24) {
+            // keep browsers (and OSIRIS itself) out of the chooser: picking one
+            // just reopens the page and the download looks lost
+            val all = runCatching { activity.packageManager.queryIntentActivities(intent, 0) }
+                .getOrDefault(emptyList())
+            val keep = found.map { it.activityInfo.packageName + "/" + it.activityInfo.name }.toSet()
+            val exclude = all.filter {
+                it.activityInfo.packageName + "/" + it.activityInfo.name !in keep
+            }.map { android.content.ComponentName(it.activityInfo.packageName, it.activityInfo.name) }
+            if (exclude.isNotEmpty())
+                chooser.putExtra(Intent.EXTRA_EXCLUDE_COMPONENTS, exclude.toTypedArray())
+        }
+        runCatching { activity.startActivity(chooser) }
+            .onFailure {
+                if (web) {
+                    ui.say("No download app found — downloading in app")
+                    enqueue(url, name, ua, mime, false, referer)
+                } else ui.say("No app can open this link")
             }
     }
 
@@ -231,7 +286,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
          */
         fun downloadApps(c: Context): List<Pair<String, String>> {
             val types = listOf("application/octet-stream", "application/zip",
-                "application/vnd.android.package-archive", "video/mp4", "audio/mpeg", "application/pdf")
+                "application/vnd.android.package-archive", "video/mp4", "audio/mpeg", "application/pdf",
+                "video/x-matroska", "application/x-bittorrent")
             val found = LinkedHashMap<String, String>()
             for (t in types) {
                 // no BROWSABLE: several download managers don't declare it
