@@ -15,6 +15,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -157,12 +158,55 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             val sp = app.ember.browser.Spaces.findSpace(wa.spaceId, spaces)
             val host = runCatching { android.net.Uri.parse(wa.startUrl).host?.removePrefix("www.") }.getOrNull() ?: wa.startUrl
             val sub = if (sp.isolated) "$host · ${sp.name} (isolated)" else if (sp.id != app.ember.browser.Spaces.DEFAULT_ID) "$host · ${sp.name}" else host
-            s.option(wa.name, sub, R.drawable.ic_globe) {
-                openWebAppActions(wa, sp)
+            val bmp = app.ember.browser.WebViewSetup.loadIconBitmap(act, wa)
+            val row = LinearLayout(act).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dpi(58f)
+                setPadding(dpi(16f), dpi(8f), dpi(10f), dpi(8f))
+                background = rounded(Color.TRANSPARENT, dp(18f))
+                foreground = rippleRounded(act, c)
+                setOnClickListener { Haptics.tap(it); s.dismiss(); openWebAppActions(wa, sp) }
             }
+            if (bmp != null) {
+                row.addView(ImageView(act).apply {
+                    setImageBitmap(bmp)
+                    background = rounded(c.raised, act.dp(10f))
+                    clipToOutline = true
+                }, LinearLayout.LayoutParams(dpi(36f), dpi(36f)))
+            } else {
+                row.addView(Kit.tile(act, R.drawable.ic_globe, c.raised, 36f, 10f, c.ink), LinearLayout.LayoutParams(dpi(36f), dpi(36f)))
+            }
+            row.addView(View(act), LinearLayout.LayoutParams(dpi(14f), 1))
+            val texts = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(Kit.text(act, wa.name, 16f, c.ink, Kit.MEDIUM))
+            texts.addView(Kit.text(act, sub, 13f, c.soft), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(2f) })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+            row.addView(ImageView(act).apply {
+                setImageResource(R.drawable.ic_trash)
+                setColorFilter(0xFFFF453A.toInt())
+                setPadding(dpi(9f), dpi(9f), dpi(9f), dpi(9f))
+                background = rounded(Color.TRANSPARENT, act.dp(20f))
+                foreground = rippleRounded(act, c)
+                contentDescription = "Remove ${wa.name}"
+                Kit.pressable(this)
+                setOnClickListener { Haptics.tap(it); s.dismiss(); confirmRemoveWebApp(wa) }
+            }, LinearLayout.LayoutParams(dpi(40f), dpi(40f)))
+            s.add(row)
         }
         s.buttons(null, "Done") {}
         s.show()
+    }
+
+    private fun confirmRemoveWebApp(wa: app.ember.browser.WebApp) {
+        Sheet(act, "Remove ${wa.name}?", "Deletes this app from OSIRIS and disables its home-screen shortcut.")
+            .buttons("Cancel", "Remove") {
+                val remaining = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson).filter { it.id != wa.id }
+                Prefs.webAppsJson = app.ember.browser.WebApps.encodeJson(remaining)
+                app.ember.browser.WebViewSetup.deleteIconFile(act, wa.id, wa.iconPath)
+                app.ember.browser.WebViewSetup.disableShortcut(act, wa.id)
+                build()
+                toast("Removed ${wa.name}")
+            }.show()
     }
 
     private fun openWebAppActions(wa: app.ember.browser.WebApp, sp: app.ember.browser.Space) {
@@ -184,15 +228,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 toast(if (pinned) "Added ${wa.name} to Home screen" else "Launcher couldn't pin shortcut")
             }
             .option("Remove app", "Delete and disable its shortcut", R.drawable.ic_trash, iconTint = 0xFFFF453A.toInt()) {
-                Sheet(act, "Remove ${wa.name}?", "Deletes this app from OSIRIS and disables its home-screen shortcut.")
-                    .buttons("Cancel", "Remove") {
-                        val remaining = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson).filter { it.id != wa.id }
-                        Prefs.webAppsJson = app.ember.browser.WebApps.encodeJson(remaining)
-                        app.ember.browser.WebViewSetup.deleteIconFile(act, wa.id, wa.iconPath)
-                        app.ember.browser.WebViewSetup.disableShortcut(act, wa.id)
-                        build()
-                        toast("Removed ${wa.name}")
-                    }.show()
+                confirmRemoveWebApp(wa)
             }
             .show()
     }
