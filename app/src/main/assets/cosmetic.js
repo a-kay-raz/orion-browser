@@ -62,7 +62,7 @@
     var ran = false;
     try {
       var sc = document.createElement('script');
-      sc.textContent = 'window["' + key + '"]=1;' + res.script;
+      sc.textContent = 'window["' + key + '"]=1;(function(){const scriptletGlobals={};' + res.script + '\n})();';
       root.appendChild(sc);
       sc.remove();
       ran = window[key] === 1;

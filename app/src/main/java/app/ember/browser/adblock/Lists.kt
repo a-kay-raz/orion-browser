@@ -84,6 +84,10 @@ object Lists {
         return out.toString()
     }
 
+    /** Wrap a scriptlet bundle in an isolated IIFE providing uBO's `scriptletGlobals` object. */
+    fun wrapScriptlets(script: String): String =
+        if (script.isEmpty()) "" else "(function(){const scriptletGlobals={};$script\n})();"
+
     /** `!#if` expression: names, `!`, `&&`, `||`, parentheses. Unknown names are false, as in uBO. */
     fun evalCond(expr: String): Boolean {
         val t = Regex("!|&&|\\|\\||\\(|\\)|[A-Za-z_0-9]+").findAll(expr).map { it.value }.toList()

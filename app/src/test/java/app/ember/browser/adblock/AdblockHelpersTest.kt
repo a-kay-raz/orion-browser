@@ -51,6 +51,14 @@ class AdblockHelpersTest {
     }
 
     @Test
+    fun wrapScriptletsProvidesIsolatedScriptletGlobalsAndNewlineBeforeClose() {
+        assertEquals("", Lists.wrapScriptlets(""))
+        val wrapped = Lists.wrapScriptlets("trustedSetCookie('a','b') // trailing comment")
+        assertTrue(wrapped.startsWith("(function(){const scriptletGlobals={};"))
+        assertTrue(wrapped.contains("trustedSetCookie('a','b') // trailing comment\n})();"))
+    }
+
+    @Test
     fun preprocessKeepsLookaheadFreeSafariRegexesOnly() {
         val input = """
             !#if env_chromium
