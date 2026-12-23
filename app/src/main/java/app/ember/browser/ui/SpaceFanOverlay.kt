@@ -235,7 +235,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
             val ph = previewPill.height.toFloat()
             val lp = previewPill.layoutParams as LayoutParams
             lp.leftMargin = ((w - pw) / 2f).coerceAtLeast(context.dp(16f)).toInt()
-            lp.topMargin = (topOrbY - ph - context.dp(16f)).coerceAtLeast(context.dp(48f)).toInt()
+            lp.topMargin = (topOrbY - ph - context.dp(16f)).coerceAtLeast(context.dp(64f)).toInt()
             previewPill.layoutParams = lp
             previewPill.spring(Spring.ALPHA, 1f, 450f, 1f)
         }
@@ -256,7 +256,7 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
             val maxUp = (baseTop - context.dp(110f)).coerceAtLeast(0f)
             // 55% follow: the arc climbs as you pull, but your finger gains on it and can slide onto an orb.
             val desired = ((ly - originY) * 0.55f).coerceIn(-maxUp, 0f)
-            if (abs(desired - arcShiftY) > 0.5f) {
+            if (abs(desired - arcShiftY) > 2f) {
                 arcShiftY = desired
                 orbCenters = baseCenters.map { it.copy(y = it.y + arcShiftY) }
                 orbViews.forEachIndexed { i, v ->
@@ -266,12 +266,22 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
                         v.layoutParams = this
                     }
                 }
-                previewPill.post {
-                    if (!showing) return@post
+                val topOrbY = orbCenters.minOfOrNull { it.y - orbSizePx / 2f } ?: 0f
+                if (previewPill.height > 0) {
                     val lp = previewPill.layoutParams as LayoutParams
-                    val topOrbY = orbCenters.minOfOrNull { it.y - orbSizePx / 2f } ?: 0f
-                    lp.topMargin = (topOrbY - previewPill.height - context.dp(16f)).coerceAtLeast(context.dp(64f)).toInt()
-                    previewPill.layoutParams = lp
+                    val nextTop = (topOrbY - previewPill.height - context.dp(16f)).coerceAtLeast(context.dp(64f)).toInt()
+                    if (lp.topMargin != nextTop) {
+                        lp.topMargin = nextTop
+                        previewPill.layoutParams = lp
+                    }
+                } else {
+                    previewPill.post {
+                        if (!showing) return@post
+                        val lp = previewPill.layoutParams as LayoutParams
+                        val ty = orbCenters.minOfOrNull { it.y - orbSizePx / 2f } ?: 0f
+                        lp.topMargin = (ty - previewPill.height - context.dp(16f)).coerceAtLeast(context.dp(64f)).toInt()
+                        previewPill.layoutParams = lp
+                    }
                 }
             }
         }
@@ -304,8 +314,8 @@ class SpaceFanOverlay(ctx: Context) : FrameLayout(ctx) {
 
     private fun updatePreviewText(sp: Space?) {
         previewPill.text = when {
-            createOnly -> if (hoveredIdx == 0) "New Space" else "Slide to + · release for tabs"
-            sp == null -> "Slide to a Space · release to open tabs"
+            createOnly -> if (hoveredIdx == 0) "New Space" else "Slide to + · release to cancel"
+            sp == null -> "Slide to a Space · release to cancel"
             sp.id == currentSpaceId -> "Current: ${sp.name} · release to cancel"
             mode == FanMode.MOVE -> "Move to ${sp.name}"
             else -> "Switch to ${sp.name}"

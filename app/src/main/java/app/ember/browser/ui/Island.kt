@@ -954,17 +954,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         card.scaleX = 1f; card.scaleY = 1f
         card.translationX = 0f; card.translationY = 0f
         card.pivotX = card.width / 2f; card.pivotY = card.height / 2f
-        // Exclude the progress fills from the capture: FillView draws a plain translucent
-        // rectangle, which the mesh warp would expose as a white box around the pill while swiping.
-        val fills = listOf(idleFill, miniFill, dlFill)
-        val savedFillAlphas = fills.map { it.alpha }
-        fills.forEach { it.alpha = 0f }
         val bmp = try {
             Bitmap.createBitmap(card.width, card.height, Bitmap.Config.ARGB_8888).also { b ->
                 val bc = Canvas(b)
                 card.draw(bc)
                 // clipToOutline is hardware-only; mask the software snapshot with an AA capsule so
-                // FillView (reading/download progress) and corners stay smoothly rounded during drag.
+                // FillView (reading/download progress) stays visible and crisply rounded during drag.
                 val w = card.width.toFloat()
                 val h = card.height.toFloat()
                 val rad = card.bg.cornerRadius.takeIf { it > 0f } ?: (h / 2f)
@@ -974,10 +969,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 bc.drawPath(jellyClipPath, jellyClearPaint)
             }
         } catch (_: Throwable) {
-            fills.forEachIndexed { i, f -> f.alpha = savedFillAlphas[i] }
             return
         }
-        fills.forEachIndexed { i, f -> f.alpha = savedFillAlphas[i] }
         val loc = IntArray(2); card.getLocationOnScreen(loc)
         jellyFingerU = ((downRawX - loc[0]) / card.width.toFloat()).coerceIn(0.14f, 0.86f)
         jellyBmp = bmp

@@ -1435,6 +1435,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
         current = t
+        userTouching = false
+        readAccumPx = 0
         t.lastUsed = System.currentTimeMillis()
         if (t.internal != null || t.pdfFile != null || t.pdfUri != null) { showScreen(t); return }
         val w = ensureWebView(t, loadUrl = true)
@@ -1592,9 +1594,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
         w.setOnTouchListener { _, e ->
-            when (e.actionMasked) {
-                MotionEvent.ACTION_DOWN, MotionEvent.ACTION_MOVE -> { userTouching = true; lastUserTouchAt = SystemClock.uptimeMillis() }
-                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { userTouching = false; lastUserTouchAt = SystemClock.uptimeMillis() }
+            if (w === current?.webView) {
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { userTouching = true; lastUserTouchAt = SystemClock.uptimeMillis(); readAccumPx = 0 }
+                    MotionEvent.ACTION_MOVE -> { userTouching = true; lastUserTouchAt = SystemClock.uptimeMillis() }
+                    MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { userTouching = false; lastUserTouchAt = SystemClock.uptimeMillis() }
+                }
             }
             false
         }
@@ -1986,25 +1991,47 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setReadProgress(p)
         val dy = y - oldY
         if (island.face.big || !Prefs.shrinkWhileReading) return
-        // Scroll events fired by our own bar-inset resize must never toggle reading-mini:
-        // they are the feedback half of the lift/mini oscillation loop.
-        if (barInsetAnim?.isRunning == true) { readAccumPx = 0; return }
-        val now = SystemClock.uptimeMillis()
-        // Only genuine user-driven scroll counts: a recent touch (covers fling momentum) and a
-        // finished main-frame load. Layout shifts from endless loading are ignored entirely.
-        val userDriven = userTouching || now - lastUserTouchAt < 1500L
-        if (!userDriven || w.progress < 100) { readAccumPx = 0; return }
-        readAccumPx += dy
-        val cooldownOk = now - lastReadToggleAt >= 1200L
         val atBottom = p >= 0.985f
-        if (!island.isReading && cooldownOk && readAccumPx > dp(48) && y > dp(120) && !atBottom) {
-            island.setReading(true)
-            lastReadToggleAt = now; readAccumPx = 0
-            updateLift()
-        } else if (island.isReading && cooldownOk && (readAccumPx < -dp(48) || atBottom || y <= 0)) {
+        val now = SystemClock.uptimeMillis()
+        // Always expand promptly at the very top or bottom of a page, even during load/cooldown.
+        if (island.isReading && (atBottom || y <= 0)) {
             island.setReading(false)
             lastReadToggleAt = now; readAccumPx = 0
             updateLift()
+            return
+        }
+        // Scroll events fired by (or right after) our own bar-inset resize must never toggle
+        // reading-mini — they are the feedback half of the lift/mini & "+" flicker loop.
+        if (barInsetAnim?.isRunning == true || now - barInsetEndedAt < 450L) {
+            readAccumPx = 0
+            return
+        }
+        // Only genuine user-driven scroll counts: active touch, or brief fling momentum after
+        // lifting. Post-settle layout shifts on infinite feeds (Reddit) are ignored so the "+"
+        // never tries to retract after you stop scrolling.
+        val userDriven = userTouching || now - lastUserTouchAt < 700L
+        if (!userDriven) { readAccumPx = 0; return }
+        // Reset accumulator on direction reversal so scrolling back up responds promptly
+        // instead of unwinding the entire previous downward scroll distance.
+        if ((dy > 0 && readAccumPx < 0) || (dy < 0 && readAccumPx > 0)) readAccumPx = 0
+        readAccumPx += dy
+        if (!island.isReading) {
+            if (readAccumPx < 0) readAccumPx = 0
+            val canShrink = w.progress >= 100 &&
+                now - lastReadToggleAt >= 1200L &&
+                now - lastLiftFlipAt >= 1000L
+            if (canShrink && readAccumPx > dp(56) && y > dp(140) && !atBottom) {
+                island.setReading(true)
+                lastReadToggleAt = now; readAccumPx = 0
+                updateLift()
+            }
+        } else {
+            if (readAccumPx > 0) readAccumPx = 0
+            if (now - lastReadToggleAt >= 450L && readAccumPx < -dp(36)) {
+                island.setReading(false)
+                lastReadToggleAt = now; readAccumPx = 0
+                updateLift()
+            }
         }
     }
 
@@ -2905,6 +2932,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // deferred re-check) makes a resize-driven toggle loop impossible.
     private var liftOn = false
     private var lastLiftFlipAt = 0L
+    private var barInsetEndedAt = 0L
     private val liftRetry = Runnable { updateLift() }
     private var readAccumPx = 0
     private var lastReadToggleAt = 0L
@@ -2925,8 +2953,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             (Prefs.liftFor(t.host) ?: true)
         // Keep the reserved strip compact & balanced around the 38dp pill (12dp bottom + 10dp top = 60dp).
         val want = if (on) dp(60) else 0
-        updateBottomStripColor(on)
-        if (on == liftOn) { main.removeCallbacks(liftRetry); return }
+        if (on == liftOn) {
+            main.removeCallbacks(liftRetry)
+            updateBottomStripColor(liftOn)
+            return
+        }
         val now = SystemClock.uptimeMillis()
         val sinceFlip = now - lastLiftFlipAt
         if (sinceFlip < 900L) {
@@ -2937,6 +2968,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         liftOn = on
         lastLiftFlipAt = now
         liftPx = want
+        updateBottomStripColor(on)
         barInsetAnim?.cancel()
         barInsetAnim = android.animation.ValueAnimator.ofInt(barInsetPx, want).apply {
             duration = if (want == 0) 180 else 240
@@ -2944,6 +2976,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 barInsetPx = it.animatedValue as Int
                 applyInsets(insetTop, insetBottom, insetNav)
             }
+            addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationEnd(animation: android.animation.Animator) {
+                    if (barInsetAnim === animation) barInsetEndedAt = SystemClock.uptimeMillis()
+                }
+            })
             start()
         }
     }
@@ -3102,7 +3139,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
                 if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
                 app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
-            if (t === current) { island.setReading(false); updateIsland(); updateLift() }
+            if (t === current) { readAccumPx = 0; island.setReading(false); updateIsland(); updateLift() }
             if (t === peekTab) updatePeek()
         }
 
