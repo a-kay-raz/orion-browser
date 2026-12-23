@@ -634,6 +634,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         face = f
         if (prev != f) {
             stopJellyImmediately()
+            if (f == Face.MINI) miniFill.p = readProgress
             faces[prev]?.let { v ->
                 v.animate().cancel()
                 v.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setStartDelay(0).setDuration(110)
@@ -1663,8 +1664,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     val isReading get() = readingMini
 
+    private var readProgress = 0f
+
     fun setReadProgress(p: Float) {
-        miniFill.animateTo(p.coerceIn(0f, 1f))
+        val clamped = p.coerceIn(0f, 1f)
+        readProgress = clamped
+        if (face != Face.MINI) return
+        if (abs(clamped - miniFill.p) >= 0.004f || clamped == 0f || clamped == 1f) {
+            miniFill.p = clamped
+        }
     }
 
     fun setMedia(title: String?, playing: Boolean, color: Int, letter: String, icon: Bitmap?, art: Bitmap? = null) {

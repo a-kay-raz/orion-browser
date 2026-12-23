@@ -7,8 +7,12 @@
 function send(v){if(v!==last){last=v;try{__emberScroll.top(v)}catch(_){}}}
 function topOf(n){if((window.scrollY||0)>0)return false;while(n&&n.nodeType===1){if(n.scrollTop>0)return false;n=n.parentElement}
 var s=document.scrollingElement;return !(s&&s.scrollTop>0)}
+var scrollRaf=0,scrollTarget=null;
 addEventListener('touchstart',function(e){send(topOf(e.target))},{capture:true,passive:true});
-addEventListener('scroll',function(e){var t=e.target;send(topOf(t&&t.nodeType===1?t:document.scrollingElement))},{capture:true,passive:true});
+addEventListener('scroll',function(e){
+var t=e.target;scrollTarget=t&&t.nodeType===1?t:document.scrollingElement;
+if(!scrollRaf)scrollRaf=requestAnimationFrame(function(){scrollRaf=0;var n=scrollTarget&&scrollTarget.isConnected?scrollTarget:document.scrollingElement;send(topOf(n));});
+},{capture:true,passive:true});
 // ---- bottom-edge color sampling ------------------------------------------
 var lc='',qt=0;
 function opaqueBg(c){if(!c||c==='transparent')return false;var m=c.match(/rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*([0-9.]+))?\s*\)/);return m?(m[1]===undefined||parseFloat(m[1])>=0.85):true}

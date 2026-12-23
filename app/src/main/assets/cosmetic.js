@@ -201,8 +201,8 @@
     }
   }
   function scheduleProcedural() {
-    // at most every 250 ms while the page keeps changing
-    if (procedural.length && !procTimer) procTimer = setTimeout(runProcedural, Math.max(30, 250 - (Date.now() - procLast)));
+    // at most every 450 ms while the page keeps changing
+    if (procedural.length && !procTimer) procTimer = setTimeout(runProcedural, Math.max(30, 450 - (Date.now() - procLast)));
   }
 
   // ---------------------------------------------------------------- 4. generic class / id rules
@@ -240,7 +240,14 @@
     try { hide(JSON.parse(ab.generic(JSON.stringify(c), JSON.stringify(d), exceptions))); } catch (e) {}
   }
 
-  function schedule() { if (generic && !timer) timer = setTimeout(ask, 80); }
+  var firstAsk = true;
+  var lastScroll = 0;
+  function schedule() {
+    if (!generic || timer) return;
+    var delay = firstAsk ? 80 : (Date.now() - lastScroll < 180 ? 320 : 220);
+    firstAsk = false;
+    timer = setTimeout(ask, delay);
+  }
 
   var mo = new MutationObserver(function (muts) {
     for (var m = 0; m < muts.length; m++) {
@@ -268,6 +275,7 @@
       mo.observe(document.documentElement, { childList: true });
       return;
     }
+    addEventListener('scroll', function () { lastScroll = Date.now(); }, { capture: true, passive: true });
     var opts = { childList: true, subtree: true };
     if (generic) { opts.attributes = true; opts.attributeFilter = ['class', 'id']; }
     mo.observe(document.documentElement, opts);
