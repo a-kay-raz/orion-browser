@@ -775,15 +775,84 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** The text size the menu's stepper shows, or null where there's no page to size. */
     private fun menuZoom(): Int? = current?.takeIf { !it.isHome && it.internal == null }?.host?.let { Prefs.textZoomFor(it) }
 
-    /** Edit: tick what the menu shows. Order stays automatic (most used first). */
+    private fun buildMenuSpec(): app.ember.browser.ui.MenuSpec {
+        val t = current
+        val onPage = t != null && !t.isHome && t.internal == null
+        val hidden = Prefs.hiddenActions
+        if (!onPage) {
+            // Home Quick Actions: symmetrical 2x4 grid, inverted priority (bottom row = thumb zone)
+            val topRow = listOf(
+                Action("downloads", "Downloads", R.drawable.ic_download),
+                Action("passwords", "Passwords", R.drawable.ic_key),
+                Action("extensions", extActionLabel(t), R.drawable.ic_extensions),
+                Action("settings", "Settings", R.drawable.ic_settings),
+            ).filter { it.id !in hidden }
+            val bottomRow = listOf(
+                Action("newtab", "New tab", R.drawable.ic_plus, longCmd = "incognito"),
+                Action("incognito", "Incognito", R.drawable.ic_incognito),
+                Action("bookmarks", "Bookmarks", R.drawable.ic_bookmark),
+                Action("history", "History", R.drawable.ic_history),
+            ).filter { it.id !in hidden }
+            return app.ember.browser.ui.MenuSpec(
+                title = "Quick actions",
+                onPage = false,
+                page1 = topRow + bottomRow,
+            )
+        }
+        val tab = t!!
+        val marked = Db.isBookmarked(tab.url)
+        val shieldActive = !Prefs.isAdblockDisabledFor(tab.host)
+        val page1 = listOf(
+            Action("desktop", "Desktop", R.drawable.ic_desktop, on = tab.desktop),
+            Action("reader", "Reader", R.drawable.ic_reader, on = tab.reader),
+            Action("find", "Find", R.drawable.ic_find),
+            Action("translate", "Translate", R.drawable.ic_translate),
+            Action("downloads", "Downloads", R.drawable.ic_download),
+            Action("history", "History", R.drawable.ic_history),
+            Action("bookmarks", "Bookmarks", R.drawable.ic_bookmark, on = marked, longCmd = "bookmark"),
+            Action("settings", "Settings", R.drawable.ic_settings),
+        ).filter { it.id !in hidden }
+        val page2 = buildList {
+            add(Action("pdf", "Save PDF", R.drawable.ic_pdf))
+            add(Action("pin", if (tab.pinned) "Pinned" else "Pin tab", R.drawable.ic_pin, on = tab.pinned))
+            add(Action("client", clientActionLabel(tab), R.drawable.ic_phone))
+            if (!tab.incognito && tab.pdfFile == null && tab.pdfUri == null && WebApps.isInstallableUrl(tab.url)) {
+                add(Action("webapp", "Add to Home", R.drawable.ic_app))
+            }
+            add(Action("extensions", extActionLabel(tab), R.drawable.ic_extensions))
+            add(Action("passwords", "Passwords", R.drawable.ic_key))
+            if (!tab.incognito && spaces.size >= 2) add(Action("space", "Move space", R.drawable.ic_tabs))
+            if (tab.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
+        }.filter { it.id !in hidden }
+        return app.ember.browser.ui.MenuSpec(
+            title = tab.host?.removePrefix("www.") ?: "Quick actions",
+            onPage = true,
+            favicon = tab.favicon,
+            secure = tab.url.startsWith("https://"),
+            shieldActive = shieldActive,
+            showShield = "shield" !in hidden,
+            textZoom = menuZoom(),
+            page1 = page1,
+            page2 = page2,
+            showReload = "reload" !in hidden,
+            showShareCopy = "share" !in hidden || "copy" !in hidden,
+            showNewTab = "newtab" !in hidden,
+        )
+    }
+
+    /** Edit: tick what the menu shows. */
     private fun editMenu() {
         val hidden = Prefs.hiddenActions.toMutableSet()
-        val s = Sheet(this, "Your menu", "Hold the pill to open it · most used come first")
-        val names = linkedMapOf("bookmark" to "Bookmark", "pin" to "Pin tab", "desktop" to "Desktop site", "reader" to "Reader",
-            "share" to "Share", "copy" to "Copy link", "find" to "Find on page", "translate" to "Translate", "pdf" to "Save as PDF",
-            "shield" to "Shield", "client" to "User client", "webapp" to "Add to Home", "extensions" to "Extensions", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
-            "incognito" to "Incognito tab", "bookmarks" to "Bookmarks", "history" to "History", "downloads" to "Downloads",
-            "passwords" to "Passwords", "settings" to "Settings")
+        val s = Sheet(this, "Your menu", "Hold the pill to open it")
+        val names = linkedMapOf(
+            "desktop" to "Desktop site", "reader" to "Reader", "find" to "Find on page",
+            "translate" to "Translate", "downloads" to "Downloads", "history" to "History",
+            "bookmarks" to "Bookmarks (hold: save)", "settings" to "Settings",
+            "pdf" to "Save as PDF", "pin" to "Pin tab", "client" to "User client",
+            "webapp" to "Add to Home", "extensions" to "Extensions", "passwords" to "Passwords",
+            "shield" to "Shield", "reload" to "Reload", "share" to "Share / Copy",
+            "newtab" to "New tab", "incognito" to "Incognito tab", "forward" to "Forward",
+        )
         names.forEach { (id, label) -> s.check(label, id !in hidden) { on -> if (on) hidden -= id else hidden += id; Prefs.hiddenActions = hidden.toSet() } }
         s.buttons(null, "Done") { }
         s.show()
@@ -792,9 +861,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label }
 
     override fun islandOpenActions() {
-        val t = current
-        val title = if (t == null || t.isHome) "Quick actions" else (t.host?.removePrefix("www.") ?: "Quick actions")
-        island.openActions(title, actions(), menuZoom())
+        island.openActions(buildMenuSpec())
     }
 
     override fun islandFaceChanged(face: Face) {
@@ -1061,6 +1128,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         when (id) {
             "shield" -> { Prefs.useCmd(id); openShield(); return }
             "find" -> { Prefs.useCmd(id); island.openFind(); return }
+            "copy_inline" -> {
+                Prefs.useCmd("copy")
+                t?.let {
+                    (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("link", it.url))
+                }
+                return
+            }
         }
         if (id in menuSwitches) {
             // a switch flips where it is; the menu stays open and shows the new state
@@ -1078,7 +1153,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
                 "reader" -> t?.let { toggleReader(it) }
             }
-            island.refreshActions(actions(), menuZoom())
+            island.refreshActions(buildMenuSpec())
             return
         }
         Prefs.useCmd(id)

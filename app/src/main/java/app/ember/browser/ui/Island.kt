@@ -57,8 +57,30 @@ enum class Face {
     val big get() = this == ASK || this == FIND || this == ADDRESS || this == SHIELD || this == ACTIONS
 }
 
-/** One button in the quick-actions grid. [on] = the action is active (bookmarked, desktop site…). */
-data class Action(val id: String, val label: String, val icon: Int, val on: Boolean = false)
+/** One button in the quick-actions grid. [on] = active toggle state; [longCmd] = optional long-press command. */
+data class Action(
+    val id: String,
+    val label: String,
+    val icon: Int,
+    val on: Boolean = false,
+    val longCmd: String? = null,
+)
+
+/** Structured payload for the redesigned bottom-sheet menus (Webpage & Home). */
+data class MenuSpec(
+    val title: String,
+    val onPage: Boolean,
+    val favicon: Bitmap? = null,
+    val secure: Boolean = false,
+    val shieldActive: Boolean = false,
+    val showShield: Boolean = false,
+    val textZoom: Int? = null,
+    val page1: List<Action> = emptyList(),
+    val page2: List<Action> = emptyList(),
+    val showReload: Boolean = true,
+    val showShareCopy: Boolean = true,
+    val showNewTab: Boolean = true,
+)
 
 interface IslandHost {
     fun islandAddressChanged(text: String)
@@ -149,7 +171,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         fun applySize() {
             val lp = layoutParams ?: return
             lp.width = curW.toInt(); lp.height = curH.toInt()
-            bg.cornerRadius = if (face.big) min(dp(26f), curH / 2) else curH / 2
+            bg.cornerRadius = if (face == Face.ACTIONS || face == Face.SHIELD) min(dp(28f), curH / 2)
+                else if (face.big) min(dp(26f), curH / 2) else curH / 2
             layoutParams = lp
         }
 
@@ -303,10 +326,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // shield
     private val shTitle = label(12f, Palette.SOFT, true)
     private val shIcon = icon(R.drawable.ic_shield, 15f)
-    // quick actions
-    private val actionGrid = LinearLayout(ctx).apply { orientation = VERTICAL }
-    private val actionHead = label(12f, Palette.SOFT, true)
-    private var actionRows = 0
+    // quick actions (redesigned bottom-sheet menu)
+    private val actionBody = LinearLayout(ctx).apply { orientation = VERTICAL }
+    private var menuTargetH = 0f
+    private var menuCopyReset: Runnable? = null
     private var chipScroll: HorizontalScrollView? = null
     private val shStats = Array(3) { label(20f, Palette.ACCENT, true).apply { gravity = Gravity.CENTER } }
     private val shLabels = Array(3) { label(11f, Palette.SOFT, false).apply { gravity = Gravity.CENTER } }
@@ -541,36 +564,72 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         addrClose.setOnClickListener { rest() }
 
-        // shield
+        // shield: matches redesigned menu chrome (drag handle, crisp contrast stats, clear button hierarchy)
         addFace(Face.SHIELD, LinearLayout(context).apply {
-            orientation = VERTICAL; setPadding(dpi(14f), dpi(14f), dpi(14f), dpi(14f))
+            orientation = VERTICAL; setPadding(dpi(14f), dpi(8f), dpi(14f), dpi(14f))
+            val handleWrap = LinearLayout(context).apply {
+                orientation = VERTICAL
+                var gy0 = 0f; var dragging = false
+                setOnTouchListener { _, e ->
+                    when (e.actionMasked) {
+                        MotionEvent.ACTION_DOWN -> { gy0 = e.rawY; dragging = false; true }
+                        MotionEvent.ACTION_MOVE -> {
+                            val dy = (e.rawY - gy0).coerceAtLeast(0f)
+                            if (dy > dp(6f)) dragging = true
+                            if (dragging) card.translationY = dy
+                            true
+                        }
+                        MotionEvent.ACTION_UP -> {
+                            val dy = e.rawY - gy0
+                            if (dragging && dy > dp(48f)) {
+                                card.spring(Spring.TY, 0f, 340f, 0.72f); rest()
+                            } else card.spring(Spring.TY, 0f, 340f, 0.65f)
+                            dragging = false; true
+                        }
+                        MotionEvent.ACTION_CANCEL -> {
+                            card.spring(Spring.TY, 0f, 340f, 0.65f); dragging = false; true
+                        }
+                        else -> false
+                    }
+                }
+            }
+            handleWrap.addView(View(context).apply {
+                background = rounded(if (!Palette.light || incognito) 0x47FFFFFF else 0x33000000, dp(2f))
+            }, LayoutParams(dpi(36f), dpi(4f)).apply {
+                gravity = Gravity.CENTER_HORIZONTAL; topMargin = dpi(2f); bottomMargin = dpi(10f)
+            })
             shTitle.isAllCaps = true; shTitle.letterSpacing = 0.08f
-            addView(row(4f, 0f, shIcon, gap(7f), grow(shTitle)), LayoutParams(-1, -2).apply { bottomMargin = dpi(10f) })
+            handleWrap.addView(row(4f, 0f, shIcon, gap(7f), grow(shTitle)), LayoutParams(-1, -2).apply { bottomMargin = dpi(12f) })
+            addView(handleWrap)
+
             addView(LinearLayout(context).apply {
                 for (i in 0..2) {
                     val box = LinearLayout(context).apply {
-                        orientation = VERTICAL; gravity = Gravity.CENTER; setPadding(0, dpi(10f), 0, dpi(10f))
-                        background = rounded(Palette.RAISED, dp(14f))
-                        addView(shStats[i]); addView(shLabels[i], LayoutParams(-2, -2).apply { topMargin = dpi(4f) })
+                        orientation = VERTICAL; gravity = Gravity.CENTER
+                        setPadding(dpi(8f), dpi(12f), dpi(8f), dpi(12f))
+                        background = GradientDrawable().apply {
+                            setColor(Palette.RAISED)
+                            cornerRadius = dp(16f)
+                            setStroke(dpi(1f), if (Palette.light) 0x0C000000 else 0x12FFFFFF)
+                        }
+                        shStats[i].textSize = if (i == 2) 17f else 21f
+                        shLabels[i].textSize = 10.5f
+                        shLabels[i].setSingleLine()
+                        shLabels[i].ellipsize = TextUtils.TruncateAt.END
+                        addView(shStats[i])
+                        addView(shLabels[i], LayoutParams(-2, -2).apply { topMargin = dpi(4f) })
                     }
-                    addView(box, LayoutParams(0, -2, 1f).apply { if (i > 0) marginStart = dpi(8f) })
+                    addView(box, LayoutParams(0, -1, 1f).apply { if (i > 0) marginStart = dpi(8f) })
                 }
-            })
-            addView(View(context), LayoutParams(1, 0, 1f))
+            }, LayoutParams(-1, dpi(74f)))
             addView(LinearLayout(context).apply {
-                addView(shToggle, LayoutParams(0, dpi(42f), 1f)); addView(gap(8f)); addView(shUpdate, LayoutParams(0, dpi(42f), 1f))
-            })
+                addView(shToggle, LayoutParams(0, dpi(46f), 1f))
+                addView(gap(8f))
+                addView(shUpdate, LayoutParams(0, dpi(46f), 1f))
+            }, LayoutParams(-1, -2).apply { topMargin = dpi(12f) })
         })
-        // quick actions: One UI quick-panel style grid of round buttons
-        actionHead.isAllCaps = true; actionHead.letterSpacing = 0.08f
-        addFace(Face.ACTIONS, LinearLayout(context).apply {
-            orientation = VERTICAL; setPadding(dpi(12f), dpi(14f), dpi(12f), dpi(8f))
-            addView(actionHead, LayoutParams(-1, -2).apply { setMargins(dpi(8f), 0, dpi(8f), dpi(8f)) })
-            addView(ScrollView(context).apply {
-                isVerticalScrollBarEnabled = false; overScrollMode = OVER_SCROLL_NEVER
-                addView(actionGrid)
-            }, LayoutParams(-1, 0, 1f))
-        })
+        // quick actions: bottom-up thumb-ergonomic sheet (Webpage & Home)
+        addFace(Face.ACTIONS, actionBody)
 
         shLabels[0].text = "blocked here"; shLabels[1].text = "blocked in total"; shLabels[2].text = "filter lists"
         shToggle.setOnClickListener { Haptics.confirm(it); host.islandShieldToggleSite(); rest() }
@@ -616,10 +675,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 big to min(max, dp(64f) + chipsH + suggestCount * dp(56f))
             }
             Face.ACTIONS -> {
-                val max = (if (available > 0) available * 0.9f else dp(520f)).coerceAtLeast(dp(200f))
-                big to min(max, dp(48f) + actionRows * dp(88f) + if (stepperOn) dp(STEPPER_H + 14f) else 0f)
+                val screenCap = resources.displayMetrics.heightPixels * 0.58f
+                val max = (if (available > 0) min(screenCap, available * 0.94f) else screenCap).coerceAtLeast(dp(210f))
+                val desired = if (menuTargetH > 0f) menuTargetH else dp(260f)
+                big to min(max, desired)
             }
-            Face.SHIELD -> big to dp(200f)
+            Face.SHIELD -> big to dp(204f)
         }
     }
 
@@ -1554,7 +1615,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             recolor(card, cols, next); cols = next
             (miniTabs.background as GradientDrawable).setStroke(dpi(1.6f), ink)
             suggestList.selector = rounded(raised, dp(14f))
-            shStats.forEach { it.setTextColor(if (incog && Palette.light) ink else Palette.ACCENT) }
+            shStats.forEach { it.setTextColor(ink) }
         }
         (bubble.background as GradientDrawable).setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
         (plus.background as GradientDrawable).setColor(if (incog) Palette.SOLID_INCOG else Palette.SOLID)
@@ -1856,59 +1917,450 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     /** Quick actions: a grid that grows out of the pill. */
     /**
-     * Hold the pill: the first row is one-tap switches (they stay open and light up), then the
-     * page's text size as a stepper ([textZoom], null on pages without one), then the rest.
+     * Redesigned bottom-sheet menu:
+     * - Webpage: Handle+Header (domain, Shield, Edit) -> Zoom pill -> Swipeable 2-page 2x4 grid -> Pinned Thumb Dock.
+     * - Home: Handle+Header (QUICK ACTIONS, Edit) -> Symmetrical 2x4 grid (bottom row = thumb zone).
      */
-    fun openActions(title: String, list: List<Action>, textZoom: Int? = null) {
-        actionHead.text = title
-        fillActions(list, textZoom)
+    fun openActions(spec: MenuSpec) {
+        menuCopyReset?.let { main.removeCallbacks(it); menuCopyReset = null }
+        buildMenu(spec, animate = true)
         setFace(Face.ACTIONS)
-        // cells pop in one after another with a little spin, then each icon does its own move
-        var i = 0
-        for (rr in 0 until actionGrid.childCount) {
-            val row = actionGrid.getChildAt(rr) as LinearLayout
-            for (c in 0 until row.childCount) {
-                val v = row.getChildAt(c)
-                val pair = v.tag as? Pair<*, *>
-                val glyph = pair?.first as? ImageView
-                val res = pair?.second as? Int
-                val delay = 40L + i * 28L
-                v.alpha = 0f; v.translationY = dp(16f); v.scaleX = 0.6f; v.scaleY = 0.6f; v.rotation = -8f
-                v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f).rotation(0f).setStartDelay(delay).setDuration(420)
-                    .setInterpolator(android.view.animation.OvershootInterpolator(2.2f)).start()
-                if (glyph != null && res != null) main.postDelayed({ if (face == Face.ACTIONS) alive(glyph, res) }, delay + 260)
-                i++
+    }
+
+    /** Rebuild menu states in place (e.g. toggling Desktop / Reader / Pin / Bookmark) without closing. */
+    fun refreshActions(spec: MenuSpec) {
+        if (face == Face.ACTIONS) {
+            buildMenu(spec, animate = false)
+            resize()
+        }
+    }
+
+    private fun menuAccent(): Int = when {
+        incognito -> 0xFFC4B5FF.toInt()
+        Palette.theme == Theme.PAPER -> 0xFF1C1915.toInt()
+        Palette.theme == Theme.WHITE -> Kit.sky()[1]
+        else -> Kit.sky()[0]
+    }
+
+    private fun menuSurface(alphaHex: Int): Int {
+        val acc = menuAccent()
+        return (acc and 0x00FFFFFF) or (alphaHex shl 24)
+    }
+
+    private fun buildMenu(spec: MenuSpec, animate: Boolean) {
+        val curPage = (actionBody.tag as? Int) ?: 0
+        actionBody.removeAllViews()
+        actionBody.setPadding(dpi(14f), dpi(8f), dpi(14f), dpi(14f))
+
+        val dark = incognito || !Palette.light
+        val accent = menuAccent()
+        val tileH = 74f
+        val hasPager = spec.onPage && spec.page2.isNotEmpty()
+        val hasDock = spec.onPage && (spec.showNewTab || spec.showReload || spec.showShareCopy)
+        val hasZoom = spec.onPage && spec.textZoom != null
+
+        // 1) Drag handle + compact header bar (drag down anywhere on header to dismiss)
+        val headerWrap = LinearLayout(context).apply {
+            orientation = VERTICAL
+            var gy0 = 0f
+            var dragging = false
+            setOnTouchListener { _, e ->
+                when (e.actionMasked) {
+                    MotionEvent.ACTION_DOWN -> { gy0 = e.rawY; dragging = false; true }
+                    MotionEvent.ACTION_MOVE -> {
+                        val dy = (e.rawY - gy0).coerceAtLeast(0f)
+                        if (dy > dp(6f)) dragging = true
+                        if (dragging) card.translationY = dy
+                        true
+                    }
+                    MotionEvent.ACTION_UP -> {
+                        val dy = e.rawY - gy0
+                        if (dragging && dy > dp(56f)) {
+                            card.spring(Spring.TY, 0f, 340f, 0.72f)
+                            rest()
+                        } else {
+                            card.spring(Spring.TY, 0f, 340f, 0.65f)
+                        }
+                        dragging = false
+                        true
+                    }
+                    MotionEvent.ACTION_CANCEL -> {
+                        card.spring(Spring.TY, 0f, 340f, 0.65f)
+                        dragging = false
+                        true
+                    }
+                    else -> false
+                }
+            }
+        }
+        val handle = View(context).apply {
+            background = rounded(if (dark) 0x47FFFFFF else 0x33000000, dp(2f))
+        }
+        headerWrap.addView(handle, LayoutParams(dpi(36f), dpi(4f)).apply {
+            gravity = Gravity.CENTER_HORIZONTAL
+            topMargin = dpi(2f); bottomMargin = dpi(8f)
+        })
+
+        val headerRow = LinearLayout(context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpi(4f), 0, dpi(2f), dpi(6f))
+        }
+        if (spec.onPage) {
+            if (spec.favicon != null) {
+                val fav = ImageView(context).apply {
+                    setImageBitmap(spec.favicon)
+                    scaleType = ImageView.ScaleType.CENTER_CROP
+                    clipToOutline = true
+                    outlineProvider = object : android.view.ViewOutlineProvider() {
+                        override fun getOutline(v: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, v.width, v.height, dp(4f))
+                    }
+                }
+                headerRow.addView(fav, LayoutParams(dpi(16f), dpi(16f)).apply { marginEnd = dpi(7f) })
+            } else if (spec.secure) {
+                headerRow.addView(icon(R.drawable.ic_lock, 13.5f, soft), LayoutParams(dpi(14f), dpi(14f)).apply { marginEnd = dpi(6f) })
+            }
+        }
+        val titleTv = label(12.5f, if (spec.onPage) ink else soft, true).apply {
+            text = spec.title.uppercase()
+            letterSpacing = 0.08f
+            setSingleLine()
+            ellipsize = TextUtils.TruncateAt.END
+        }
+        headerRow.addView(titleTv, LayoutParams(0, -2, 1f).apply { marginEnd = dpi(8f) })
+
+        fun headerCircle(res: Int, desc: String, active: Boolean = false, showDot: Boolean = false, onClick: () -> Unit): FrameLayout {
+            val btn = FrameLayout(context).apply {
+                contentDescription = desc
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(if (active) menuSurface(if (dark) 0x33 else 0x1E) else raised)
+                    if (active) setStroke(dpi(1f), menuSurface(if (dark) 0x66 else 0x44))
+                }
+                val iv = icon(res, 17f, if (active) accent else ink)
+                addView(iv, FrameLayout.LayoutParams(dpi(17f), dpi(17f), Gravity.CENTER))
+                if (showDot) {
+                    val dot = View(context).apply {
+                        background = GradientDrawable().apply {
+                            shape = GradientDrawable.OVAL
+                            setColor(accent)
+                        }
+                    }
+                    addView(dot, FrameLayout.LayoutParams(dpi(5.5f), dpi(5.5f), Gravity.TOP or Gravity.END).apply {
+                        topMargin = dpi(6f); marginEnd = dpi(6f)
+                    })
+                }
+                setOnTouchListener(pressSpring)
+                setOnClickListener {
+                    if (pendingCmd != null || face != Face.ACTIONS) return@setOnClickListener
+                    Haptics.tap(it)
+                    alive(iv, res)
+                    onClick()
+                }
+            }
+            return btn
+        }
+
+        if (spec.showShield) {
+            val shRes = if (spec.shieldActive) R.drawable.ic_shield else R.drawable.ic_shield_off
+            headerRow.addView(
+                headerCircle(shRes, "Shield", active = spec.shieldActive, showDot = spec.shieldActive) {
+                    fireCmd("shield", 120L)
+                },
+                LayoutParams(dpi(34f), dpi(34f)).apply { marginEnd = dpi(6f) },
+            )
+        }
+        headerRow.addView(
+            headerCircle(R.drawable.ic_edit, "Edit menu") {
+                fireCmd("edit", 120L)
+            },
+            LayoutParams(dpi(34f), dpi(34f)),
+        )
+        headerWrap.addView(headerRow)
+        actionBody.addView(headerWrap)
+
+        // 2) Compact zoom control bar (Webpage only)
+        if (hasZoom) {
+            actionBody.addView(
+                textStepper(spec.textZoom!!, dark),
+                LayoutParams(-1, dpi(44f)).apply { bottomMargin = dpi(10f) },
+            )
+        }
+
+        // 3) Action grid (Swipeable 2-page for Webpage, symmetrical 2x4 for Home)
+        val animatedItems = ArrayList<View>()
+        if (hasPager) {
+            val tabBar = LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                orientation = HORIZONTAL
+            }
+            val indicatorWrap = LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                orientation = HORIZONTAL
+                background = rounded(if (dark) 0x16FFFFFF else 0x0E000000, dp(14f))
+                setPadding(dpi(3f), dpi(3f), dpi(3f), dpi(3f))
+            }
+            val tabLabels = arrayOf("Page", "Tools")
+            val tabViews = Array(2) { idx ->
+                label(11.5f, soft, true).apply {
+                    text = tabLabels[idx]
+                    gravity = Gravity.CENTER
+                    setPadding(dpi(14f), dpi(4f), dpi(14f), dpi(4f))
+                }
+            }
+            fun styleTabs(pageIdx: Int) {
+                actionBody.tag = pageIdx
+                for (k in 0..1) {
+                    val active = k == pageIdx
+                    tabViews[k].setTextColor(if (active) ink else soft)
+                    tabViews[k].alpha = if (active) 1f else 0.72f
+                    tabViews[k].background = if (active) rounded(if (dark) 0x26FFFFFF else 0xFFFFFFFF.toInt(), dp(11f)) else null
+                }
+            }
+
+            val pagerW = (min(resources.displayMetrics.widthPixels - dp(24f), dp(440f)) - dp(28f)).toInt().coerceAtLeast(dpi(240f))
+            val pageViews = listOf(
+                buildGridPage(spec.page1, tileH, dark, accent, animatedItems, collectAnim = curPage == 0),
+                buildGridPage(spec.page2, tileH, dark, accent, animatedItems, collectAnim = curPage == 1),
+            )
+            val pagerTrack = LinearLayout(context).apply { orientation = HORIZONTAL }
+            pageViews.forEach { pv -> pagerTrack.addView(pv, LayoutParams(pagerW, -2)) }
+
+            val pager = object : HorizontalScrollView(context) {
+                var page = curPage.coerceIn(0, 1)
+                fun snapTo(targetPage: Int, smooth: Boolean = true) {
+                    page = targetPage.coerceIn(0, 1)
+                    styleTabs(page)
+                    val x = page * pagerW
+                    if (smooth) smoothScrollTo(x, 0) else scrollTo(x, 0)
+                }
+                override fun onTouchEvent(ev: MotionEvent): Boolean {
+                    val handled = super.onTouchEvent(ev)
+                    if (ev.actionMasked == MotionEvent.ACTION_UP || ev.actionMasked == MotionEvent.ACTION_CANCEL) {
+                        val threshold = if (page == 0) pagerW * 0.28f else pagerW * 0.72f
+                        val next = if (scrollX > threshold) 1 else 0
+                        if (next != page) Haptics.tick(this)
+                        post { snapTo(next, smooth = true) }
+                    }
+                    return handled
+                }
+            }.apply {
+                isHorizontalScrollBarEnabled = false
+                overScrollMode = OVER_SCROLL_NEVER
+                addView(pagerTrack)
+                post { scrollTo(curPage.coerceIn(0, 1) * pagerW, 0) }
+            }
+
+            for (k in 0..1) {
+                tabViews[k].setOnClickListener {
+                    Haptics.tick(it)
+                    pager.snapTo(k, smooth = true)
+                }
+                indicatorWrap.addView(tabViews[k])
+            }
+            tabBar.addView(indicatorWrap)
+            styleTabs(curPage.coerceIn(0, 1))
+
+            actionBody.addView(pager, LayoutParams(-1, -2))
+            actionBody.addView(tabBar, LayoutParams(-1, dpi(30f)).apply { topMargin = dpi(6f) })
+        } else {
+            val grid = buildGridPage(spec.page1, tileH, dark, accent, animatedItems, collectAnim = true)
+            actionBody.addView(grid, LayoutParams(-1, -2))
+        }
+
+        // 4) Pinned Thumb Dock (Bottom Row, higher contrast, Webpage only)
+        if (hasDock) {
+            val dockDivider = View(context).apply {
+                setBackgroundColor(if (dark) 0x0FFFFFFF else 0x10000000)
+            }
+            actionBody.addView(dockDivider, LayoutParams(-1, dpi(1f)).apply {
+                topMargin = dpi(7f); marginStart = dpi(4f); marginEnd = dpi(4f)
+            })
+            actionBody.addView(buildThumbDock(spec, dark, accent), LayoutParams(-1, dpi(54f)).apply { topMargin = dpi(8f) })
+        }
+
+        // Measure the real rendered height (including actual font metrics & border) so the dock is never cropped.
+        val sheetW = min(resources.displayMetrics.widthPixels - dp(24f), dp(440f)).toInt()
+        actionBody.measure(
+            MeasureSpec.makeMeasureSpec(sheetW, MeasureSpec.EXACTLY),
+            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
+        )
+        menuTargetH = actionBody.measuredHeight.toFloat() + dp(4f)
+
+        if (animate) {
+            animatedItems.forEachIndexed { i, v ->
+                val delay = 30L + i * 22L
+                v.alpha = 0f; v.translationY = dp(10f); v.scaleX = 0.88f; v.scaleY = 0.88f
+                v.animate().alpha(1f).translationY(0f).scaleX(1f).scaleY(1f)
+                    .setStartDelay(delay).setDuration(300)
+                    .setInterpolator(android.view.animation.OvershootInterpolator(1.5f)).start()
             }
         }
     }
 
-    /** A switch in the menu was flipped: show the new states without closing or replaying the menu. */
-    fun refreshActions(list: List<Action>, textZoom: Int?) { if (face == Face.ACTIONS) fillActions(list, textZoom) }
-
-    private var stepperOn = false
-    private fun fillActions(list: List<Action>, textZoom: Int?) {
-        actionGrid.removeAllViews()
+    private fun buildGridPage(
+        items: List<Action>,
+        tileH: Float,
+        dark: Boolean,
+        accent: Int,
+        animOut: MutableList<View>,
+        collectAnim: Boolean,
+    ): LinearLayout {
+        val page = LinearLayout(context).apply { orientation = VERTICAL }
         val perRow = 4
-        actionRows = (list.size + perRow - 1) / perRow
-        stepperOn = textZoom != null
-        list.chunked(perRow).forEachIndexed { n, chunk ->
+        val chunks = items.chunked(perRow)
+        chunks.forEachIndexed { rowIdx, chunk ->
             val r = LinearLayout(context).apply { orientation = HORIZONTAL }
-            chunk.forEach { a -> r.addView(actionCell(a), LayoutParams(0, dpi(88f), 1f)) }
+            chunk.forEach { a ->
+                val cell = actionCell(a, dark, accent)
+                r.addView(cell, LayoutParams(0, dpi(tileH), 1f))
+                if (collectAnim) animOut += cell
+            }
             repeat(perRow - chunk.size) { r.addView(View(context), LayoutParams(0, 1, 1f)) }
-            actionGrid.addView(r)
-            if (n == 0 && textZoom != null) actionGrid.addView(textStepper(textZoom), LayoutParams(-1, dpi(STEPPER_H)).apply { setMargins(dpi(10f), dpi(4f), dpi(10f), dpi(10f)) })
+            page.addView(r, LayoutParams(-1, -2).apply { if (rowIdx > 0) topMargin = dpi(6f) })
         }
+        return page
     }
 
-    /** A−  100%  A+ : the page's text size, one tap per step; tap the number for 100%. */
-    private fun textStepper(zoom: Int) = LinearLayout(context).apply {
+    private fun buildThumbDock(spec: MenuSpec, dark: Boolean, accent: Int): LinearLayout {
+        // ~4-5% higher luminance contrast than grid tiles (`raised` = 0x1FFFFFFF over #1C1C1E ~= #38383A)
+        val dockBg = when {
+            incognito -> 0xFF4C4363.toInt()
+            dark -> 0xFF424247.toInt()
+            Palette.theme == Theme.PAPER -> 0xFFD5C5A3.toInt()
+            else -> 0xFFE2E2E8.toInt()
+        }
+        val dockStroke = if (dark) 0x28FFFFFF else 0x18000000
+        fun pillBg() = GradientDrawable().apply {
+            setColor(dockBg)
+            cornerRadius = dp(27f)
+            setStroke(dpi(1f), dockStroke)
+        }
+        val dock = LinearLayout(context).apply {
+            orientation = HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+
+        if (spec.showNewTab) {
+            val newTabBtn = FrameLayout(context).apply {
+                background = pillBg()
+                contentDescription = "New tab (hold for Incognito)"
+                val plusIv = icon(R.drawable.ic_plus, 21f, ink)
+                addView(plusIv, FrameLayout.LayoutParams(dpi(21f), dpi(21f), Gravity.CENTER))
+                // Subtle corner dot cue for long-press Incognito (aligned cleanly to the pill curve)
+                val dot = View(context).apply {
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accent); alpha = 210 }
+                }
+                addView(dot, FrameLayout.LayoutParams(dpi(4.5f), dpi(4.5f), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dpi(8.5f); marginEnd = dpi(10.5f)
+                })
+                setOnTouchListener(pressSpring)
+                setOnClickListener {
+                    if (pendingCmd != null || face != Face.ACTIONS) return@setOnClickListener
+                    Haptics.tap(it); alive(plusIv, R.drawable.ic_plus)
+                    fireCmd("newtab", 130L)
+                }
+                setOnLongClickListener {
+                    if (pendingCmd != null || face != Face.ACTIONS) return@setOnLongClickListener false
+                    Haptics.threshold(it)
+                    fireCmd("incognito", 60L)
+                    true
+                }
+            }
+            dock.addView(newTabBtn, LayoutParams(0, -1, 1f).apply { marginEnd = dpi(8f) })
+        }
+
+        if (spec.showReload) {
+            val reloadBtn = FrameLayout(context).apply {
+                background = pillBg()
+                contentDescription = "Reload page"
+                val relIv = icon(R.drawable.ic_reload, 20f, ink)
+                addView(relIv, FrameLayout.LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
+                setOnTouchListener(pressSpring)
+                setOnClickListener {
+                    if (pendingCmd != null || face != Face.ACTIONS) return@setOnClickListener
+                    Haptics.tap(it); alive(relIv, R.drawable.ic_reload)
+                    fireCmd("reload", 220L)
+                }
+            }
+            dock.addView(reloadBtn, LayoutParams(0, -1, 1f).apply { marginEnd = dpi(8f) })
+        }
+
+        if (spec.showShareCopy) {
+            val split = LinearLayout(context).apply {
+                orientation = HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                background = pillBg()
+                clipToOutline = true
+            }
+            val shareHalf = LinearLayout(context).apply {
+                gravity = Gravity.CENTER
+                orientation = HORIZONTAL
+                contentDescription = "Share link"
+                val shIv = icon(R.drawable.ic_share, 18f, ink)
+                addView(shIv, LayoutParams(dpi(18f), dpi(18f)).apply { marginEnd = dpi(7f) })
+                addView(label(13.5f, ink, true).apply { text = "Share" })
+                setOnTouchListener(pressSpring)
+                setOnClickListener {
+                    if (pendingCmd != null || face != Face.ACTIONS) return@setOnClickListener
+                    Haptics.tap(it); alive(shIv, R.drawable.ic_share)
+                    fireCmd("share", 140L)
+                }
+            }
+            val divider = View(context).apply {
+                setBackgroundColor(if (dark) 0x24FFFFFF else 0x1A000000)
+            }
+            val copyHalf = FrameLayout(context).apply {
+                contentDescription = "Copy link"
+                val copyIv = icon(R.drawable.ic_link, 19f, ink)
+                addView(copyIv, FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
+                setOnTouchListener(pressSpring)
+                setOnClickListener {
+                    if (face != Face.ACTIONS) return@setOnClickListener
+                    Haptics.confirm(it)
+                    host.islandCommand("copy_inline")
+                    copyIv.animate().cancel()
+                    copyIv.scaleX = 0.6f; copyIv.scaleY = 0.6f
+                    copyIv.setImageResource(R.drawable.ic_check)
+                    copyIv.imageTintList = android.content.res.ColorStateList.valueOf(accent)
+                    copyIv.animate().scaleX(1.1f).scaleY(1.1f).setDuration(160)
+                        .withEndAction { copyIv.animate().scaleX(1f).scaleY(1f).setDuration(160).start() }.start()
+                    menuCopyReset?.let { r -> main.removeCallbacks(r) }
+                    val r = Runnable {
+                        menuCopyReset = null
+                        copyIv.setImageResource(R.drawable.ic_link)
+                        copyIv.imageTintList = android.content.res.ColorStateList.valueOf(ink)
+                    }
+                    menuCopyReset = r
+                    main.postDelayed(r, 1100L)
+                }
+            }
+            split.addView(shareHalf, LayoutParams(0, -1, 1.35f))
+            split.addView(divider, LayoutParams(dpi(1f), dpi(22f)))
+            split.addView(copyHalf, LayoutParams(0, -1, 0.9f))
+            dock.addView(split, LayoutParams(0, -1, 1.95f))
+        }
+        return dock
+    }
+
+    private fun fireCmd(id: String, delayMs: Long) {
+        val r = Runnable { pendingCmd = null; host.islandCommand(id) }
+        pendingCmd = r
+        main.postDelayed(r, delayMs)
+    }
+
+    /** A−  Text 100%  A+ : compact pill zoom bar; tap center to reset to 100%. */
+    private fun textStepper(zoom: Int, dark: Boolean) = LinearLayout(context).apply {
         gravity = Gravity.CENTER_VERTICAL
-        background = rounded(raised, dp(17f))
-        val value = label(15f, ink, true).apply { gravity = Gravity.CENTER }
+        background = GradientDrawable().apply {
+            setColor(raised)
+            cornerRadius = dp(22f)
+            setStroke(dpi(1f), if (dark) 0x14FFFFFF else 0x0F000000)
+        }
+        val value = label(14f, ink, true).apply { gravity = Gravity.CENTER }
         fun show(z: Int) {
             value.text = android.text.SpannableString("Text  $z%").apply {
                 setSpan(android.text.style.ForegroundColorSpan(soft), 0, 4, 0)
-                setSpan(android.text.style.RelativeSizeSpan(0.8f), 0, 4, 0)
+                setSpan(android.text.style.RelativeSizeSpan(0.84f), 0, 4, 0)
             }
         }
         show(zoom)
@@ -1917,44 +2369,64 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             value.scaleX = 1.12f; value.scaleY = 1.12f
             value.spring(Spring.SCALE_X, 1f, 600f, 0.45f); value.spring(Spring.SCALE_Y, 1f, 600f, 0.45f)
         }
-        fun side(sp: Float, d: Int, desc: String) = label(sp, ink, true).apply {
-            text = "A"; gravity = Gravity.CENTER; contentDescription = desc
+        fun side(textStr: String, sp: Float, d: Int, desc: String) = label(sp, ink, true).apply {
+            text = textStr; gravity = Gravity.CENTER; contentDescription = desc
             setOnTouchListener(pressSpring)
             setOnClickListener { Haptics.tick(it); step(d) }
         }
-        addView(side(13f, -1, "Smaller text"), LayoutParams(dpi(64f), -1))
+        addView(side("A−", 13.5f, -1, "Smaller text"), LayoutParams(dpi(64f), -1))
         addView(value.apply {
             contentDescription = "Text size, tap for 100%"
             setOnClickListener { Haptics.tap(it); step(0) }
         }, LayoutParams(0, -1, 1f))
-        addView(side(19f, 1, "Bigger text"), LayoutParams(dpi(64f), -1))
+        addView(side("A+", 16.5f, 1, "Bigger text"), LayoutParams(dpi(64f), -1))
     }
 
-    private fun actionCell(a: Action) = LinearLayout(context).apply {
+    private fun actionCell(a: Action, dark: Boolean, accent: Int) = LinearLayout(context).apply {
         orientation = VERTICAL; gravity = Gravity.CENTER_HORIZONTAL
-        // Now Bar tile: wide and soft; an action that is on glows in the clock's sky colours
-        val sky = Kit.sky()
-        val fg = if (a.on) Color.WHITE else ink
-        val glyph = icon(a.icon, 24f, fg)
+        val fg = if (a.on) accent else ink
+        val glyph = icon(a.icon, 21f, fg)
         val tile = FrameLayout(context).apply {
-            background = if (a.on) GradientDrawable(GradientDrawable.Orientation.TL_BR, intArrayOf(sky[0], sky[1])).apply { cornerRadius = dp(17f) }
-                else rounded(raised, dp(17f))
-            addView(glyph, FrameLayout.LayoutParams(dpi(25f), dpi(25f), Gravity.CENTER))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16f)
+                if (a.on) {
+                    setColor(menuSurface(if (dark) 0x2E else 0x1A))
+                    setStroke(dpi(1f), menuSurface(if (dark) 0x66 else 0x42))
+                } else {
+                    setColor(raised)
+                    setStroke(dpi(1f), if (dark) 0x10FFFFFF else 0x0A000000)
+                }
+            }
+            addView(glyph, FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
+            if (a.longCmd != null) {
+                val dot = View(context).apply {
+                    background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(accent); alpha = 210 }
+                }
+                addView(dot, FrameLayout.LayoutParams(dpi(4.5f), dpi(4.5f), Gravity.TOP or Gravity.END).apply {
+                    topMargin = dpi(7f); marginEnd = dpi(7f)
+                })
+            }
         }
-        addView(tile, LayoutParams(dpi(64f), dpi(48f)).apply { topMargin = dpi(6f) })
-        addView(label(11.5f, soft, false).apply {
+        addView(tile, LayoutParams(-1, dpi(48f)).apply { setMargins(dpi(4f), dpi(2f), dpi(4f), 0) })
+        addView(label(11f, if (a.on) ink else soft, a.on).apply {
             text = a.label; gravity = Gravity.CENTER; setSingleLine(); ellipsize = TextUtils.TruncateAt.END
+            alpha = if (a.on) 0.95f else 0.78f
             setPadding(dpi(2f), 0, dpi(2f), 0)
-        }, LayoutParams(-1, -2).apply { topMargin = dpi(7f) })
+        }, LayoutParams(-1, -2).apply { topMargin = dpi(6f) })
         tag = glyph to a.icon
         setOnTouchListener(pressSpring)
         setOnClickListener {
             if (pendingCmd != null || face != Face.ACTIONS) return@setOnClickListener
             Haptics.tap(it); alive(glyph, a.icon)
-            // let the icon do its thing for a beat before the action happens
-            val r = Runnable { pendingCmd = null; host.islandCommand(a.id) }
-            pendingCmd = r
-            main.postDelayed(r, 170)
+            fireCmd(a.id, 150L)
+        }
+        if (a.longCmd != null) {
+            setOnLongClickListener {
+                if (pendingCmd != null || face != Face.ACTIONS) return@setOnLongClickListener false
+                Haptics.confirm(it); alive(glyph, a.icon)
+                host.islandCommand(a.longCmd)
+                true
+            }
         }
     }
 
@@ -1962,6 +2434,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         super.onDetachedFromWindow()
         stopJellyImmediately()
         pendingCmd = null
+        menuCopyReset?.let { main.removeCallbacks(it); menuCopyReset = null }
         main.removeCallbacks(fanDwell)
         main.removeCallbacksAndMessages(null)
         removeCallbacks(dripWhenPill)
@@ -2039,10 +2512,46 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     fun setFindCount(text: String) { findCount.text = text }
 
     fun openShield(hostName: String, blocked: String, total: String, lists: String, toggleLabel: String?) {
+        val dark = incognito || !Palette.light
+        val accent = menuAccent()
+        val blocking = toggleLabel == null || toggleLabel.startsWith("Turn off", ignoreCase = true)
         shTitle.text = "Shield · $hostName"
-        shStats[0].text = blocked; shStats[1].text = total; shStats[2].text = lists
+        shTitle.setTextColor(soft)
+        shIcon.setImageResource(if (blocking) R.drawable.ic_shield else R.drawable.ic_shield_off)
+        shIcon.imageTintList = android.content.res.ColorStateList.valueOf(if (blocking) accent else soft)
+
+        shStats[0].text = blocked
+        shStats[0].setTextColor(if (blocking) accent else soft)
+        shStats[1].text = total
+        shStats[1].setTextColor(ink)
+        val cleanLists = lists.removePrefix("✓").trim().replaceFirstChar { it.uppercase() }
+        val isReady = cleanLists.equals("Ready", ignoreCase = true)
+        shStats[2].text = cleanLists
+        shStats[2].setTextColor(if (isReady) (if (dark) 0xFF30D158.toInt() else 0xFF1E8E3E.toInt()) else ink)
+
+        // Clear primary vs secondary button hierarchy (matches Toggle Squash contrast)
         shToggle.visibility = if (toggleLabel == null) GONE else VISIBLE
         shToggle.text = toggleLabel ?: ""
+        shToggle.setTextColor(ink)
+        shToggle.background = GradientDrawable().apply {
+            setColor(if (dark) 0xFF35353A.toInt() else raised)
+            cornerRadius = dp(23f)
+            setStroke(dpi(1f), if (dark) 0x22FFFFFF else 0x16000000)
+        }
+        val primaryBg = when {
+            incognito -> 0xFFC4B5FF.toInt()
+            Palette.theme == Theme.PAPER -> 0xFF1C1915.toInt()
+            dark -> 0xFFF5F5F7.toInt()
+            else -> 0xFF111113.toInt()
+        }
+        val primaryInk = when {
+            incognito -> 0xFF1A1429.toInt()
+            Palette.theme == Theme.PAPER -> 0xFFFAF3E3.toInt()
+            dark -> 0xFF111113.toInt()
+            else -> Color.WHITE
+        }
+        shUpdate.setTextColor(primaryInk)
+        shUpdate.background = rounded(primaryBg, dp(23f))
         setFace(Face.SHIELD)
     }
 
