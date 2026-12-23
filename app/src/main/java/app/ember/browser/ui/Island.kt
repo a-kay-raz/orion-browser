@@ -715,6 +715,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var dropWant = 0f
     private var dropWob = 0f
     private var joined = false
+    private var wobbleFired = false
     private val DROP = Spring.prop<Island>("drop", { it.dropT * K }, { v, x -> v.dropT = x / K; v.applyDrop() })
     private val WOB = Spring.prop<Island>("wob", { it.dropWob * K }, { v, x -> v.dropWob = x / K; v.applyDrop() })
     /** Springs stop below a change of ~1 unit: run these 0..1 values ×1000 so they animate. */
@@ -748,7 +749,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
-    private fun emerge() = spring(DROP, K, 170f, 0.42f)
+    private fun emerge() {
+        wobbleFired = false
+        spring(DROP, K, 170f, 0.42f)
+    }
 
     /** Landing on a home tab: the + is pulled back in and drips out again. */
     private var homeKey = -1L
@@ -785,6 +789,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun applyDrop() {
         val t = dropT.coerceAtLeast(0f)
         val tl = t.coerceAtMost(1f)
+        if (t < 0.7f) wobbleFired = false
         // room in the row grows with the drop (the pill slides over to share it); overshoot is translation only
         (plus.layoutParams as? LayoutParams)?.let { lp ->
             val m = (dp(PILL_H + plusGap) * tl - dp(PILL_H)).toInt()
@@ -822,7 +827,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         joined = false
         if (plus.visibility != VISIBLE || bubble.visibility == VISIBLE || face.big) { return }
         val r1 = card.height * card.scaleY / 2f
-        val r2 = plus.height * plus.scaleY / 2f
+        val r2 = plus.height * (0.42f + 0.58f * dropT.coerceIn(0f, 1f)) / 2f
         if (r1 <= 0f || r2 <= 0f) return
         val ccx = card.x + card.pivotX + (card.width / 2f - card.pivotX) * card.scaleX
         val cy = card.y + card.pivotY + (card.height / 2f - card.pivotY) * card.scaleY
@@ -832,8 +837,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val d = hypot(x2 - x1, y2 - cy)
         val maxD = r1 + r2 + dp(2f)   // snaps before the drop reaches its rest, so it doesn't re-join while wobbling
         if (d >= maxD || d <= abs(r1 - r2)) {
-            // the neck just snapped on the way out: the freed drop wobbles
-            if (was && d >= maxD && dropWant > 0f) { Haptics.tick(plus); spring(WOB, 0f, 520f, 0.22f, from = 0.16f * K) }
+            // the neck just snapped on the way out: the freed drop wobbles once per emerge
+            if (was && d >= maxD && dropWant > 0f && !wobbleFired) {
+                wobbleFired = true
+                Haptics.tick(plus)
+                spring(WOB, 0f, 520f, 0.22f, from = 0.16f * K)
+            }
             return
         }
         joined = true
@@ -1270,8 +1279,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
                 main.postDelayed(longPress, 430)
                 card.pivotX = card.width / 2f; card.pivotY = card.height / 2f
-                card.spring(Spring.SCALE_X, 1.02f, 480f, 0.48f)
-                card.spring(Spring.SCALE_Y, 0.93f, 480f, 0.48f)
+                card.spring(Spring.SCALE_X, 0.96f, 480f, 0.55f)
+                card.spring(Spring.SCALE_Y, 0.96f, 480f, 0.55f)
                 removeCallbacks(neckFollow); neckFollowTicks = 0; postOnAnimation(neckFollow)
             }
             MotionEvent.ACTION_POINTER_DOWN -> return // Ignore secondary fingers so rawX/rawY never jump.
