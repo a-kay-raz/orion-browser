@@ -19,71 +19,31 @@ object Changelog {
     private data class Entry(val icon: Int, val title: String, val desc: String)
     private data class Section(val label: String, val entries: List<Entry>)
 
-    private const val SINCE = "v0.9.16"
+    private const val SINCE = "v1.0.0"
 
     private val sections = listOf(
         Section(
-            "HIGHLIGHTS",
-            listOf(
-                Entry(
-                    R.drawable.ic_tabs,
-                    "Spaces (workspaces)",
-                    "Organize tabs into named, color-accented Spaces with a locked OSIRIS default, optional isolated ProfileStore sessions, a Space filter in History, and a pull-through Space fan (plus a + orb to create your first Space).",
-                ),
-                Entry(
-                    R.drawable.ic_globe,
-                    "Add apps to Home screen (PWAs)",
-                    "Install https:// sites as standalone apps with manifest parsing, branded splash overlay, offline cache fallback, adaptive icons, separate Recents cards, Space-bound sessions, OAuth popups, Find in page, and Settings → Web apps.",
-                ),
-                Entry(
-                    R.drawable.ic_reader,
-                    "Built-in PDF & Markdown viewers",
-                    "Open PDFs inline with lazy PdfRenderer zoom, go-to-page, and Android 15+ text search (pull-to-refresh disabled), and read .md files with a strict CSP and Black, White, or Paper theme parity — including from Android Open with.",
-                ),
-                Entry(
-                    R.drawable.ic_shield,
-                    "Stronger adblock & popup blocking",
-                    "New ${'$'}popup rule matcher (~2,892 EasyList, uBO & AdGuard rules), lookahead-free uBO regex fallback (~109 rules), cross-site extensionless script blocking, Referer-aware ${'$'}third-party, 403 aborts, and click-hijack recovery.",
-                ),
-                Entry(
-                    R.drawable.ic_play,
-                    "YouTube, YT Music & Spotify in background",
-                    "Keep playing with the screen off or in other apps — wake-locked background audio, lock-screen artwork and seekbar for all media, muted-autoplay filtering, and smarter audio-vs-video Picture-in-Picture.",
-                ),
-            ),
-        ),
-        Section(
-            "EXPERIENCE & POLISH",
+            "FIXES & PERFORMANCE",
             listOf(
                 Entry(
                     R.drawable.ic_sparkles,
-                    "Gesture Guide & jelly pill",
-                    "Versioned animated spotlight tour anchored to the real pill (replay in Settings), GPU jelly pill drag, single dual-function nav chevron, ↙ suggestion insert arrow, debounced suggestions, and deferred color cross-fades.",
+                    "Smoother scrolling on every phone",
+                    "GPU translationY bottom-strip slide with a single WebView resize, direct read-progress fill (no per-pixel ValueAnimator churn), rAF-throttled scroll checks, and lighter cosmetic filtering cadence mid-scroll.",
                 ),
                 Entry(
-                    R.drawable.ic_phone,
-                    "Sticky desktop mode & live Dark pages",
-                    "Independent User Client vs. desktop viewport, canonical siteKey across subdomains (isolating *.vercel.app etc.), desktop mode inherited on new windows, and live Dark pages toggling.",
-                ),
-            ),
-        ),
-        Section(
-            "SECURITY & STABILITY",
-            listOf(
-                Entry(
-                    R.drawable.ic_extensions,
-                    "Leaner, safer userscript runtime",
-                    "Removed Tier 2 Chrome/Firefox WebExtensions to stay fast on userscripts (.user.js) and userstyles (.user.css), plus null-prototype RPC payloads and strict JSON storage validation.",
+                    R.drawable.ic_shield,
+                    "Cookie-banner scroll-lock fix",
+                    "Cosmetic :style() rules now re-apply via setProperty() whenever a site script overwrites inline overflow/position styles, preventing pages like allrecipes.com from getting stuck at the top.",
                 ),
                 Entry(
-                    R.drawable.ic_lock,
-                    "Hardened redirects, SSL & intents",
-                    "Redirect-safe bounded fetchers, cert-pinned SSL bypasses, normalized PWA scope matching, clamped intent:// actions and fallbacks, per-permission grants, and strict Markdown CSP.",
+                    R.drawable.ic_plus,
+                    "Pill & + droplet polish",
+                    "Fixed the + droplet wobble/neck re-join loop on web pages with an un-wobbled radius and one-shot latch, and switched pill tap/hold press scaling to uniform 0.96x so icons never stretch.",
                 ),
                 Entry(
-                    R.drawable.ic_settings,
-                    "Reliability & multi-activity fixes",
-                    "Adblock 0L rebuild guard, owner-scoped PWA media controls, safe Downloads cleanup, monotonic updater versionCode checks, resilient Spaces JSON, Paper Incognito card contrast, and multi-touch pill guards.",
+                    R.drawable.ic_lift_up,
+                    "Lift page above pill toggle",
+                    "Added a global Lift page above pill switch in Settings that applies live while still respecting per-site overrides.",
                 ),
             ),
         ),

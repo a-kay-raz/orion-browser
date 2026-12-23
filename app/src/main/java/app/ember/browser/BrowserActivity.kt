@@ -1087,7 +1087,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "copy" -> t?.let { copy(it.url) }
             "share" -> t?.let { share(it.url, it.title) }
             "lift" -> t?.let {
-                val on = !(Prefs.liftFor(it.host) ?: true)
+                val on = !(Prefs.liftFor(it.host) ?: Prefs.liftPage)
                 it.host?.let { h -> Prefs.setLiftFor(h, on) }
                 updateLift()
                 island.flash(if (on) "⤒ Page sits above the pill on this site" else "⤓ Pill stays over the page on this site")
@@ -2953,6 +2953,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // scroll events with no finger down; those must never drive shrink/mini detection.
     private var userTouching = false
     private var lastUserTouchAt = 0L
+    internal fun applyLift() = updateLift()
     private fun updateLift() {
         // While the keyboard is open, freeze the inset as-is so the WebView isn't resized
         // under the IME (some editors blur on every resize).
@@ -2963,7 +2964,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             t.internal == null &&
             customView == null &&
             !island.isReading &&
-            (Prefs.liftFor(t.host) ?: true)
+            (Prefs.liftFor(t.host) ?: Prefs.liftPage)
         // Keep the reserved strip compact & balanced around the 38dp pill (12dp bottom + 10dp top = 60dp).
         val want = if (on) dp(60) else 0
         if (on == liftOn) {
