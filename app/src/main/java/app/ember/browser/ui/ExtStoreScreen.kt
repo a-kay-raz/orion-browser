@@ -456,12 +456,19 @@ class ExtStoreScreen(
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(2f) },
         )
         toggleCard.addView(labelCol, LinearLayout.LayoutParams(0, -2, 1f).apply { marginEnd = dpi(12f) })
-        val sw = OSwitch(this, app.ember.browser.data.Prefs.extensionsEnabled, Kit.sky()[0], c.raised)
+        val sw = OSwitch(this, app.ember.browser.data.Prefs.extensionsEnabled, c)
         enableExtSwitch = sw
         sw.onChange = { on ->
             Haptics.confirm(sw)
             app.ember.browser.data.Prefs.extensionsEnabled = on
             applyExtensionsGate(animate = true)
+        }
+        toggleCard.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> sw.setPressedVisual(true)
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> sw.setPressedVisual(false)
+            }
+            false
         }
         toggleCard.setOnClickListener { sw.toggle() }
         toggleCard.addView(sw)
@@ -1491,7 +1498,7 @@ class ExtStoreScreen(
             val inc = if (ext.row.incognito) " · Incognito" else ""
             txt.addView(Kit.text(this, "$ver${scopeLabel(ext)}$inc", 12.5f, c.soft))
             row.addView(txt, LinearLayout.LayoutParams(0, -2, 1f))
-            val sw = OSwitch(this, ext.row.enabled, c.accent, c.raised).apply {
+            val sw = OSwitch(this, ext.row.enabled, c).apply {
                 onChange = { on ->
                     Extensions.setEnabled(ext.row.id, on)
                     ba?.onExtensionsChanged(ext.row.id, fromSettings = true)

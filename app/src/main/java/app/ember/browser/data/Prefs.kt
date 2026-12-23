@@ -166,6 +166,11 @@ object Prefs {
         get() = p.getBoolean("restoreTabs", true)
         set(v) = p.edit().putBoolean("restoreTabs", v).apply()
 
+    /** Downloads screen layout: true = horizontal rows, false = 2-column card grid. */
+    var downloadsListView: Boolean
+        get() = p.getBoolean("downloadsListView", false)
+        set(v) = p.edit().putBoolean("downloadsListView", v).apply()
+
     var savedTabs: String
         get() = p.getString("tabs", "") ?: ""
         set(v) = p.edit().putString("tabs", v).apply()

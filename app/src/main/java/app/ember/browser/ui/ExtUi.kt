@@ -74,12 +74,9 @@ object ExtUi {
         if (live.warnings.isNotEmpty()) {
             addInfoRow(act, s, R.drawable.ic_alert, compatColor(s, 0xFFF5862D.toInt()), live.warnings.joinToString("\n"))
         }
-        s.option("Remove", "Deletes script and saved extension storage", R.drawable.ic_trash) {
-            Sheet(act, "Remove ${live.row.name}?", "This removes the script and its stored data.")
-                .buttons("Cancel", "Remove") {
-                    Extensions.uninstall(live.row.id)
-                    onChanged(live.row.id)
-                }.show()
+        s.holdButtons(null, "Hold to remove") {
+            Extensions.uninstall(live.row.id)
+            onChanged(live.row.id)
         }
         s.show()
     }

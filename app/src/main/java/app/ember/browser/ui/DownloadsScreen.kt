@@ -5,29 +5,39 @@ import android.app.DownloadManager
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Outline
+import android.graphics.drawable.GradientDrawable
 import android.net.Uri
-import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.text.Editable
 import android.text.TextUtils
+import android.text.TextWatcher
 import android.text.format.DateUtils
 import android.text.format.Formatter
 import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
+import android.view.ViewOutlineProvider
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.AbsListView
 import android.widget.BaseAdapter
+import android.widget.EditText
 import android.widget.FrameLayout
 import android.widget.GridView
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.ember.browser.R
+import app.ember.browser.data.Prefs
 import java.util.concurrent.Executors
 
 /**
- * Downloads as a shelf: a grid of quiet cards (same glow-from-the-corner art as the tab cards).
- * Each file shows its type written big in Unbounded — PDF, ZIP, APK — or its picture; a download
- * in progress fills its card like the pill does. Tap opens, hold for share / delete.
+ * Downloads shelf: switchable between 2-column glow cards and compact horizontal rows.
+ * Includes live search, multi-select mode (button or long-press), batch share, and
+ * danger-red Hold-to-delete right in the bottom bar.
  */
 class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private data class Item(
@@ -41,9 +51,24 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private lateinit var dm: DownloadManager
     private lateinit var c: Kit.Colors
+    private val allItems = ArrayList<Item>()
     private val items = ArrayList<Item>()
+    private val selected = LinkedHashSet<Long>()
+    private var selecting = false
+    private var listView = false
+    private lateinit var grid: GridView
     private lateinit var adapter: BaseAdapter
+    private lateinit var emptyTitle: TextView
+    private lateinit var emptySub: TextView
     private lateinit var empty: View
+    private lateinit var viewToggleIcon: ImageView
+    private lateinit var searchBar: LinearLayout
+    private lateinit var searchInput: EditText
+    private lateinit var selectToggleBtn: FrameLayout
+    private lateinit var selectBar: LinearLayout
+    private lateinit var selectCountLabel: TextView
+    private lateinit var shareSelectedBtn: FrameLayout
+    private lateinit var deleteHoldBtn: HoldButton
     private val main = Handler(Looper.getMainLooper())
     private val io = Executors.newSingleThreadExecutor()
     private val thumbs = android.util.LruCache<Long, Bitmap>(64)
@@ -61,38 +86,240 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     override fun create() {
         c = Kit.Colors(this)
         dm = getSystemService(DOWNLOAD_SERVICE) as DownloadManager
+        listView = Prefs.downloadsListView
 
         val root = LinearLayout(this).apply { orientation = LinearLayout.VERTICAL; background = c.background() }
-        val top = LinearLayout(this).apply { gravity = Gravity.BOTTOM; setPadding(dpi(26f), 0, dpi(14f), dpi(16f)) }
-        top.addView(Kit.text(this, "Downloads", 30f, c.ink, Kit.FUNKY).apply { Kit.skyText(this) }, LinearLayout.LayoutParams(0, -2, 1f))
+
+        // Header: title on left, Grid / Row toggle button on right
+        val top = LinearLayout(this).apply {
+            gravity = Gravity.BOTTOM
+            setPadding(dpi(26f), 0, dpi(16f), dpi(14f))
+        }
+        top.addView(
+            Kit.text(this, "Downloads", 30f, c.ink, Kit.FUNKY).apply { Kit.skyText(this) },
+            LinearLayout.LayoutParams(0, -2, 1f),
+        )
+        viewToggleIcon = Kit.icon(this, if (listView) R.drawable.ic_grid else R.drawable.ic_list, c.ink, 20f)
+        val viewToggle = FrameLayout(this).apply {
+            background = glass(12f)
+            elevation = dp(4f)
+            contentDescription = if (listView) "Show as grid" else "Show as rows"
+            addView(viewToggleIcon, FrameLayout.LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
+            Kit.pressable(this, 0.92f)
+            setOnClickListener {
+                Haptics.tap(it)
+                listView = !listView
+                Prefs.downloadsListView = listView
+                viewToggleIcon.setImageResource(if (listView) R.drawable.ic_grid else R.drawable.ic_list)
+                contentDescription = if (listView) "Show as grid" else "Show as rows"
+                applyLayoutMode()
+            }
+        }
+        top.addView(viewToggle, LinearLayout.LayoutParams(dpi(42f), dpi(42f)).apply { bottomMargin = dpi(2f) })
         root.addView(top, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.17f).toInt()))
 
+        // Grid / List body
         val frame = FrameLayout(this)
-        val grid = GridView(this).apply {
-            numColumns = 2; horizontalSpacing = dpi(10f); verticalSpacing = dpi(10f)
-            stretchMode = GridView.STRETCH_COLUMN_WIDTH; selector = rounded(0, 0f)
-            setPadding(dpi(14f), 0, dpi(14f), dpi(24f)); clipToPadding = false; isVerticalScrollBarEnabled = false
+        grid = GridView(this).apply {
+            stretchMode = GridView.STRETCH_COLUMN_WIDTH
+            selector = rounded(0, 0f)
+            setPadding(dpi(14f), 0, dpi(14f), dpi(12f))
+            clipToPadding = false
+            isVerticalScrollBarEnabled = false
         }
         adapter = object : BaseAdapter() {
             override fun getCount() = items.size
             override fun getItem(p: Int) = items[p]
             override fun getItemId(p: Int) = items[p].id
-            override fun getView(p: Int, cv: View?, parent: ViewGroup) = cell(cv as? Cell, items[p], (parent.width - dpi(38f)) / 2)
+            override fun getViewTypeCount() = 2
+            override fun getItemViewType(p: Int) = if (listView) 1 else 0
+            override fun getView(p: Int, cv: View?, parent: ViewGroup): View {
+                val item = items[p]
+                return if (listView) rowCell(cv as? RowCell, item)
+                else gridCell(cv as? GridCell, item, (parent.width - dpi(38f)) / 2)
+            }
         }
         grid.adapter = adapter
-        grid.setOnItemClickListener { _, v, p, _ -> v.spring(Spring.SCALE_X, 1f, from = 0.94f); v.spring(Spring.SCALE_Y, 1f, from = 0.94f); open(items[p]) }
-        grid.setOnItemLongClickListener { _, v, p, _ -> Haptics.long(v); menu(items[p]); true }
+        grid.setOnItemClickListener { _, v, p, _ ->
+            val item = items.getOrNull(p) ?: return@setOnItemClickListener
+            if (selecting) {
+                toggleSelect(item, v)
+            } else {
+                v.spring(Spring.SCALE_X, 1f, from = 0.96f)
+                v.spring(Spring.SCALE_Y, 1f, from = 0.96f)
+                open(item)
+            }
+        }
+        grid.setOnItemLongClickListener { _, v, p, _ ->
+            val item = items.getOrNull(p) ?: return@setOnItemLongClickListener false
+            Haptics.long(v)
+            if (!selecting) {
+                enterSelectMode(item.id)
+            } else {
+                toggleSelect(item, v)
+            }
+            true
+        }
+        applyLayoutMode()
         frame.addView(grid)
+
+        emptyTitle = Kit.text(this, "Nothing yet", 24f, c.ink, Kit.FUNKY).apply { gravity = Gravity.CENTER }
+        emptySub = Kit.text(this, "Files you download land here.", 14f, c.soft).apply { gravity = Gravity.CENTER }
         empty = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.CENTER; visibility = View.GONE
-            addView(Kit.text(context, "Nothing yet", 24f, c.ink, Kit.FUNKY).apply { gravity = Gravity.CENTER })
-            addView(Kit.text(context, "Files you download land here.", 14f, c.soft).apply { gravity = Gravity.CENTER },
-                LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(8f) })
+            addView(emptyTitle)
+            addView(emptySub, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(8f) })
         }
-        frame.addView(empty, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { bottomMargin = dpi(80f) })
+        frame.addView(empty, FrameLayout.LayoutParams(-1, -2, Gravity.CENTER).apply { bottomMargin = dpi(72f) })
         root.addView(frame, LinearLayout.LayoutParams(-1, 0, 1f))
+
+        // Bottom bar: matches ListScreen's 16dp rounded-rectangle search bar + action button
+        val bottomWrap = FrameLayout(this).apply {
+            clipToPadding = false
+            setPadding(dpi(14f), dpi(8f), dpi(14f), dpi(12f))
+        }
+        searchBar = buildSearchBar()
+        selectBar = buildSelectBar()
+        bottomWrap.addView(searchBar, FrameLayout.LayoutParams(-1, dpi(56f)))
+        bottomWrap.addView(selectBar, FrameLayout.LayoutParams(-1, dpi(56f)))
+        root.addView(bottomWrap)
+
         setContentView(root)
         root.setPadding(0, 0, 0, dpi(Screen.PILL_ROOM))
+    }
+
+    private fun buildSearchBar(): LinearLayout {
+        val field = LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            background = glass(16f)
+            elevation = dp(8f)
+            setPadding(dpi(18f), 0, dpi(10f), 0)
+        }
+        field.addView(Kit.icon(this, R.drawable.ic_search, c.soft, 20f))
+        val clearSearch = Kit.icon(this, R.drawable.ic_close, c.soft, 18f).apply {
+            contentDescription = "Clear search"
+            visibility = View.GONE
+            setPadding(dpi(6f), dpi(6f), dpi(6f), dpi(6f))
+            Kit.pressable(this)
+            setOnClickListener { Haptics.tap(it); searchInput.setText("") }
+        }
+        searchInput = Kit.editText(this, "Search downloads", sp = 15.5f, color = c.ink, hintColor = c.soft).apply {
+            background = null
+            setPadding(dpi(10f), 0, dpi(4f), 0)
+            imeOptions = EditorInfo.IME_ACTION_SEARCH
+            setOnEditorActionListener { v, id, _ ->
+                if (id == EditorInfo.IME_ACTION_SEARCH) {
+                    getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(v.windowToken, 0)
+                    v.clearFocus()
+                    applyFilter()
+                    true
+                } else false
+            }
+            addTextChangedListener(object : TextWatcher {
+                override fun beforeTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun onTextChanged(s: CharSequence?, a: Int, b: Int, c: Int) {}
+                override fun afterTextChanged(s: Editable?) {
+                    clearSearch.visibility = if (s.isNullOrEmpty()) View.GONE else View.VISIBLE
+                    applyFilter()
+                }
+            })
+        }
+        field.addView(searchInput, LinearLayout.LayoutParams(0, -1, 1f))
+        field.addView(clearSearch, LinearLayout.LayoutParams(dpi(38f), dpi(38f)))
+
+        selectToggleBtn = FrameLayout(this).apply {
+            background = glass(16f)
+            elevation = dp(8f)
+            contentDescription = "Select multiple files"
+            addView(Kit.icon(this@DownloadsScreen, R.drawable.ic_check_square, c.ink, 21f), FrameLayout.LayoutParams(dpi(21f), dpi(21f), Gravity.CENTER))
+            Kit.pressable(this, 0.94f)
+            setOnClickListener {
+                Haptics.tap(it)
+                if (items.isNotEmpty()) enterSelectMode(null)
+            }
+        }
+        return LinearLayout(this).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            clipToPadding = false
+            addView(field, LinearLayout.LayoutParams(0, dpi(56f), 1f))
+            addView(selectToggleBtn, LinearLayout.LayoutParams(dpi(56f), dpi(56f)).apply { marginStart = dpi(10f) })
+        }
+    }
+
+    private fun buildSelectBar(): LinearLayout {
+        val cancelBtn = FrameLayout(this).apply {
+            background = glass(16f)
+            elevation = dp(8f)
+            contentDescription = "Cancel selection"
+            addView(Kit.icon(this@DownloadsScreen, R.drawable.ic_close, c.ink, 20f), FrameLayout.LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
+            Kit.pressable(this, 0.92f)
+            setOnClickListener { Haptics.tap(it); exitSelectMode() }
+        }
+        selectCountLabel = Kit.text(this, "0 selected", 14.5f, c.ink, Kit.BOLD).apply {
+            gravity = Gravity.CENTER
+            background = glass(16f)
+            elevation = dp(8f)
+            setPadding(dpi(12f), 0, dpi(12f), 0)
+            Kit.pressable(this, 0.96f)
+            setOnClickListener {
+                Haptics.tap(it)
+                if (items.isEmpty()) return@setOnClickListener
+                if (selected.size >= items.size) selected.clear()
+                else items.forEach { selected += it.id }
+                updateSelectionUi()
+                adapter.notifyDataSetChanged()
+            }
+        }
+        shareSelectedBtn = FrameLayout(this).apply {
+            background = glass(16f)
+            elevation = dp(8f)
+            contentDescription = "Share selected"
+            addView(Kit.icon(this@DownloadsScreen, R.drawable.ic_share, c.ink, 19f), FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
+            Kit.pressable(this, 0.92f)
+            setOnClickListener { Haptics.tap(it); shareSelected() }
+        }
+        deleteHoldBtn = HoldButton(
+            ctx = this,
+            label = "Delete",
+            col = c,
+            durationMs = 800L,
+            iconRes = R.drawable.ic_trash,
+            opaqueBg = true,
+            cornerRadiusPx = dp(16f),
+        ) {
+            deleteSelected()
+        }.apply {
+            elevation = dp(8f)
+            contentDescription = "Hold to delete selected downloads"
+        }
+        return LinearLayout(this).apply {
+            visibility = View.GONE
+            gravity = Gravity.CENTER_VERTICAL
+            clipToPadding = false
+            addView(cancelBtn, LinearLayout.LayoutParams(dpi(50f), dpi(56f)))
+            addView(selectCountLabel, LinearLayout.LayoutParams(0, dpi(56f), 1f).apply { marginStart = dpi(8f) })
+            addView(shareSelectedBtn, LinearLayout.LayoutParams(dpi(50f), dpi(56f)).apply { marginStart = dpi(8f) })
+            addView(deleteHoldBtn, LinearLayout.LayoutParams(dpi(114f), dpi(56f)).apply { marginStart = dpi(8f) })
+        }
+    }
+
+    private fun glass(radiusDp: Float) = Glass(dp(1f), rim = false, border = if (c.dark) 0x1FFFFFFF else 0x14000000).apply {
+        setColor(if (c.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt())
+        cornerRadius = dp(radiusDp)
+    }
+
+    private fun applyLayoutMode() {
+        if (listView) {
+            grid.numColumns = 1
+            grid.horizontalSpacing = 0
+            grid.verticalSpacing = dpi(8f)
+        } else {
+            grid.numColumns = 2
+            grid.horizontalSpacing = dpi(10f)
+            grid.verticalSpacing = dpi(10f)
+        }
+        grid.adapter = adapter
+        adapter.notifyDataSetChanged()
     }
 
     override fun onShow() { reload() }
@@ -137,28 +364,222 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             list.sortByDescending { it.time }
             main.post {
                 if (g != loadGen || act.isFinishing || act.isDestroyed) return@post
-                items.clear(); items.addAll(list)
-                adapter.notifyDataSetChanged()
-                empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                allItems.clear(); allItems.addAll(list)
+                val liveIds = allItems.mapTo(HashSet()) { it.id }
+                selected.retainAll(liveIds)
+                applyFilter()
                 main.removeCallbacks(tick)
-                if (items.any { it.running }) main.postDelayed(tick, 700)
+                if (allItems.any { it.running }) main.postDelayed(tick, 700)
             }
         }
     }
 
-    // ------------------------------------------------------------------ the card
+    private fun applyFilter() {
+        val q = searchInput.text?.toString()?.trim().orEmpty()
+        items.clear()
+        if (q.isEmpty()) {
+            items.addAll(allItems)
+        } else {
+            val lq = q.lowercase()
+            allItems.filterTo(items) {
+                it.name.lowercase().contains(lq) || it.ext.lowercase().contains(lq) || it.mime.lowercase().contains(lq)
+            }
+        }
+        adapter.notifyDataSetChanged()
+        emptyTitle.text = if (q.isEmpty()) "Nothing yet" else "No matches"
+        emptySub.text = if (q.isEmpty()) "Files you download land here." else "Nothing matches \"$q\"."
+        empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+        val hasItems = items.isNotEmpty()
+        selectToggleBtn.isEnabled = hasItems
+        selectToggleBtn.alpha = if (hasItems) 1f else 0.42f
+        if (selecting) {
+            if (items.isEmpty() && allItems.isEmpty()) exitSelectMode()
+            else updateSelectionUi()
+        }
+    }
 
-    private inner class Cell(ctx: android.content.Context) : FrameLayout(ctx) {
+    // ------------------------------------------------------------------ multi-select
+
+    private fun enterSelectMode(firstId: Long?) {
+        selecting = true
+        selected.clear()
+        if (firstId != null) selected += firstId
+        getSystemService(InputMethodManager::class.java)?.hideSoftInputFromWindow(searchInput.windowToken, 0)
+        searchInput.clearFocus()
+        deleteHoldBtn.reset()
+        searchBar.visibility = View.GONE
+        selectBar.visibility = View.VISIBLE
+        selectBar.alpha = 0f
+        selectBar.translationY = dp(12f)
+        selectBar.animate().alpha(1f).translationY(0f).setDuration(180).setInterpolator(Kit.EASE).start()
+        updateSelectionUi()
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun exitSelectMode() {
+        selecting = false
+        selected.clear()
+        deleteHoldBtn.reset()
+        selectBar.animate().cancel()
+        selectBar.visibility = View.GONE
+        searchBar.visibility = View.VISIBLE
+        searchBar.alpha = 0f
+        searchBar.animate().alpha(1f).setDuration(160).setInterpolator(Kit.EASE).start()
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun toggleSelect(item: Item, v: View) {
+        Haptics.tick(v)
+        if (!selected.add(item.id)) selected.remove(item.id)
+        v.spring(Spring.SCALE_X, 1f, 520f, 0.65f, from = 0.96f)
+        v.spring(Spring.SCALE_Y, 1f, 520f, 0.65f, from = 0.96f)
+        updateSelectionUi()
+        adapter.notifyDataSetChanged()
+    }
+
+    private fun updateSelectionUi() {
+        val count = selected.size
+        val allSelected = items.isNotEmpty() && count >= items.size
+        selectCountLabel.text = when {
+            count == 0 -> "Select all"
+            allSelected -> "$count · Clear all"
+            else -> "$count · All"
+        }
+        val canShare = allItems.any { it.id in selected && it.uri != null }
+        shareSelectedBtn.isEnabled = canShare
+        shareSelectedBtn.alpha = if (canShare) 1f else 0.38f
+        deleteHoldBtn.isEnabled = count > 0
+        deleteHoldBtn.alpha = if (count > 0) 1f else 0.40f
+    }
+
+    private fun shareSelected() {
+        val uris = ArrayList<Uri>()
+        var singleMime = "*/*"
+        for (it in allItems) {
+            if (it.id in selected && it.uri != null) {
+                uris += it.uri
+                singleMime = it.mime
+            }
+        }
+        if (uris.isEmpty()) return
+        runCatching {
+            val intent = if (uris.size == 1) {
+                Intent(Intent.ACTION_SEND).setType(singleMime)
+                    .putExtra(Intent.EXTRA_STREAM, uris[0])
+            } else {
+                Intent(Intent.ACTION_SEND_MULTIPLE).setType("*/*")
+                    .putParcelableArrayListExtra(Intent.EXTRA_STREAM, uris)
+            }.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            startActivity(Intent.createChooser(intent, null))
+        }
+    }
+
+    private fun deleteSelected() {
+        val ids = selected.toLongArray()
+        if (ids.isEmpty()) { exitSelectMode(); return }
+        runCatching { dm.remove(*ids) }
+        ids.forEach { thumbs.remove(it); failedThumbs.remove(it) }
+        val n = ids.size
+        exitSelectMode()
+        toast(if (n == 1) "Deleted 1 file" else "Deleted $n files")
+        reload()
+    }
+
+    // ------------------------------------------------------------------ shared helpers
+
+    private fun typeColor(i: Item): Int = when {
+        i.mime.startsWith("image/") -> 0xFF3DB8F5.toInt()
+        i.mime.startsWith("video/") -> 0xFFF0503F.toInt()
+        i.mime.startsWith("audio/") -> 0xFFE9548E.toInt()
+        i.mime == "application/pdf" -> 0xFFF5862D.toInt()
+        i.mime.contains("android.package") -> 0xFF34B35B.toInt()
+        i.mime.contains("zip") || i.mime.contains("compressed") || i.ext in setOf("ZIP", "RAR", "7Z", "TAR", "GZ") -> 0xFFE8A92A.toInt()
+        else -> 0xFF8C62F2.toInt()
+    }
+
+    private fun metaText(i: Item): CharSequence = when {
+        i.failed -> "Didn't finish · tap to retry"
+        i.running -> "${if (i.size > 0) (100 * i.done / i.size) else 0}% · ${Formatter.formatShortFileSize(this, i.done)}"
+        i.size > 0 -> "${Formatter.formatShortFileSize(this, i.size)} · ${DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
+        else -> DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
+    }
+
+    private fun bindThumb(i: Item, pic: ImageView, scrim: View?) {
+        if (i.mime.startsWith("image/") && i.uri != null) {
+            val cached = thumbs.get(i.id)
+            if (cached != null) {
+                pic.setImageBitmap(cached)
+                pic.visibility = View.VISIBLE
+                scrim?.visibility = View.VISIBLE
+            } else {
+                pic.visibility = View.GONE
+                scrim?.visibility = View.GONE
+                if (i.id !in failedThumbs) {
+                    failedThumbs += i.id
+                    runIo {
+                        val bmp = runCatching {
+                            contentResolver.openInputStream(i.uri)?.use { s ->
+                                BitmapFactory.decodeStream(s, null, BitmapFactory.Options().apply { inSampleSize = 4 })
+                            }
+                        }.getOrNull()
+                        main.post {
+                            if (act.isDestroyed) return@post
+                            if (bmp != null) {
+                                failedThumbs.remove(i.id)
+                                thumbs.put(i.id, bmp)
+                                adapter.notifyDataSetChanged()
+                            }
+                        }
+                    }
+                }
+            }
+        } else {
+            pic.visibility = View.GONE
+            scrim?.visibility = View.GONE
+        }
+    }
+
+    private fun makeCheckBadge(): FrameLayout = FrameLayout(this).apply {
+        addView(Kit.icon(this@DownloadsScreen, R.drawable.ic_check, Color.WHITE, 14f), FrameLayout.LayoutParams(dpi(14f), dpi(14f), Gravity.CENTER))
+    }
+
+    private fun styleCheckBadge(badge: FrameLayout, visible: Boolean, checked: Boolean, onDark: Boolean) {
+        badge.visibility = if (visible) View.VISIBLE else View.GONE
+        if (!visible) return
+        val icon = badge.getChildAt(0) as ImageView
+        if (checked) {
+            val fill = if (onDark) Color.WHITE else c.ink
+            val tick = if (onDark) 0xFF111113.toInt() else c.card
+            badge.background = rounded(fill, dp(13f))
+            icon.imageTintList = android.content.res.ColorStateList.valueOf(tick)
+            icon.visibility = View.VISIBLE
+        } else {
+            val stroke = if (onDark) 0xB3FFFFFF.toInt() else (c.soft and 0x00FFFFFF) or 0x99000000.toInt()
+            val bg = if (onDark) 0x55000000 else Color.TRANSPARENT
+            badge.background = GradientDrawable().apply {
+                shape = GradientDrawable.OVAL
+                setColor(bg)
+                setStroke(dpi(1.8f), stroke)
+            }
+            icon.visibility = View.GONE
+        }
+    }
+
+    // ------------------------------------------------------------------ Grid card
+
+    private inner class GridCell(ctx: android.content.Context) : FrameLayout(ctx) {
         val pic = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
         val scrim = View(ctx).apply {
-            background = android.graphics.drawable.GradientDrawable(android.graphics.drawable.GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x00000000, 0xB3000000.toInt()))
+            background = GradientDrawable(GradientDrawable.Orientation.TOP_BOTTOM, intArrayOf(0x00000000, 0xB3000000.toInt()))
             visibility = View.GONE
         }
         val fill = FillView(ctx)
-        val type = Kit.text(ctx, "", 30f, android.graphics.Color.WHITE, Kit.FUNKY).apply { letterSpacing = -0.01f }
-        val name = Kit.text(ctx, "", 13f, android.graphics.Color.WHITE, Kit.MEDIUM, lines = 2).apply { ellipsize = TextUtils.TruncateAt.MIDDLE; maxLines = 2 }
+        val type = Kit.text(ctx, "", 30f, Color.WHITE, Kit.FUNKY).apply { letterSpacing = -0.01f }
+        val name = Kit.text(ctx, "", 13f, Color.WHITE, Kit.MEDIUM, lines = 2).apply { ellipsize = TextUtils.TruncateAt.MIDDLE; maxLines = 2 }
         val meta = Kit.text(ctx, "", 11.5f, 0xCCFFFFFF.toInt())
+        val check = makeCheckBadge()
         var forId = -1L
+
         init {
             clipToOutline = true
             addView(pic, LayoutParams(-1, -1))
@@ -171,28 +592,23 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 addView(name)
                 addView(meta, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(4f) })
             }, LayoutParams(-1, -1))
+            addView(check, LayoutParams(dpi(24f), dpi(24f), Gravity.TOP or Gravity.END).apply {
+                topMargin = dpi(12f); marginEnd = dpi(12f)
+            })
         }
     }
 
-    /** File-type colour, so a shelf of PDFs and images reads at a glance. */
-    private fun typeColor(i: Item): Int = when {
-        i.mime.startsWith("image/") -> 0xFF3DB8F5.toInt()
-        i.mime.startsWith("video/") -> 0xFFF0503F.toInt()
-        i.mime.startsWith("audio/") -> 0xFFE9548E.toInt()
-        i.mime == "application/pdf" -> 0xFFF5862D.toInt()
-        i.mime.contains("android.package") -> 0xFF34B35B.toInt()
-        i.mime.contains("zip") || i.mime.contains("compressed") || i.ext in setOf("ZIP", "RAR", "7Z", "TAR", "GZ") -> 0xFFE8A92A.toInt()
-        else -> 0xFF8C62F2.toInt()
-    }
-
-    private fun cell(cv: Cell?, i: Item, w: Int): View {
-        val v = cv ?: Cell(this)
-        v.layoutParams = android.widget.AbsListView.LayoutParams(-1, (w * 1.05f).toInt())
+    private fun gridCell(cv: GridCell?, i: Item, w: Int): View {
+        val v = cv ?: GridCell(this)
+        v.layoutParams = AbsListView.LayoutParams(-1, (w * 1.05f).toInt())
+        val isSel = selecting && i.id in selected
         val color = typeColor(i)
         v.background = CardArt(color, i.ext.hashCode(), dp(22f), cardBase = 0xFF1C1C1E.toInt())
-        v.foreground = rounded(0, dp(22f)).apply { setStroke(dpi(1f), 0x1FFFFFFF) }
-        v.outlineProvider = object : android.view.ViewOutlineProvider() {
-            override fun getOutline(view: View, o: android.graphics.Outline) = o.setRoundRect(0, 0, view.width, view.height, dp(22f))
+        v.foreground = rounded(if (isSel) 0x22FFFFFF else 0, dp(22f)).apply {
+            setStroke(dpi(if (isSel) 2.2f else 1f), if (isSel) Color.WHITE else 0x1FFFFFFF)
+        }
+        v.outlineProvider = object : ViewOutlineProvider() {
+            override fun getOutline(view: View, o: Outline) = o.setRoundRect(0, 0, view.width, view.height, dp(22f))
         }
         v.type.text = when {
             i.failed -> "Oops"
@@ -200,38 +616,75 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             else -> i.ext
         }
         v.name.text = i.name
-        v.meta.text = when {
-            i.failed -> "Didn't finish · tap to retry"
-            i.running -> "${if (i.size > 0) (100 * i.done / i.size) else 0}% · ${Formatter.formatShortFileSize(this, i.done)}"
-            i.size > 0 -> "${Formatter.formatShortFileSize(this, i.size)} · ${DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)}"
-            else -> DateUtils.getRelativeTimeSpanString(i.time, System.currentTimeMillis(), DateUtils.MINUTE_IN_MILLIS)
-        }
-        // progress: the card fills with light, like the pill
+        v.meta.text = metaText(i)
         v.fill.color = 0x26FFFFFF
         v.fill.p = if (i.running && i.size > 0) i.done.toFloat() / i.size else 0f
-        // pictures show themselves
         v.forId = i.id
-        if (i.mime.startsWith("image/") && i.uri != null) {
-            val cached = thumbs.get(i.id)
-            if (cached != null) { v.pic.setImageBitmap(cached); v.pic.visibility = View.VISIBLE; v.scrim.visibility = View.VISIBLE }
-            else {
-                v.pic.visibility = View.GONE; v.scrim.visibility = View.GONE
-                if (i.id !in failedThumbs) {
-                    failedThumbs += i.id
-                    runIo {
-                        val bmp = runCatching {
-                            contentResolver.openInputStream(i.uri)?.use { s ->
-                                BitmapFactory.decodeStream(s, null, BitmapFactory.Options().apply { inSampleSize = 4 })
-                            }
-                        }.getOrNull()
-                        main.post {
-                            if (act.isDestroyed) return@post
-                            if (bmp != null) { failedThumbs.remove(i.id); thumbs.put(i.id, bmp); adapter.notifyDataSetChanged() }
-                        }
-                    }
-                }
+        bindThumb(i, v.pic, v.scrim)
+        styleCheckBadge(v.check, selecting, isSel, onDark = true)
+        return v
+    }
+
+    // ------------------------------------------------------------------ Row card
+
+    private inner class RowCell(ctx: android.content.Context) : FrameLayout(ctx) {
+        val fill = FillView(ctx)
+        val thumbFrame = FrameLayout(ctx).apply {
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, o: Outline) = o.setRoundRect(0, 0, view.width, view.height, dp(13f))
             }
-        } else { v.pic.visibility = View.GONE; v.scrim.visibility = View.GONE }
+        }
+        val pic = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = View.GONE }
+        val extLabel = Kit.text(ctx, "", 10.5f, Color.WHITE, Kit.FUNKY).apply { gravity = Gravity.CENTER }
+        val name = Kit.text(ctx, "", 14.5f, c.ink, Kit.MEDIUM, lines = 1).apply { ellipsize = TextUtils.TruncateAt.MIDDLE }
+        val meta = Kit.text(ctx, "", 12f, c.soft)
+        val check = makeCheckBadge()
+        var forId = -1L
+
+        init {
+            clipToOutline = true
+            outlineProvider = object : ViewOutlineProvider() {
+                override fun getOutline(view: View, o: Outline) = o.setRoundRect(0, 0, view.width, view.height, dp(16f))
+            }
+            addView(fill, LayoutParams(-1, -1))
+            thumbFrame.addView(extLabel, LayoutParams(-1, -1))
+            thumbFrame.addView(pic, LayoutParams(-1, -1))
+            val content = LinearLayout(ctx).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpi(12f), dpi(10f), dpi(14f), dpi(10f))
+                addView(thumbFrame, LinearLayout.LayoutParams(dpi(50f), dpi(50f)))
+                val txt = LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dpi(14f), 0, dpi(10f), 0)
+                    addView(name)
+                    addView(meta, LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(3f) })
+                }
+                addView(txt, LinearLayout.LayoutParams(0, -2, 1f))
+                addView(check, LinearLayout.LayoutParams(dpi(24f), dpi(24f)))
+            }
+            addView(content, LayoutParams(-1, -1))
+        }
+    }
+
+    private fun rowCell(cv: RowCell?, i: Item): View {
+        val v = cv ?: RowCell(this)
+        v.layoutParams = AbsListView.LayoutParams(-1, dpi(70f))
+        val isSel = selecting && i.id in selected
+        val color = typeColor(i)
+        v.background = rounded(c.card, dp(16f))
+        v.foreground = rounded(if (isSel) (if (c.dark) 0x1AFFFFFF else 0x10000000) else 0, dp(16f)).apply {
+            setStroke(dpi(if (isSel) 1.8f else 1f), if (isSel) c.ink else c.line)
+        }
+        v.thumbFrame.background = CardArt(color, i.ext.hashCode(), dp(13f), cardBase = 0xFF1C1C1E.toInt())
+        v.extLabel.text = if (i.failed) "!" else i.ext
+        v.name.text = i.name
+        v.meta.text = metaText(i)
+        v.fill.color = if (c.dark) 0x1AFFFFFF else 0x12000000
+        v.fill.p = if (i.running && i.size > 0) i.done.toFloat() / i.size else 0f
+        v.forId = i.id
+        bindThumb(i, v.pic, null)
+        styleCheckBadge(v.check, selecting, isSel, onDark = c.dark)
         return v
     }
 
@@ -277,21 +730,6 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             reload()
             toast("Retrying download…")
         }.onFailure { toast("Couldn't retry download") }
-    }
-
-    private fun menu(i: Item) {
-        val s = Sheet(act, i.name, if (i.size > 0) Formatter.formatShortFileSize(this, i.size) else null)
-        if (i.uri != null) {
-            s.option("Open", null, R.drawable.ic_external) { open(i) }
-            s.option("Share", null, R.drawable.ic_share) {
-                runCatching {
-                    startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType(i.mime)
-                        .putExtra(Intent.EXTRA_STREAM, i.uri).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), null))
-                }
-            }
-        }
-        s.option(if (i.running) "Cancel" else "Delete", null, R.drawable.ic_trash) { dm.remove(i.id); thumbs.remove(i.id); reload() }
-        s.show()
     }
 
     private fun toast(msg: String) = android.widget.Toast.makeText(this, msg, android.widget.Toast.LENGTH_SHORT).show()

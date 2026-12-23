@@ -39,6 +39,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     private lateinit var adapter: BaseAdapter
     private lateinit var search: EditText
     private lateinit var empty: TextView
+    private var clearAllBtn: HoldButton? = null
     private lateinit var c: Kit.Colors
     private var selectedSpaceId: String? = null
     private lateinit var spaceBar: android.widget.HorizontalScrollView
@@ -112,16 +113,44 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             })
         }
         field.addView(search, 1, LinearLayout.LayoutParams(0, -1, 1f))
-        val more = FrameLayout(this).apply {
-            background = glass(); elevation = dp(8f); contentDescription = "More"
-            addView(Kit.icon(this@ListScreen, R.drawable.ic_more, c.ink, 22f), FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
-            Kit.pressable(this)
-            setOnClickListener { Haptics.tap(it); moreMenu() }
-        }
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; clipToPadding = false; setPadding(dpi(14f), dpi(8f), dpi(14f), dpi(12f))
             addView(field, LinearLayout.LayoutParams(0, dpi(56f), 1f))
-            addView(more, LinearLayout.LayoutParams(dpi(56f), dpi(56f)).apply { marginStart = dpi(10f) })
+            if (isBm) {
+                val more = FrameLayout(this@ListScreen).apply {
+                    background = glass(); elevation = dp(8f); contentDescription = "More"
+                    addView(Kit.icon(this@ListScreen, R.drawable.ic_more, c.ink, 22f), FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
+                    Kit.pressable(this)
+                    setOnClickListener { Haptics.tap(it); moreMenu() }
+                }
+                addView(more, LinearLayout.LayoutParams(dpi(56f), dpi(56f)).apply { marginStart = dpi(10f) })
+            } else {
+                val clearBtn = HoldButton(
+                    ctx = this@ListScreen,
+                    label = "Clear",
+                    col = c,
+                    durationMs = 800L,
+                    iconRes = R.drawable.ic_trash,
+                    opaqueBg = true,
+                    cornerRadiusPx = dp(16f),
+                ) {
+                    if (io.isShutdown) return@HoldButton
+                    io.execute {
+                        Db.clearHistory()
+                        main.post {
+                            if (act.isFinishing || act.isDestroyed) return@post
+                            clearAllBtn?.reset()
+                            toast("History cleared")
+                            reload()
+                        }
+                    }
+                }.apply {
+                    elevation = dp(8f)
+                    contentDescription = "Hold to clear all history"
+                }
+                clearAllBtn = clearBtn
+                addView(clearBtn, LinearLayout.LayoutParams(dpi(108f), dpi(56f)).apply { marginStart = dpi(10f) })
+            }
         }
 
         val listFrame = FrameLayout(this)
@@ -164,7 +193,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
 
     /** The floating glass of One UI 9.5's bar (lit rim at night, hairline by day). */
     private fun glass() = Glass(dp(1f), rim = false, border = if (c.dark) 0x1FFFFFFF else 0x14000000).apply {
-        setColor(if (c.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()); cornerRadius = dp(28f)
+        setColor(if (c.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()); cornerRadius = dp(16f)
     }
 
     private sealed class Row {
@@ -396,6 +425,11 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
                     else -> "Nothing here yet."
                 }
                 empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                clearAllBtn?.let { btn ->
+                    val hasAny = items.isNotEmpty() || q.isNotBlank()
+                    btn.isEnabled = hasAny
+                    btn.alpha = if (hasAny) 1f else 0.42f
+                }
             }
         }
     }
@@ -447,7 +481,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         } else {
             s.option("Clear all history", null, R.drawable.ic_trash) {
                 Sheet(act, "Clear all history?", "This can't be undone.")
-                    .buttons("Cancel", "Clear") { Db.clearHistory(); reload() }.show()
+                    .holdButtons("Cancel", "Hold to clear") { Db.clearHistory(); reload() }.show()
             }
         }
         s.show()
