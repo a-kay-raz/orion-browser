@@ -25,7 +25,6 @@ import android.os.Handler
 import android.os.Looper
 import android.os.Message
 import android.provider.MediaStore
-import android.view.MotionEvent
 import android.text.SpannableStringBuilder
 import android.text.Spanned
 import android.text.style.ForegroundColorSpan
@@ -3755,6 +3754,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 // kept the first host's blocked policy and its session-rotation frame
                 // stayed blocked — the "logged out after some days" path.
                 applyCookiePolicy(view, t.incognito, uri.host, profileNameFor(t))
+            }
             // Catch JS window.open / click-hijack popunders on a freshly spawned popup tab before committing.
             val opener = t.popupOpenerUrl
             if (req.isForMainFrame && opener != null && Prefs.popupBlockerEnabled) {

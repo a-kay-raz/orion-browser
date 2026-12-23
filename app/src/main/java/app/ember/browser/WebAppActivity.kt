@@ -978,6 +978,26 @@ class WebAppActivity : Activity(), Downloads.Ui {
     override fun askDownload(name: String, go: () -> Unit) {
         Sheet(this, "Download file?", name).buttons("Cancel", "Download", go).show()
     }
+
+    override fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit) {
+        val def = Downloads.appLabel(this, Prefs.downloadApp)
+        Sheet(this, name, "Download this file?")
+            .option("In app", "Fast parallel downloading inside OSIRIS", R.drawable.ic_download) { go(false) }
+            .option("External app",
+                if (def != null) "Hand the link to $def" else "Hand the link to a download app (ADM, 1DM…)",
+                R.drawable.ic_external) { go(true) }
+            .show()
+    }
+
+    override fun askCookieDownload(name: String, go: (external: Boolean) -> Unit) {
+        val def = Downloads.appLabel(this, Prefs.downloadApp)
+        Sheet(this, name, "This site uses cookies, which an external app can't use — the file may come back as a login page.")
+            .option("In app", "Fast parallel downloading inside OSIRIS, cookies work", R.drawable.ic_download) { go(false) }
+            .option("External app anyway",
+                if (def != null) "Hand the link to $def without cookies" else "Hand the link to a download app without cookies",
+                R.drawable.ic_external) { go(true) }
+            .show()
+    }
     override fun say(text: String) = flash(text)
     override fun downloadState(name: String?, progress: Float, sub: String, done: Boolean) {
         if (name != null) flash(if (done) "Downloaded $name" else "Downloading $name")
