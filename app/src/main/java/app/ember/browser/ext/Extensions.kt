@@ -74,10 +74,22 @@ object Extensions {
     private lateinit var appCtx: Context
     private lateinit var extRoot: File
     private val main = Handler(Looper.getMainLooper())
-    private val rpcIo: ExecutorService = Executors.newCachedThreadPool()
+    private val rpcIo: ExecutorService = Executors.newFixedThreadPool(8)
+    private val abortIo: ExecutorService = Executors.newSingleThreadExecutor()
 
     /** Test toggle to force PAGE_WORLD fallback even on WebViews supporting isolated worlds. */
     @Volatile var forcePageWorldFallback: Boolean = false
+
+    /** Optional UI hook bundle registered by [WebAppActivity] so it never overwrites [BrowserActivity]'s callbacks. */
+    class UiHooks(
+        val onOpenTab: ((url: String, active: Boolean) -> Unit)? = null,
+        val onDownload: ((tabId: Long, url: String, filename: String?) -> Unit)? = null,
+        val onNotify: ((title: String, text: String) -> Unit)? = null,
+        val onConnectConfirm: ((extName: String, targetHost: String, pageHost: String?, callback: (Boolean) -> Unit) -> Unit)? = null,
+    )
+    private val uiHooksByTab = java.util.concurrent.ConcurrentHashMap<Long, UiHooks>()
+    fun registerTabUiHooks(tabId: Long, hooks: UiHooks) { uiHooksByTab[tabId] = hooks }
+    fun unregisterTabUiHooks(tabId: Long) { uiHooksByTab.remove(tabId) }
 
     var onDocStartStorageChanged: ((String, Boolean) -> Unit)? = null
     var onOpenTabRequest: ((url: String, active: Boolean) -> Unit)? = null
@@ -102,6 +114,8 @@ object Extensions {
     /** Evaluate JS in a tab and report the raw evaluateJavascript result. */
     var onWxEvalInTab: ((tabId: Long, js: String, cb: (String?) -> Unit) -> Unit)? = null
     var onAutoUpdated: ((extId: String) -> Unit)? = null
+    /** Optional resolver returning the WebView `ProfileStore` profile name for a tab (null = default). */
+    var profileNameResolver: ((Tab) -> String?)? = null
 
     data class PinnedFile(val url: String, val sha256: String, val localFile: String, val name: String = "")
 
@@ -1095,6 +1109,7 @@ object Extensions {
         reqHeaders: Map<String, String>,
         respOverrides: List<Triple<String, String?, Boolean>> = emptyList(),
         incognito: Boolean = false,
+        profileName: String? = null,
     ): WebResourceResponse? = runCatching {
         if (!method.equals("GET", true) && !method.equals("HEAD", true)) return@runCatching null
         var curUrl = url
@@ -1123,14 +1138,14 @@ object Extensions {
                     (reqHeaders.keys.any { it.equals("Cookie", true) } ||
                         (refererHost != null && (refererHost == host || refererHost.endsWith(".$host") || host.endsWith(".$refererHost"))))
                 if (mayCookie) {
-                    cookieManagerFor(incognito)?.getCookie(curUrl)?.takeIf(String::isNotEmpty)?.let {
+                    cookieManagerFor(incognito, profileName)?.getCookie(curUrl)?.takeIf(String::isNotEmpty)?.let {
                         runCatching { conn.setRequestProperty("Cookie", it) }
                     }
                 }
                 val code = conn.responseCode
                 runCatching {
                     conn.headerFields["Set-Cookie"]?.forEach { sc ->
-                        cookieManagerFor(incognito)?.setCookie(curUrl, sc)
+                        cookieManagerFor(incognito, profileName)?.setCookie(curUrl, sc)
                     }
                 }
                 if (code in setOf(301, 302, 303, 307, 308) && curMethod in setOf("GET", "HEAD")) {
@@ -1314,6 +1329,7 @@ object Extensions {
         // and redirect apply — while an ordinary main-frame navigation is
         // never cancelled by an extension (a generic rule blanked websites).
         popupFrom: String? = null,
+        profileName: String? = null,
     ): DnrOutcome {
         val popup = popupFrom != null && req.isForMainFrame
         if (wxWebRequestRegs.isEmpty()) return DnrOutcome.None
@@ -1363,6 +1379,7 @@ object Extensions {
                         fetchProxyResponse(
                             redirectUrl, req.method ?: "GET",
                             modifiedHeaders ?: req.requestHeaders.orEmpty(), incognito = incognito,
+                            profileName = profileName,
                         )?.let { return DnrOutcome.Response(it) }
                     }
                     continue
@@ -1385,7 +1402,7 @@ object Extensions {
                     }
                     fetchProxyResponse(
                         urlStr, req.method ?: "GET",
-                        modifiedHeaders ?: req.requestHeaders.orEmpty(), ops, incognito,
+                        modifiedHeaders ?: req.requestHeaders.orEmpty(), ops, incognito, profileName,
                     )?.let { return DnrOutcome.Response(it) }
                 }
             }
@@ -1410,7 +1427,7 @@ object Extensions {
             }
         }
         if (modifiedHeaders != null && !req.isForMainFrame) {
-            fetchProxyResponse(urlStr, req.method ?: "GET", modifiedHeaders, incognito = incognito)
+            fetchProxyResponse(urlStr, req.method ?: "GET", modifiedHeaders, incognito = incognito, profileName = profileName)
                 ?.let { return DnrOutcome.Response(it) }
         }
         return DnrOutcome.None
@@ -1475,6 +1492,7 @@ object Extensions {
         callId: Long,
         tabId: Long,
         incognito: Boolean,
+        profileName: String?,
     ): Boolean {
         fun ok(v: Any?) = replyOkAny(replyProxy, callId, v)
         fun err(m: String) = replyErr(replyProxy, callId, m)
@@ -1532,7 +1550,7 @@ object Extensions {
             "wx.cookies.get", "wx.cookies.getAll", "wx.cookies.set", "wx.cookies.remove" -> rpcIo.execute {
                 val d = args.optJSONObject("details") ?: args
                 val storeIncog = d.optString("storeId").contains("incognito") || incognito
-                val cm = cookieManagerFor(storeIncog)
+                val cm = cookieManagerFor(storeIncog, if (storeIncog) null else profileName)
                 if (cm == null) { err("Cookies unavailable"); return@execute }
                 fun cookieObj(name: String, value: String, url: String): JSONObject = JSONObject()
                     .put("name", name).put("value", value)
@@ -2696,7 +2714,8 @@ object Extensions {
         return runCatching { WebViewCompat.addDocumentStartJavaScript(w, STORE_HELPER_JS, STORE_ORIGINS) }.getOrNull()
     }
 
-    fun attach(w: WebView, tab: Tab, docStartSupported: Boolean) {
+    fun attach(w: WebView, tab: Tab, docStartSupported: Boolean, profileNameOverride: String? = null) {
+        val profileName = profileNameOverride ?: profileNameResolver?.invoke(tab)
         // Pre-read extension bundles and storage outside `lock` so I/O never stalls other tabs/detach.
         val active = if (tab.noExtensions) emptyList()
             else loadedList.filter { running(it) && (!tab.incognito || it.row.incognito) }
@@ -2761,7 +2780,7 @@ object Extensions {
                 runCatching {
                     val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
                     val rules = effectiveOriginRules(ext)
-                    WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, rules, world, makeListener(tab.id, tab.incognito, expectedExt = ext))
+                    WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, rules, world, makeListener(tab.id, tab.incognito, profileName, expectedExt = ext))
                     state.isolatedWorlds[ext.row.id] = world to ISOLATED_BRIDGE
                     state.isoListenerRules[ext.row.id] = rules
                 }
@@ -2779,7 +2798,7 @@ object Extensions {
 
             if (combinedPageJs != null) {
                 if (pageSpecs.isNotEmpty() || fallbackWxJs.isNotEmpty()) {
-                    WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, expectedExt = null))
+                    WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, profileName, expectedExt = null))
                     state.pageBridgeBound = true
                 }
                 if (docStartSupported) {
@@ -2872,6 +2891,7 @@ object Extensions {
     }
 
     fun onTabClosed(tabId: Long) {
+        uiHooksByTab.remove(tabId)
         menus.remove(tabId)
         dnrSessionAllow.removeIf { it.startsWith("$tabId|") }
         if (tabId > 0L) forEachWebExt(null) { ext ->
@@ -2952,7 +2972,7 @@ object Extensions {
                     if (existingWorld == null || st.isoListenerRules[ext.row.id] != rules) {
                         runCatching { WebViewCompat.removeWebMessageListener(w, world, ISOLATED_BRIDGE) }
                         runCatching {
-                            WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, rules, world, makeListener(t.id, t.incognito, expectedExt = ext))
+                            WebViewCompat.addWebMessageListener(w, ISOLATED_BRIDGE, rules, world, makeListener(t.id, t.incognito, profileNameResolver?.invoke(t), expectedExt = ext))
                         }
                         st.isoListenerRules[ext.row.id] = rules
                     }
@@ -2983,7 +3003,7 @@ object Extensions {
                     if ((specs.isNotEmpty() || wxJs.isNotEmpty() || mainJs.isNotEmpty()) && docStartSupported) {
                         if (!st.pageBridgeBound) {
                             runCatching {
-                                WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(t.id, t.incognito, expectedExt = null))
+                                WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(t.id, t.incognito, profileNameResolver?.invoke(t), expectedExt = null))
                                 st.pageBridgeBound = true
                             }
                         }
@@ -3078,11 +3098,11 @@ object Extensions {
      * main-frame navigation is still never blocked here.
      */
     fun interceptDnr(req: WebResourceRequest, pageUrl: String?, incognito: Boolean, tabId: Long = -1L,
-                     popupFrom: String? = null): DnrOutcome =
-        runCatching { interceptDnrInner(req, pageUrl, incognito, tabId, popupFrom) }.getOrDefault(DnrOutcome.None)
+                     popupFrom: String? = null, profileName: String? = null): DnrOutcome =
+        runCatching { interceptDnrInner(req, pageUrl, incognito, tabId, popupFrom, profileName) }.getOrDefault(DnrOutcome.None)
 
     private fun interceptDnrInner(req: WebResourceRequest, pageUrl: String?, incognito: Boolean, tabId: Long,
-                                  popupFrom: String?): DnrOutcome {
+                                  popupFrom: String?, profileName: String? = null): DnrOutcome {
         val popup = popupFrom != null && req.isForMainFrame
         val rules = if (incognito) dnrRulesIncog else dnrRulesNormal
         if (rules.all.isEmpty()) return DnrOutcome.None
@@ -3148,7 +3168,7 @@ object Extensions {
                     fetchProxyResponse(
                         urlStr, req.method ?: "GET",
                         applyHeaderOps(req.requestHeaders.orEmpty(), reqOps),
-                        respOps, incognito,
+                        respOps, incognito, profileName,
                     )?.let { DnrOutcome.Response(it) } ?: DnrOutcome.None
                 }
             }
@@ -3182,7 +3202,7 @@ object Extensions {
                     ) {
                         fetchProxyResponse(
                             d.targetUrl, req.method ?: "GET",
-                            req.requestHeaders.orEmpty(), incognito = incognito,
+                            req.requestHeaders.orEmpty(), incognito = incognito, profileName = profileName,
                         )?.let { DnrOutcome.Response(it) } ?: DnrOutcome.None
                     } else DnrOutcome.None
             }
@@ -3287,31 +3307,40 @@ object Extensions {
 
         val isOwnContext = ownerExtId != null && ownerExtId == id
         val extDir = File(extRoot, id).canonicalFile
+        var corsOrigin: String? = null
         val (baseDir, rel) = if (ext.kind == "webext" && ext.webExt != null) {
             val rawRel = (u.path ?: "").trimStart('/').replace('\\', '/')
             if (rawRel.isEmpty() || '\u0000' in rawRel || rawRel.split('/').any { it == ".." }) {
                 return emptyResp(404, "Not Found")
             }
             if (!isOwnContext) {
-                val hdrOrigin = req.requestHeaders["Origin"] ?: req.requestHeaders["origin"]
-                    ?: req.requestHeaders["Referer"] ?: req.requestHeaders["referer"]
+                val hdrOrigin = req.requestHeaders.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+                    ?: req.requestHeaders.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
                 if (!WebExtPkg.isWebAccessible(rawRel, hdrOrigin, ext.webExt.webAccessible)) {
                     return emptyResp(403, "Forbidden")
                 }
+                corsOrigin = "*"
             }
             File(extDir, "pkg").canonicalFile to rawRel
         } else {
             val safeRel = ExtMeta.safeAssetRelPath(u.path, ext.allowedAssetPaths)
                 ?: return emptyResp(404, "Not Found")
-            val hdrOrigin = req.requestHeaders["Origin"] ?: req.requestHeaders["origin"]
-            if (hdrOrigin != null && hdrOrigin != "null") {
-                val ownOrigin = "https://$host"
-                if (!hdrOrigin.equals(ownOrigin, ignoreCase = true) &&
-                    !ExtMeta.matchesUrl("$hdrOrigin/", ext.matches, ext.includes, ext.excludes, ext.excludeMatches)
-                ) {
-                    return emptyResp(403, "Forbidden")
-                }
+            val hdrOrigin = req.requestHeaders.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
+            val hdrReferer = req.requestHeaders.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+            val ownOrigin = "https://$host"
+            val (allowed, cors) = ExtMeta.checkVirtualAssetCaller(
+                originHeader = hdrOrigin,
+                refererHeader = hdrReferer,
+                ownOrigin = ownOrigin,
+                matches = ext.matches,
+                includes = ext.includes,
+                excludes = ext.excludes,
+                excludeMatches = ext.excludeMatches,
+            )
+            if (!allowed) {
+                return emptyResp(403, "Forbidden")
             }
+            corsOrigin = cors
             extDir to safeRel
         }
 
@@ -3323,7 +3352,10 @@ object Extensions {
         val headers = LinkedHashMap<String, String>().apply {
             put("Cache-Control", "no-store")
             put("X-Content-Type-Options", "nosniff")
-            if (!isOwnContext) put("Access-Control-Allow-Origin", "*")
+            if (corsOrigin != null) {
+                put("Access-Control-Allow-Origin", corsOrigin)
+                if (corsOrigin != "*") put("Vary", "Origin")
+            }
         }
         return runCatching {
             WebResourceResponse(mime, encoding, 200, "OK", headers, FileInputStream(target))
@@ -3335,6 +3367,7 @@ object Extensions {
     private fun makeListener(
         tabId: Long,
         incognito: Boolean,
+        profileName: String?,
         expectedExt: LoadedExt?,
     ) = WebViewCompat.WebMessageListener { view, msg, sourceOrigin, isMainFrame, replyProxy ->
         if (msg.type != androidx.webkit.WebMessageCompat.TYPE_STRING) return@WebMessageListener
@@ -3500,7 +3533,9 @@ object Extensions {
             "storage.set" -> if (hasAnyGrant(ext, "GM_setValue", "GM.setValue")) {
                 val k = args.optString("key")
                 val vj = args.optString("valueJson", "null")
-                rpcIo.execute {
+                if (!ExtMeta.isValidJsonValue(vj)) {
+                    replyErr(replyProxy, callId, "Invalid JSON value")
+                } else rpcIo.execute {
                     runCatching {
                         writeExtStorage(ext.row.id, incognito, k, vj)
                     }.onFailure { err ->
@@ -3546,7 +3581,8 @@ object Extensions {
                 val target = args.optString("url")
                 if (target.startsWith("http://") || target.startsWith("https://")) {
                     val active = args.optBoolean("active", true)
-                    main.post { onOpenTabRequest?.invoke(target, active) }
+                    val cb = uiHooksByTab[tabId]?.onOpenTab ?: onOpenTabRequest
+                    main.post { cb?.invoke(target, active) }
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 } else replyErr(replyProxy, callId, "Invalid URL scheme")
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -3564,7 +3600,8 @@ object Extensions {
                 val dlUrl = args.optString("url").trim()
                 val dlName = ExtMeta.sanitizeDownloadFilename(args.optString("name"))
                 if (ExtMeta.isHttpUrl(dlUrl)) {
-                    main.post { onDownloadRequest?.invoke(tabId, dlUrl, dlName) }
+                    val cb = uiHooksByTab[tabId]?.onDownload ?: onDownloadRequest
+                    main.post { cb?.invoke(tabId, dlUrl, dlName) }
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 } else replyErr(replyProxy, callId, "Invalid download URL")
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -3582,7 +3619,8 @@ object Extensions {
                     val fallbackTitle = ExtMeta.sanitizeNotifyText(ext.row.name, 60)
                     val title = ExtMeta.sanitizeNotifyText(args.optString("title"), 60).ifEmpty { fallbackTitle }
                     val text = ExtMeta.sanitizeNotifyText(args.optString("text"), 140)
-                    main.post { onNotificationRequest?.invoke(title, text) }
+                    val cb = uiHooksByTab[tabId]?.onNotify ?: onNotificationRequest
+                    main.post { cb?.invoke(title, text) }
                 }
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Grant missing")
@@ -3591,7 +3629,8 @@ object Extensions {
                 val targetId = args.optLong("callId", 0L)
                 if (targetId > 0L) {
                     activeXhrs["${ext.row.id}:${replyProxy.hashCode()}:$targetId"]?.let { ax ->
-                        rpcIo.execute { ax.cancel() }
+                        ax.cancelled.set(true)
+                        abortIo.execute { ax.cancel() }
                     }
                 }
             }
@@ -3613,6 +3652,8 @@ object Extensions {
                         if (activeXhr.cancelled.get()) throw IOException("Aborted")
                         executeXhr(
                             ext = ext, pageUrl = verifiedPageUrl, incognito = incognito,
+                            profileName = profileName,
+                            tabId = tabId,
                             url = targetUrl, method = method, reqHeaders = reqHeaders,
                             bodyData = bodyStr, responseType = respType, anonymous = anonymous,
                             timeoutMs = timeoutMs, replyProxy = replyProxy, callId = callId,
@@ -3913,6 +3954,7 @@ object Extensions {
                                 redirectMode = args.optString("redirect", "follow"),
                                 referrer = args.optString("referrer", ""),
                                 cacheMode = args.optString("cache", "default"),
+                                profileName = profileName,
                             )
                         }.onSuccess { res -> replyOk(replyProxy, callId, res) }
                             .onFailure { err -> replyErr(replyProxy, callId, err.message ?: "Fetch failed") }
@@ -4428,7 +4470,7 @@ object Extensions {
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
             else -> if (ext.kind == "webext" &&
-                handleWxExtraOp(ext, op, args, replyProxy, callId, tabId, incognito)
+                handleWxExtraOp(ext, op, args, replyProxy, callId, tabId, incognito, profileName)
             ) Unit else replyErr(replyProxy, callId, "Unknown op")
         }
     }
@@ -4624,8 +4666,9 @@ object Extensions {
         ext: LoadedExt,
         incognito: Boolean,
         pageTabId: Long = ExtMeta.BG_HOST_TAB_ID,
+        profileName: String? = null,
     ): WebViewCompat.WebMessageListener =
-        makeListener(tabId = pageTabId, incognito = incognito, expectedExt = ext)
+        makeListener(tabId = pageTabId, incognito = incognito, profileName = profileName, expectedExt = ext)
 
     private fun executeWxFetch(
         rawUrl: String,
@@ -4639,6 +4682,7 @@ object Extensions {
         redirectMode: String = "follow",
         referrer: String = "",
         cacheMode: String = "default",
+        profileName: String? = null,
     ): JSONObject {
         if (!ExtMeta.isAllowedHttpMethod(method)) {
             throw SecurityException("Unsupported HTTP method: $method")
@@ -4696,7 +4740,7 @@ object Extensions {
                     if (includeCookies &&
                         activeHeaders.keys.none { it.equals("Cookie", true) }
                     ) {
-                        cookieManagerFor(incognito)?.getCookie(curUrl)?.takeIf(String::isNotEmpty)?.let {
+                        cookieManagerFor(incognito, profileName)?.getCookie(curUrl)?.takeIf(String::isNotEmpty)?.let {
                             conn.setRequestProperty("Cookie", it)
                         }
                     }
@@ -4714,7 +4758,7 @@ object Extensions {
                         runCatching {
                             conn.headerFields.entries
                                 .firstOrNull { it.key?.equals("Set-Cookie", true) == true }
-                                ?.value?.forEach { sc -> cookieManagerFor(incognito)?.setCookie(curUrl, sc) }
+                                ?.value?.forEach { sc -> cookieManagerFor(incognito, profileName)?.setCookie(curUrl, sc) }
                         }
                     }
                     if (code in setOf(301, 302, 303, 307, 308)) {
@@ -5153,16 +5197,23 @@ object Extensions {
         throw IllegalStateException("Too many redirects for $url")
     }
 
-    private fun cookieManagerFor(incognito: Boolean): CookieManager? {
-        if (!incognito) return runCatching { CookieManager.getInstance() }.getOrNull()
-        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return null
-        if (Looper.myLooper() == Looper.getMainLooper()) {
-            return runCatching { ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+    private fun cookieManagerFor(incognito: Boolean, profileName: String?): CookieManager? {
+        val targetProfile = when {
+            incognito -> INCOGNITO_PROFILE
+            profileName != null -> profileName
+            else -> return runCatching { CookieManager.getInstance() }.getOrNull()
         }
+        if (!WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) return null
+        fun resolve(): CookieManager? = runCatching {
+            val store = ProfileStore.getInstance()
+            val prof = if (incognito) store.getOrCreateProfile(targetProfile) else store.getProfile(targetProfile)
+            prof?.cookieManager
+        }.getOrNull()
+        if (Looper.myLooper() == Looper.getMainLooper()) return resolve()
         var cm: CookieManager? = null
         val latch = CountDownLatch(1)
         main.post {
-            cm = runCatching { ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE).cookieManager }.getOrNull()
+            cm = resolve()
             latch.countDown()
         }
         latch.await(1500, TimeUnit.MILLISECONDS)
@@ -5175,6 +5226,7 @@ object Extensions {
         pageUrl: String?,
         incognito: Boolean,
         activeXhr: ActiveXhr,
+        tabId: Long = -1L,
     ) {
         val u = URL(curUrl)
         val proto = u.protocol.lowercase(Locale.US)
@@ -5198,7 +5250,7 @@ object Extensions {
         val allowed = synchronized(hostLock) {
             val cached = ExtMeta.readConnectDecision(ext.row.id, tHost, incognito, incogConnectDecisions, Prefs::extConnectDecision)
             if (cached != null) return@synchronized cached
-            val prompt = onConnectConfirmRequest ?: return@synchronized false
+            val prompt = uiHooksByTab[tabId]?.onConnectConfirm ?: onConnectConfirmRequest ?: return@synchronized false
             val latch = CountDownLatch(1)
             var result = false
             val pageHost = pageUrl?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
@@ -5233,6 +5285,7 @@ object Extensions {
         ext: LoadedExt,
         pageUrl: String,
         incognito: Boolean,
+        profileName: String?,
         url: String,
         method: String,
         reqHeaders: JSONObject?,
@@ -5243,11 +5296,12 @@ object Extensions {
         replyProxy: JavaScriptReplyProxy,
         callId: Long,
         activeXhr: ActiveXhr,
+        tabId: Long = -1L,
     ) {
         if (!ExtMeta.isAllowedHttpMethod(method)) {
             throw SecurityException("Unsupported HTTP method: $method")
         }
-        val cm = if (anonymous) null else cookieManagerFor(incognito)
+        val cm = if (anonymous) null else cookieManagerFor(incognito, profileName)
         val rawHdrMap = LinkedHashMap<String, String>()
         if (reqHeaders != null) {
             val keys = reqHeaders.keys()
@@ -5262,7 +5316,7 @@ object Extensions {
         var curBody = bodyData
 
         for (hop in 0..MAX_REDIRECTS) {
-            checkOrConfirmConnect(ext, curUrl, pageUrl, incognito, activeXhr)
+            checkOrConfirmConnect(ext, curUrl, pageUrl, incognito, activeXhr, tabId)
             val u = URL(curUrl)
             val host = u.host ?: throw SecurityException("Missing host")
             val candidates = resolveVerifiedIps(host)

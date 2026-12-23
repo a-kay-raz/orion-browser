@@ -184,6 +184,16 @@ object Prefs {
         get() = p.getString("seenVersion", "") ?: ""
         set(v) = p.edit().putString("seenVersion", v).apply()
 
+    /** True once initial gesture-guide seeding ran (fresh vs. upgrading user). */
+    var gesturesSeeded: Boolean
+        get() = p.getBoolean("gesturesSeeded", false)
+        set(v) = p.edit().putBoolean("gesturesSeeded", v).apply()
+
+    /** Per-gesture IDs the user has already seen or skipped (always copied to avoid SharedPrefs mutation). */
+    var seenGestures: Set<String>
+        get() = p.getStringSet("seenGestures", emptySet())?.toSet() ?: emptySet()
+        set(v) = p.edit().putStringSet("seenGestures", HashSet(v)).apply()
+
     /** Orion always runs full screen: status and navigation bars hidden (an edge swipe shows them for a moment). */
     var fullscreen: Boolean
         get() = p.getBoolean("fullscreen", false)
@@ -205,6 +215,15 @@ object Prefs {
     /** Synchronous saved-tabs write for onPause: a swipe-kill from recents must not
      *  lose the session to a still-queued apply(). */
     fun commitSavedTabs(v: String) { p.edit().putString("tabs", v).commit() }
+
+    // ---- spaces (workspaces) ----
+    var spacesJson: String
+        get() = p.getString("spacesJson", "") ?: ""
+        set(v) = p.edit().putString("spacesJson", v).apply()
+
+    var activeSpaceId: String
+        get() = p.getString("activeSpaceId", app.ember.browser.Spaces.DEFAULT_ID) ?: app.ember.browser.Spaces.DEFAULT_ID
+        set(v) = p.edit().putString("activeSpaceId", v).apply()
 
     var listsUpdatedAt: Long
         get() = p.getLong("listsUpdatedAt", 0)
@@ -276,6 +295,9 @@ object Prefs {
         set(v) = p.edit().putBoolean("askedDownloadNotif", v).apply()
 
     /** Asked once for the media notification permission (Android 13+), never nagged again. */
+    var askedNotifications: Boolean
+        get() = p.getBoolean("askedNotif", false)
+        set(v) = p.edit().putBoolean("askedNotif", v).apply()
     var askedMediaNotifications: Boolean
         get() = p.getBoolean("askedMediaNotif", false)
         set(v) = p.edit().putBoolean("askedMediaNotif", v).apply()
@@ -325,18 +347,22 @@ object Prefs {
     fun allowPerm(host: String, kind: String) = toggleHost("perm_$kind", host, true)
 
     private fun desktopBase(host: String) =
-        host.lowercase().removePrefix("www.").removePrefix("m.").removePrefix("mobile.").replace(".m.", ".")
+        app.ember.browser.UserClient.siteKey(host)
 
     fun isDesktopFor(host: String?): Boolean {
         if (host == null) return false
         val s = hostSet("desktop")
-        return host in s || desktopBase(host) in s
+        return host in s || host.lowercase(java.util.Locale.US) in s || desktopBase(host) in s
     }
 
     fun setDesktopFor(host: String, on: Boolean) {
         val base = desktopBase(host)
+        val raw = host.lowercase(java.util.Locale.US)
         toggleHost("desktop", base, on)
-        if (!on && host != base) toggleHost("desktop", host, false)
+        if (!on) {
+            if (host != base) toggleHost("desktop", host, false)
+            if (raw != base && raw != host) toggleHost("desktop", raw, false)
+        }
     }
 
     /** Global User client preset ID (see [app.ember.browser.UserClient.Preset]). */
@@ -422,6 +448,11 @@ object Prefs {
         for (k in p.all.keys) if (k.startsWith(prefix)) e.remove(k)
         e.apply()
     }
+
+    /** Installed standalone web apps (PWAs) serialized via [app.ember.browser.WebApps]. */
+    var webAppsJson: String
+        get() = p.getString("webAppsJson", "") ?: ""
+        set(v) = p.edit().putString("webAppsJson", v).apply()
 
     fun isValidCustomSearch(raw: String): Boolean {
         val v = raw.trim()

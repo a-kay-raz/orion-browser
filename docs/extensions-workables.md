@@ -1,5 +1,7 @@
 # Osiris Extensions — Workables Checklist
 
+> **Superseded:** WebExtensions (Tier 2) have been removed from `osiris-browser`. Userscripts (`.user.js`) and userstyles (`.user.css`) remain supported. This document is kept for historical context only.
+
 Status: Extensions store is gated behind the **Not Baked** opt-in screen (`Prefs.extensionsEnabled = false` by default). Users can toggle **Enable extensions** on the same page to try the experimental 6-store UI, and turn it back off from the Help (`i`) sheet (**Hide extensions screen**).
 
 ---

@@ -4,4 +4,5 @@
     <external-path name="downloads" path="Download/" />
     <!-- temporary camera captures shared via FileProvider -->
     <cache-path name="camera" path="camera/" />
+    <cache-path name="pdfs" path="pdfs/" />
 </paths>

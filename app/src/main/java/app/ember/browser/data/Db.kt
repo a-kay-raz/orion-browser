@@ -5,7 +5,15 @@ import android.content.Context
 import android.database.sqlite.SQLiteDatabase
 import android.database.sqlite.SQLiteOpenHelper
 
-data class Entry(val id: Long, val url: String, val title: String, val time: Long, val parent: String? = null, val visits: Int = 1)
+data class Entry(
+    val id: Long,
+    val url: String,
+    val title: String,
+    val time: Long,
+    val parent: String? = null,
+    val visits: Int = 1,
+    val spaceId: String = app.ember.browser.Spaces.DEFAULT_ID,
+)
 
 data class ExtRow(
     val id: String,
@@ -30,7 +38,7 @@ object Db {
         h = Helper(c)
     }
 
-    private class Helper(c: Context) : SQLiteOpenHelper(c, "ember.db", null, 3) {
+    private class Helper(c: Context) : SQLiteOpenHelper(c, "ember.db", null, 4) {
         override fun onConfigure(db: SQLiteDatabase) {
             super.onConfigure(db)
             db.setForeignKeyConstraintsEnabled(true)
@@ -38,8 +46,9 @@ object Db {
         }
 
         override fun onCreate(db: SQLiteDatabase) {
-            db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT, visits INTEGER DEFAULT 1, last INTEGER, parent TEXT)")
+            db.execSQL("CREATE TABLE history(id INTEGER PRIMARY KEY, url TEXT UNIQUE NOT NULL, title TEXT, visits INTEGER DEFAULT 1, last INTEGER, parent TEXT, space_id TEXT NOT NULL DEFAULT 'default')")
             db.execSQL("CREATE INDEX history_last ON history(last)")
+            db.execSQL("CREATE INDEX IF NOT EXISTS history_space_last ON history(space_id, last)")
             db.execSQL("CREATE TABLE bookmarks(id INTEGER PRIMARY KEY, url TEXT NOT NULL, title TEXT, folder TEXT DEFAULT '', created INTEGER)")
             createExtTables(db)
         }
@@ -47,8 +56,13 @@ object Db {
         override fun onUpgrade(db: SQLiteDatabase, o: Int, n: Int) {
             // v2: the page each visit was reached from (History's tree)
             if (o < 2) db.execSQL("ALTER TABLE history ADD COLUMN parent TEXT")
-            // v3: installed extensions + key/value storage shared by userscripts and Tier 2 WebExtensions
+            // v3: installed extensions + key/value storage (userscripts and userstyles; legacy webext rows preserved on disk)
             if (o < 3) createExtTables(db)
+            // v4: tag history entries with their Space ID (default = 'default')
+            if (o < 4) {
+                db.execSQL("ALTER TABLE history ADD COLUMN space_id TEXT NOT NULL DEFAULT 'default'")
+                db.execSQL("CREATE INDEX IF NOT EXISTS history_space_last ON history(space_id, last)")
+            }
         }
 
         private fun createExtTables(db: SQLiteDatabase) {
@@ -72,7 +86,13 @@ object Db {
 
     // ---------- history ----------
     /** [setParent] false = keep the page's place in the tree (back/forward); [parent] null = a new root. */
-    fun addVisit(url: String, title: String?, parent: String? = null, setParent: Boolean = false) {
+    fun addVisit(
+        url: String,
+        title: String?,
+        parent: String? = null,
+        setParent: Boolean = false,
+        spaceId: String = app.ember.browser.Spaces.DEFAULT_ID,
+    ) {
         if (!isHttpUrl(url)) return
         val now = System.currentTimeMillis()
         val db = h.writableDatabase
@@ -80,6 +100,8 @@ object Db {
         try {
             val cv = ContentValues().apply {
                 put("title", title ?: url); put("last", now)
+                // history.url is UNIQUE: a revisit tags the row with its most recent Space.
+                put("space_id", spaceId)
                 if (setParent) { if (parent != null && parent != url) put("parent", parent) else putNull("parent") }
             }
             val n = db.update("history", cv, "url=?", arrayOf(url))
@@ -100,6 +122,16 @@ object Db {
         }
     }
 
+    /** Reassign history rows from a deleted Space back to `'default'`. */
+    fun remapHistorySpace(fromSpaceId: String, toSpaceId: String = app.ember.browser.Spaces.DEFAULT_ID) {
+        h.writableDatabase.update(
+            "history",
+            ContentValues().apply { put("space_id", toSpaceId) },
+            "space_id=?",
+            arrayOf(fromSpaceId),
+        )
+    }
+
     fun updateTitle(url: String, title: String) {
         h.writableDatabase.update("history", ContentValues().apply { put("title", title) }, "url=?", arrayOf(url))
     }
@@ -107,10 +139,20 @@ object Db {
     /** A LIKE pattern matching the search text literally: %, _ and \ are not wildcards. */
     private fun likeArg(s: String) = "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
-    fun history(filter: String = "", limit: Int = 500): List<Entry> = query(
-        "SELECT id,url,title,last,parent,visits FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $limit",
-        likeArg(filter),
-    )
+    fun history(filter: String = "", limit: Int = 500, spaceId: String? = null): List<Entry> {
+        val like = likeArg(filter)
+        return if (spaceId == null) {
+            query(
+                "SELECT id,url,title,last,parent,visits,space_id FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $limit",
+                arrayOf(like),
+            )
+        } else {
+            query(
+                "SELECT id,url,title,last,parent,visits,space_id FROM history WHERE space_id=?2 AND (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') ORDER BY last DESC LIMIT $limit",
+                arrayOf(like, spaceId),
+            )
+        }
+    }
 
     fun deleteHistory(id: Long) = h.writableDatabase.delete("history", "id=?", arrayOf(id.toString()))
     fun clearHistory() = h.writableDatabase.delete("history", null, null)
@@ -306,12 +348,19 @@ object Db {
     private fun esc(s: String) = s.replace("&", "&amp;").replace("\"", "&quot;").replace("<", "&lt;").replace(">", "&gt;")
     private fun unesc(s: String) = s.replace("&quot;", "\"").replace("&lt;", "<").replace("&gt;", ">").replace("&#39;", "'").replace("&amp;", "&")
 
-    private fun query(sql: String, arg: String): List<Entry> =
-        h.readableDatabase.rawQuery(sql, arrayOf(arg)).use { c ->
+    private fun query(sql: String, arg: String): List<Entry> = query(sql, arrayOf(arg))
+
+    private fun query(sql: String, args: Array<String>): List<Entry> =
+        h.readableDatabase.rawQuery(sql, args).use { c ->
             val out = ArrayList<Entry>(c.count)
-            while (c.moveToNext()) out.add(Entry(c.getLong(0), c.getString(1), c.getString(2) ?: "", c.getLong(3),
-                if (c.columnCount > 4) c.getString(4) else null,
-                if (c.columnCount > 5) c.getInt(5) else 1))
+            while (c.moveToNext()) out.add(
+                Entry(
+                    c.getLong(0), c.getString(1), c.getString(2) ?: "", c.getLong(3),
+                    if (c.columnCount > 4) c.getString(4) else null,
+                    if (c.columnCount > 5) c.getInt(5) else 1,
+                    if (c.columnCount > 6 && !c.isNull(6)) c.getString(6) else app.ember.browser.Spaces.DEFAULT_ID,
+                ),
+            )
             out
         }
 }

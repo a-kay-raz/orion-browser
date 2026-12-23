@@ -230,6 +230,7 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         gravity = Gravity.CENTER; setTextColor(Color.WHITE); textSize = textSp; typeface = Kit.BOLD
     }
     private val img = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP }
+    private val art = ImageView(ctx).apply { scaleType = ImageView.ScaleType.CENTER_CROP; visibility = GONE }
     private val bg = rounded(Palette.ACCENT, ctx.dp(radiusDp))
     /**
      * false = keep the tile colour given to [set] even when the icon has its own solid background
@@ -257,6 +258,7 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         // icon stays square and centred, so a wide tile (One UI style) doesn't stretch it
         val icon = ctx.dp(sizeDp * 0.62f).toInt()
         addView(img, LayoutParams(icon, icon, Gravity.CENTER))
+        addView(art, LayoutParams(-1, -1))
         layoutParams = LayoutParams(ctx.dp(widthDp).toInt(), ctx.dp(sizeDp).toInt())
     }
 
@@ -307,6 +309,7 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         img.setImageBitmap(icon)
         if (icon != null) img.visibility = VISIBLE else img.visibility = GONE
         letter.visibility = if (icon != null) GONE else VISIBLE
+        art.visibility = GONE
     }
 
     /** A white line icon on [color] (downloads, done, prompts). */
@@ -318,7 +321,23 @@ class FavView(ctx: Context, sizeDp: Float, radiusDp: Float, textSp: Float, width
         img.setImageResource(res)
         img.imageTintList = android.content.res.ColorStateList.valueOf(tint)
         img.scaleX = 0.8f; img.scaleY = 0.8f
-        img.visibility = VISIBLE; letter.visibility = GONE
+        img.visibility = VISIBLE; letter.visibility = GONE; art.visibility = GONE
+    }
+
+    /**
+     * Fill the tile like One UI's album art: the picture covers the whole tile. Without one the tile
+     * stays a clean solid colour with the icon in the middle (like One UI's Torch tile).
+     */
+    fun setArt(picture: Bitmap?) {
+        when {
+            picture != null -> {
+                art.scaleType = ImageView.ScaleType.CENTER_CROP
+                art.setImageBitmap(picture); art.visibility = VISIBLE
+                img.visibility = GONE; letter.visibility = GONE
+            }
+            else -> art.visibility = GONE
+        }
+        if (picture != null) art.alpha = 1f
     }
 }
 

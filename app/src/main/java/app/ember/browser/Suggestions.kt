@@ -3,14 +3,19 @@ package app.ember.browser
 import android.content.Context
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
 import android.view.View
 import android.view.ViewGroup
 import android.widget.BaseAdapter
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import app.ember.browser.data.Db
 import app.ember.browser.data.Prefs
+import app.ember.browser.ui.Haptics
 import app.ember.browser.ui.Palette
+import app.ember.browser.ui.Spring
+import app.ember.browser.ui.spring
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
@@ -19,12 +24,17 @@ import java.util.concurrent.Executors
 /** One row in the address bar dropdown. url == null means "search for text". */
 data class Suggestion(val text: String, val url: String?, val sub: String = "", val cmd: String? = null)
 
-/** Address bar suggestions from bookmarks/history plus the search engine's suggest API. */
-class Suggestions(private val ctx: Context, private val onResult: (List<Suggestion>) -> Unit) : BaseAdapter() {
+/** Address bar suggestions from bookmarks/history plus debounced search engine suggestions. */
+class Suggestions(
+    private val ctx: Context,
+    private val onResult: (List<Suggestion>) -> Unit,
+    private val onInsert: (Suggestion) -> Unit = {},
+) : BaseAdapter() {
     private val items = ArrayList<Suggestion>()
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
     @Volatile private var generation = 0
+    private var pendingRemote: Runnable? = null
 
     /** Commands typed with ">" (filled in by the activity). */
     var commands: List<Pair<String, String>> = emptyList()
@@ -41,47 +51,80 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
 
     fun query(q: String, incognito: Boolean) {
         val gen = ++generation
+        pendingRemote?.let { main.removeCallbacks(it); pendingRemote = null }
         if (q.startsWith(">")) {
             val f = q.removePrefix(">").trim().lowercase()
-            items.clear()
-            items.addAll(commands.filter { f.isEmpty() || it.first.contains(f) || it.second.lowercase().contains(f) }
-                .map { Suggestion(it.second, null, "", it.first) }.reversed())
-            notifyDataSetChanged(); onResult(items); return
+            val list = commands.filter { f.isEmpty() || it.first.contains(f) || it.second.lowercase().contains(f) }
+                .map { Suggestion(it.second, null, "", it.first) }.reversed()
+            applyItems(list)
+            return
         }
         if (q.isBlank()) {
             if (incognito) {
-                items.clear(); notifyDataSetChanged(); onResult(items)
+                applyItems(emptyList())
                 return
             }
             // Nothing typed yet: recent sites, so the panel is never an empty sheet.
-            // Incognito gets none of the local history, here or below.
-            if (incognito) { post(gen, emptyList()); return }
-            io.execute {
-                if (gen != generation) return@execute
+            runIo {
+                if (gen != generation) return@runIo
                 val recent = Db.history("", 40).filter { it.url.startsWith("http") }.distinctBy { it.url }.take(5)
                     .map { Suggestion(it.title.ifBlank { it.url }, it.url, it.url.removePrefix("https://").removePrefix("www.")) }
                 post(gen, recent.reversed())
             }
             return
         }
-        io.execute {
-            if (gen != generation) return@execute
-            // The list is stacked from the bottom, so the best match sits next to the thumb:
-            // build it best-first, then reverse.
+        val needRemote = Prefs.searchSuggestions && !incognito
+        // Fetch local immediately; only publish local-only when we have nothing on screen or
+        // remote suggestions are off. Otherwise wait briefly for the debounced merged result so
+        // typing doesn't shrink/flash the dropdown twice per character.
+        runIo {
+            if (gen != generation) return@runIo
+            // Incognito gets none of the local history.
             val local = if (incognito) emptyList()
                 else Db.suggest(q, 4).map { Suggestion(it.title.ifBlank { it.url }, it.url, it.url) }
-            post(gen, local.reversed())
-            if (gen != generation) return@execute // stale: don't spend a remote fetch on it
-            val remote = if (Prefs.searchSuggestions && !incognito) fetchRemote(q) else emptyList()
-            if (gen != generation) return@execute
-            val merged = local + remote.filter { r -> local.none { it.text == r } }.take(5).map { Suggestion(it, null) }
-            post(gen, merged.reversed())
+            if (!needRemote) {
+                post(gen, local.reversed())
+            } else if (items.isEmpty() && local.isNotEmpty()) {
+                post(gen, local.reversed())
+            }
+        }
+        if (!needRemote) return
+        val task = Runnable {
+            runIo {
+                if (gen != generation) return@runIo
+                val local = Db.suggest(q, 4).map { Suggestion(it.title.ifBlank { it.url }, it.url, it.url) }
+                val remote = fetchRemote(q)
+                if (gen != generation) return@runIo
+                val merged = local + remote.filter { r -> local.none { it.text.equals(r, ignoreCase = true) } }.take(5).map { Suggestion(it, null) }
+                post(gen, merged.reversed())
+            }
+        }
+        pendingRemote = task
+        main.postDelayed(task, REMOTE_DEBOUNCE_MS)
+    }
+
+    private fun runIo(task: () -> Unit) {
+        if (io.isShutdown) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
         }
     }
 
     private fun post(gen: Int, list: List<Suggestion>) = main.post {
         if (gen != generation) return@post
-        items.clear(); items.addAll(list); notifyDataSetChanged(); onResult(items)
+        applyItems(list)
+    }
+
+    private fun applyItems(list: List<Suggestion>) {
+        if (items == list) {
+            onResult(items)
+            return
+        }
+        items.clear()
+        items.addAll(list)
+        notifyDataSetChanged()
+        onResult(items)
     }
 
     private fun fetchRemote(q: String): List<String> = runCatching {
@@ -109,6 +152,7 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
 
     fun destroy() {
         generation++
+        pendingRemote = null
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
     }
@@ -120,18 +164,38 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
     override fun getView(p: Int, convert: View?, parent: ViewGroup): View {
         val row = (convert as? LinearLayout) ?: LinearLayout(ctx).apply {
             orientation = LinearLayout.HORIZONTAL
-            gravity = android.view.Gravity.CENTER_VERTICAL
-            // the pill's wide site tile (colour + letter or logo), in a column above the field's logo tile
-            setPadding(dp(6), dp(9), dp(14), dp(9))
-            // a small rounded icon tile: the logo, or the initial in the site's colour on a faint wash of it
-            addView(app.ember.browser.ui.FavView(ctx, 34f, 10f, 15f).apply { melt = false },
-                LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(8) })
-            addView(LinearLayout(ctx).apply {
-                orientation = LinearLayout.VERTICAL
-                setPadding(dp(10), 0, 0, 0)
-                addView(TextView(ctx).apply { textSize = 14.5f; setSingleLine(); typeface = app.ember.browser.ui.Kit.BOLD; ellipsize = android.text.TextUtils.TruncateAt.END })
-                addView(TextView(ctx).apply { textSize = 12f; setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) })
-            }, LinearLayout.LayoutParams(0, -2, 1f))
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(dp(5), dp(9), dp(6), dp(9))
+            addView(
+                app.ember.browser.ui.FavView(ctx, 34f, 10f, 15f).apply { melt = false },
+                LinearLayout.LayoutParams(dp(34), dp(34)).apply { marginStart = dp(8) },
+            )
+            addView(
+                LinearLayout(ctx).apply {
+                    orientation = LinearLayout.VERTICAL
+                    setPadding(dp(10), 0, dp(4), 0)
+                    addView(TextView(ctx).apply {
+                        textSize = 14.5f; setSingleLine(); typeface = app.ember.browser.ui.Kit.BOLD
+                        ellipsize = android.text.TextUtils.TruncateAt.END
+                    })
+                    addView(
+                        TextView(ctx).apply {
+                            textSize = 12f; setSingleLine(); ellipsize = android.text.TextUtils.TruncateAt.END
+                        },
+                        LinearLayout.LayoutParams(-2, -2).apply { topMargin = dp(2) },
+                    )
+                },
+                LinearLayout.LayoutParams(0, -2, 1f),
+            )
+            addView(
+                ImageView(ctx).apply {
+                    setImageResource(R.drawable.ic_insert)
+                    scaleType = ImageView.ScaleType.CENTER_INSIDE
+                    contentDescription = "Insert into search bar"
+                    setPadding(dp(10), dp(10), dp(10), dp(10))
+                },
+                LinearLayout.LayoutParams(dp(38), dp(38)),
+            )
         }
         val s = items[p]
         val tile = row.getChildAt(0) as app.ember.browser.ui.FavView
@@ -142,13 +206,13 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
             // searches: just a magnifier, no block
             host.isNullOrEmpty() -> tile.setIcon(0, R.drawable.ic_search, soft)
             else -> {
-                // like a tab's tile: the site's colour and initial, or its logo when we have one
                 val name = host.split('.').let { if (it.size >= 2) it[it.size - 2] else it[0] }
-                // a logo goes on graphite, as in the pill (FavView turns white into graphite)
                 val icon = iconFor(host)
                 val c = Palette.forHost(uri.host)
-                tile.set(if (icon != null) (if (Palette.light) 0xFFF0F0F2.toInt() else 0xFF232325.toInt()) else (c and 0x00FFFFFF) or 0x38000000,
-                    name.take(1).uppercase(), icon)
+                tile.set(
+                    if (icon != null) (if (Palette.light) 0xFFF0F0F2.toInt() else 0xFF232325.toInt()) else (c and 0x00FFFFFF) or 0x38000000,
+                    name.take(1).uppercase(), icon,
+                )
                 if (icon == null) tile.letterColor(c)
             }
         }
@@ -156,12 +220,29 @@ class Suggestions(private val ctx: Context, private val onResult: (List<Suggesti
         (texts.getChildAt(0) as TextView).apply { text = s.text; setTextColor(ink) }
         (texts.getChildAt(1) as TextView).apply {
             setTextColor(soft)
-            // just where it goes: host and path, no query strings or tracking
             text = if (host != null) (host + (uri.path ?: "")).trimEnd('/') else s.sub
             visibility = if (text.isEmpty()) View.GONE else View.VISIBLE
+        }
+        val insertBtn = row.getChildAt(2) as ImageView
+        if (s.cmd != null) {
+            insertBtn.visibility = View.GONE
+            insertBtn.setOnClickListener(null)
+        } else {
+            insertBtn.visibility = View.VISIBLE
+            insertBtn.imageTintList = android.content.res.ColorStateList.valueOf(soft)
+            insertBtn.setOnClickListener { v ->
+                Haptics.tick(v)
+                v.spring(Spring.SCALE_X, 1f, from = 0.78f, damping = 0.4f)
+                v.spring(Spring.SCALE_Y, 1f, from = 0.78f, damping = 0.4f)
+                onInsert(s)
+            }
         }
         return row
     }
 
     private fun dp(v: Int) = (v * ctx.resources.displayMetrics.density).toInt()
+
+    companion object {
+        private const val REMOTE_DEBOUNCE_MS = 160L
+    }
 }

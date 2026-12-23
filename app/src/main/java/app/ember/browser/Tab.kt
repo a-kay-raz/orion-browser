@@ -6,6 +6,13 @@ import android.util.Patterns
 import android.webkit.WebView
 import app.ember.browser.data.Prefs
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
+
+/** Process-wide monotonic tab IDs so BrowserActivity and WebAppActivity never collide in Extensions. */
+object TabIds {
+    private val next = AtomicLong(1L)
+    fun next(): Long = next.getAndIncrement()
+}
 
 const val HOME_URL = "file:///android_asset/home.html"
 /** Orion's own pages live at orion://settings, orion://history… */
@@ -22,6 +29,8 @@ class Tab(
     val incognito: Boolean = false,
     /** Tab that opened this one (back from the first page closes this tab and returns there). */
     val parentId: Long? = null,
+    /** Workspace ID this tab belongs to (always defaults to [Spaces.DEFAULT_ID]). */
+    var spaceId: String = Spaces.DEFAULT_ID,
 ) {
     var webView: WebView? = null
     /** Renderer crash timestamps (loop guard) and extension kill-switch for this tab. */
@@ -64,6 +73,10 @@ class Tab(
     var backedHome = false
     /** When Back last went back a page, to spot a page that bounces straight forward again. */
     var backAt = 0L
+    /** Non-null while a window.open / target=_blank tab hasn't committed its first real page (for $popup blocking). */
+    var popupOpenerUrl: String? = null
+    /** Anchor href from `view.hitTestResult` at `onCreateWindow` time, to detect click-hijack popunders. */
+    var expectedPopupUrl: String? = null
     /** Size of the video playing in this tab (0 = none / just audio), for the popup window. */
     var videoW = 0; var videoH = 0
 
@@ -103,6 +116,12 @@ class Tab(
     var upgradedHost: String? = null
     /** The page is in reader view. */
     var reader = false
+    /** Inline PDF viewer state (temp files are deleted when the tab closes). */
+    var pdfFile: java.io.File? = null
+    var pdfUri: Uri? = null
+    var pdfName: String? = null
+    var pdfSourceUrl: String? = null
+    var pdfIsTemp: Boolean = false
 
     val host: String? get() = runCatching { Uri.parse(url).host }.getOrNull()
     val isHome get() = url == HOME_URL || url.isEmpty()
@@ -163,6 +182,8 @@ object UrlUtil {
     /** Pull the first URL out of shared text, if any. */
     fun firstUrl(text: String): String? {
         val m = Patterns.WEB_URL.matcher(text)
-        return if (m.find()) m.group().let { if (it.startsWith("http")) it else "https://$it" } else null
+        return if (m.find()) m.group().let {
+            if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
+        } else null
     }
 }

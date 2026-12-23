@@ -292,7 +292,7 @@ class ExtMetaTest {
         assertTrue(js.contains("new _URL(String(d0&&d0.url||''),w.location.href).href"))
         assertTrue(js.contains("r.context=ctx"))
         assertTrue(js.contains("new _DP().parseFromString"))
-        assertTrue(js.contains("pageUrl:pu"))
+        assertTrue(js.contains("msg.pageUrl=pu"))
         assertTrue(js.contains("_watchSpa("))
         assertTrue(js.contains("if(rejectOnErr||!(d0&&(d0.onerror||(isTo&&d0.ontimeout))))throw e"))
 
@@ -410,5 +410,85 @@ class ExtMetaTest {
         } catch (_: IllegalArgumentException) {
             // ok
         }
+    }
+
+    @Test fun virtualAssetCallerValidatesOriginAndRefererFallback() {
+        val own = "https://ext1.ext.osiris.invalid"
+        val m = listOf("https://*.example.com/*")
+        val ex = listOf("https://blocked.example.com/*")
+
+        // Concrete Origin matched: allow and echo exact Origin (never "*")
+        assertEquals(
+            true to "https://app.example.com",
+            ExtMeta.checkVirtualAssetCaller("https://app.example.com", null, own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            true to own,
+            ExtMeta.checkVirtualAssetCaller(own, null, own, m, emptyList(), emptyList(), ex),
+        )
+        // Bad Origin rejects even if Referer matches
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller("https://evil.test", "https://app.example.com/page", own, m, emptyList(), emptyList(), ex),
+        )
+        // CRLF in Origin rejected
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller("https://app.example.com\r\nX-Inject: 1", null, own, m, emptyList(), emptyList(), ex),
+        )
+        // Missing or "null" Origin falls back to Referer validation without emitting ACAO
+        assertEquals(
+            true to null,
+            ExtMeta.checkVirtualAssetCaller(null, "https://app.example.com/page", own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            true to null,
+            ExtMeta.checkVirtualAssetCaller("null", own + "/res.png", own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller(null, "https://blocked.example.com/page", own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller(null, "https://evil.test/page", own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller(null, null, own, m, emptyList(), emptyList(), ex),
+        )
+        assertEquals(
+            false to null,
+            ExtMeta.checkVirtualAssetCaller("null", null, own, m, emptyList(), emptyList(), ex),
+        )
+    }
+
+    @Test
+    fun storageSnapshotValidatesJsonAndScriptUsesNullProtoMaps() {
+        assertTrue(ExtMeta.isValidJsonValue("null"))
+        assertTrue(ExtMeta.isValidJsonValue("true"))
+        assertTrue(ExtMeta.isValidJsonValue("-12.34e+2"))
+        assertTrue(ExtMeta.isValidJsonValue("""{"a":[1,"x",{"b":false}]}"""))
+        assertFalse(ExtMeta.isValidJsonValue("1};alert(1);//"))
+        assertFalse(ExtMeta.isValidJsonValue("""{"a":}"""))
+        assertFalse(ExtMeta.isValidJsonValue("01"))
+        assertFalse(ExtMeta.isValidJsonValue("".padStart(70, '[') + "".padStart(70, ']')))
+
+        val (snap, _) = ExtMeta.capStorageSnapshot(mapOf("ok" to "42", "bad" to "1});alert(1)//"))
+        assertEquals("""{"ok":42,"bad":null}""", snap)
+
+        val spec = ExtMeta.WrapperSpec(
+            id = "e1", secret = "SEC1", name = "Test", version = "1", namespace = "ns",
+            matches = listOf("https://example.com/*"), includes = emptyList(),
+            excludes = emptyList(), excludeMatches = emptyList(), runAt = "document-start",
+            noFrames = true, grants = listOf("GM_getValue"),
+            connects = emptyList(), resources = emptyMap(), initSnapshotJson = "{}", initTruncated = false,
+            codeWithRequires = "",
+        )
+        val js = ExtMeta.buildScriptBundle("_bridge", deleteFromWindow = true, specs = listOf(spec))
+        assertTrue(js.contains("_pending=_OC(null),_bySec=_OC(null)"))
+        assertTrue(js.contains("var msg=_OC(null);msg.id=id;msg.sec=sec"))
+        assertTrue(js.contains("vlis=_OC(null),mSeq=1,mCmds=_OC(null)"))
+        assertTrue(js.contains("var gSet=_OC(null)"))
     }
 }

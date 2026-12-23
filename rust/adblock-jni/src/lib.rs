@@ -365,6 +365,31 @@ mod tests {
     }
 
     #[test]
+    fn nexdrive_nowoif_scriptlet_emitted() {
+        let e = engine_with(&[("nexdrive.*,vegamovies3.org##+js(nowoif)", true)]);
+        let s = e.url_cosmetic_resources("https://nexdrive.love/genxfm669816440745860/").injected_script;
+        assert!(s.contains("noWindowOpenIf"), "nowoif missing on nexdrive.love: {}", &s[..s.len().min(200)]);
+        assert!(s.contains("proxyApplyFn"), "proxy-apply.fn dep missing");
+    }
+
+    #[test]
+    fn document_and_popup_domain_matching() {
+        let e = engine_with(&[
+            ("||bad-doc.example^$document\n||bad-all.example^$all\n||adnet.example^", false),
+        ]);
+        let doc = Request::new("https://bad-doc.example/x", "https://movie.example/", "document", "GET").unwrap();
+        let all_doc = Request::new("https://bad-all.example/x", "https://movie.example/", "document", "GET").unwrap();
+        let ad_other = Request::new("https://adnet.example/pop", "https://movie.example/", "other", "GET").unwrap();
+        let clean = Request::new("https://legit.example/page", "https://movie.example/", "other", "GET").unwrap();
+        let doc_only_as_script = Request::new("https://bad-doc.example/a.js", "https://movie.example/", "script", "GET").unwrap();
+        assert!(e.check_network_request(&doc).filter.is_some());
+        assert!(e.check_network_request(&all_doc).filter.is_some());
+        assert!(e.check_network_request(&ad_other).filter.is_some());
+        assert!(e.check_network_request(&clean).filter.is_none());
+        assert!(e.check_network_request(&doc_only_as_script).filter.is_none());
+    }
+
+    #[test]
     fn engine_roundtrip_keeps_working_after_resources() {
         let e = engine_with(&[("||tracker.test^", false)]);
         let bytes = e.serialize();
@@ -372,5 +397,18 @@ mod tests {
         e2.deserialize(&bytes).unwrap();
         let req = Request::new("https://tracker.test/a.js", "https://site.test/", "script", "GET").unwrap();
         assert!(e2.check_network_request(&req).filter.is_some());
+    }
+
+    #[test]
+    fn unrolled_galaksion_regex_matches_extensionless_scripts() {
+        // uBO's `!#if env_safari` equivalent (no lookaheads, supported by adblock-rust's regex crate).
+        let rule218 = r#"/^https?:\/\/[a-z]?[a-z]?\.?[a-z][a-z][a-z][a-z][a-z][a-z]?[a-z]?[a-z]?[a-z]?[a-z]?[a-z]?[a-z]?[a-z]?[a-z]?[a-z]?[a-z]?\.[a-z][a-z][a-z][a-z]?[a-z]?[a-z]?[a-z]?\/[fgprst][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z][0-9A-Za-z]+\/[0-9][0-9][0-9][0-9]?[0-9]?[0-9]?\??[&=0-9A-Z_a-z-]*$/$script,3p,match-case,important"#;
+        let e = engine_with(&[(rule218, true)]);
+        let ad1 = Request::new("https://dc.regraspduns.com/rrGgpR0E0Woqb/154438", "https://nexdrive.love/", "script", "GET").unwrap();
+        let ad2 = Request::new("https://vy.vetoersegues.com/rnMuEQWGM8GWJL1ma/133176", "https://dotmovies.pics/", "script", "GET").unwrap();
+        let cdn = Request::new("https://cdn.jsdelivr.net/npm/vue@3/dist/vue.global.js", "https://example.com/", "script", "GET").unwrap();
+        assert!(e.check_network_request(&ad1).filter.is_some());
+        assert!(e.check_network_request(&ad2).filter.is_some());
+        assert!(e.check_network_request(&cdn).filter.is_none());
     }
 }

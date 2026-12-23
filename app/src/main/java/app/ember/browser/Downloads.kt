@@ -41,6 +41,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         fun downloadState(name: String?, progress: Float, sub: String, done: Boolean)
     }
 
+    @Volatile private var destroyed = false
     private val dm = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     private val main = Handler(Looper.getMainLooper())
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -50,23 +51,50 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     private var activeId = -1L
     private var activeName = ""
     private var lastDoneId = -1L
+    private var lastDoneName: String? = null
     /** The last file saved from a blob: (not through the system downloader), for "Open". */
     private var lastBlob: Triple<Uri, String, String>? = null // uri, name, mime
     // FastDownloads holds the listener weakly (it captures the activity); this is the strong ref
     private val jobListener: (FastDownloads.Job) -> Unit = { onJob(it) }
 
     fun destroy() {
+        destroyed = true
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
         synchronized(blobLock) { armedToken = null; onBlobDone = null; drop() }
         if (FastDownloads.listener === jobListener) FastDownloads.listener = null
     }
 
+    private fun uiPost(block: () -> Unit) {
+        if (destroyed || activity.isFinishing || activity.isDestroyed) return
+        activity.runOnUiThread {
+            if (!destroyed && !activity.isFinishing && !activity.isDestroyed) block()
+        }
+    }
+
+    private fun runIo(task: () -> Unit) {
+        if (io.isShutdown) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
+
+    /** Cookies for [url] from the tab's own profile (upstream multi-profile), default jar otherwise. */
+    private fun cookieFor(url: String, profileName: String?): String? {
+        val cm = if (profileName != null && androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+            runCatching { androidx.webkit.ProfileStore.getInstance().getProfile(profileName)?.cookieManager }.getOrNull()
+        } else {
+            CookieManager.getInstance()
+        }
+        return cm?.getCookie(url)
+    }
+
     /** [force] overrides the Settings download method (long-press menu); null = follow Settings.
      *  [onWebDone] fires once the page is no longer needed: at once for http/data (the ask /
      *  external hand-off follows), after the blob has been read (or failed) for blob:. */
     fun start(web: WebView, url: String, userAgent: String?, contentDisposition: String?, mime: String?, incognito: Boolean,
-              force: DownloadMethod? = null, onWebDone: (() -> Unit)? = null) {
+              profileName: String? = null, force: DownloadMethod? = null, onWebDone: (() -> Unit)? = null) {
         val referer = web.url?.takeIf { it.startsWith("http") }
         // The name the page gave the link (<a download="…">), recorded by the page script.
         web.evaluateJavascript("(function(){try{return window['${PageScripts.DL}n'](" + q(url) + ")}catch(e){return ''}})()") { r ->
@@ -77,22 +105,22 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 url.startsWith("blob:") -> ui.askDownload(name) { fetchBlob(web, url, name, mime, onWebDone) }
                 url.startsWith("data:") -> { onWebDone?.invoke(); ui.askDownload(name) { saveDataUrl(url, name) } }
                 // incognito never hands the link to another app
-                incognito -> { onWebDone?.invoke(); ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) } }
+                incognito -> { onWebDone?.invoke(); ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, profileName, referer) } }
                 else -> { onWebDone?.invoke(); when (force ?: Prefs.downloadMethod) {
-                    DownloadMethod.IN_APP -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, referer) }
+                    DownloadMethod.IN_APP -> ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, profileName, referer) }
                     // cookies never leave the app: a login-walled file handed out
                     // comes back as a login page or 403, silently. Say so first.
                     DownloadMethod.EXTERNAL, DownloadMethod.ASK ->
-                        if (!CookieManager.getInstance().getCookie(url).isNullOrBlank())
+                        if (!cookieFor(url, profileName).isNullOrBlank())
                             ui.askCookieDownload(name) { ext ->
-                                if (ext) external(url, name, userAgent, mime, referer)
-                                else enqueue(url, name, userAgent, mime, incognito, referer)
+                                if (ext) external(url, name, userAgent, mime, profileName, referer)
+                                else enqueue(url, name, userAgent, mime, incognito, profileName, referer)
                             }
                         else if ((force ?: Prefs.downloadMethod) == DownloadMethod.EXTERNAL)
-                            ui.askDownload(name) { external(url, name, userAgent, mime, referer) }
+                            ui.askDownload(name) { external(url, name, userAgent, mime, profileName, referer) }
                         else ui.askDownloadMethod(name) { ext ->
-                            if (ext) external(url, name, userAgent, mime, referer)
-                            else enqueue(url, name, userAgent, mime, incognito, referer)
+                            if (ext) external(url, name, userAgent, mime, profileName, referer)
+                            else enqueue(url, name, userAgent, mime, incognito, profileName, referer)
                         }
                 } }
             }
@@ -108,7 +136,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
      * Referer/UA/filename go as the extras download managers read; cookies never leave the app.
      * No app to take it → fall back to the in-app engine, never lose the download.
      */
-    private fun external(url: String, name: String, ua: String?, mime: String?, referer: String?) {
+    private fun external(url: String, name: String, ua: String?, mime: String?, profileName: String?, referer: String?) {
         // a raw space/quote in the link breaks some download managers' parsers
         val uri = Uri.parse(url.replace(" ", "%20"))
         val web = url.startsWith("http://", true) || url.startsWith("https://", true)
@@ -169,7 +197,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         if (picked == null) {
             if (web) {
                 ui.say("No download app found — downloading in app")
-                enqueue(url, name, ua, mime, false, referer)
+                enqueue(url, name, ua, mime, false, profileName, referer)
             } else ui.say("No app can open this link")
             return
         }
@@ -191,12 +219,22 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             .onFailure {
                 if (web) {
                     ui.say("No download app found — downloading in app")
-                    enqueue(url, name, ua, mime, false, referer)
+                    enqueue(url, name, ua, mime, false, profileName, referer)
                 } else ui.say("No app can open this link")
             }
     }
 
     companion object {
+        const val MAX_DATA_URL_BYTES = 25 * 1024 * 1024
+        const val MAX_BLOB_BYTES = 256L * 1024 * 1024
+        const val MAX_BLOB_CHUNK_B64_CHARS = 4 * 1024 * 1024
+
+        fun exceedsDataUrlCap(bodyLength: Int, isBase64: Boolean, maxBytes: Int = MAX_DATA_URL_BYTES): Boolean {
+            if (bodyLength < 0) return true
+            val estimated = if (isBase64) (bodyLength.toLong() * 3L) / 4L else bodyLength.toLong()
+            return estimated > maxBytes.toLong()
+        }
+
         // extensions MimeTypeMap misses on many phones; a wrong */* or octet-stream
         // type makes download managers and "open file" pickers refuse the file
         private val EXTRA_TYPES = mapOf(
@@ -304,7 +342,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         }
     }
 
-    private fun enqueue(url: String, name: String, ua: String?, mime: String?, incognito: Boolean, referer: String?) {
+    private fun enqueue(url: String, name: String, ua: String?, mime: String?, incognito: Boolean, profileName: String?, referer: String?) {
         if (Build.VERSION.SDK_INT < 29 && !BrowserActivity.ensureStoragePermission(activity)) {
             ui.say("Allow storage access, then try again"); return
         }
@@ -316,7 +354,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             activity.requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), 13)
         }
         // cookies only outside incognito, as before; hosts often refuse without UA/Referer
-        val cookie = if (incognito) null else CookieManager.getInstance().getCookie(url)
+        val cookie = if (incognito) null else cookieFor(url, profileName)
         val j = FastDownloads.start(activity, url, name, type, ua, cookie, referer, incognito)
         activeId = j.id; activeName = name
         ui.downloadState(name, 0f, "Starting", false)
@@ -332,14 +370,14 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         }
         if (j.id != activeId) {
             // another download took the pill, or this one was cancelled from the shelf
-            if (j.state == FastDownloads.State.DONE) { lastDoneId = j.id; lastBlob = null }
+            if (j.state == FastDownloads.State.DONE) { lastDoneId = j.id; lastDoneName = j.name; lastBlob = null }
             return
         }
         when (j.state) {
             FastDownloads.State.DONE -> {
-                lastDoneId = j.id; activeId = -1; lastBlob = null
+                lastDoneId = j.id; lastDoneName = j.name; activeId = -1; lastBlob = null
                 ui.downloadState(j.name, 1f, "Done · tap to open", true)
-                main.postDelayed({ if (activeId < 0) ui.downloadState(null, 0f, "", false) }, 4000)
+                main.postDelayed({ if (!destroyed && activeId < 0) ui.downloadState(null, 0f, "", false) }, 4000)
             }
             FastDownloads.State.FAILED -> {
                 activeId = -1; ui.downloadState(null, 0f, "", false); ui.say(j.error.ifBlank { "Download failed" })
@@ -370,9 +408,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     /** Island tapped on a finished download. */
     fun openLast() {
-        lastBlob?.let { (uri, name, mime) ->
-            openFile(activity, uri, name, mime) { ui.say(it) }
-            ui.downloadState(null, 0f, "", false)
+        synchronized(blobLock) { lastBlob }?.let { (uri, name, mime) ->
+            openDownloadedUri(uri, mime, name)
             return
         }
         val id = lastDoneId
@@ -380,8 +417,21 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         val job = synchronized(FastDownloads.jobs) { FastDownloads.jobs.firstOrNull { it.id == id } }
         val uri = job?.uri ?: dm.getUriForDownloadedFile(id)
         if (uri == null) { ui.say("File is gone"); ui.downloadState(null, 0f, "", false); return }
-        openFile(activity, uri, job?.name ?: "download",
-            job?.mime ?: dm.getMimeTypeForDownloadedFile(id)) { ui.say(it) }
+        openDownloadedUri(uri, job?.mime ?: dm.getMimeTypeForDownloadedFile(id),
+            job?.name ?: lastDoneName ?: "download")
+    }
+
+    /** PDFs open in the in-app viewer (upstream); everything else keeps our openFile
+     *  (APK installer + grant flow, chooser only when several apps can take it). */
+    private fun openDownloadedUri(uri: Uri, mime: String?, name: String) {
+        val isPdf = mime.equals("application/pdf", ignoreCase = true) || name.endsWith(".pdf", ignoreCase = true)
+        val ba = activity as? BrowserActivity
+        if (isPdf && ba != null) {
+            ba.openPdfUri(uri, name)
+            ui.downloadState(null, 0f, "", false)
+            return
+        }
+        openFile(activity, uri, name, mime) { ui.say(it) }
         ui.downloadState(null, 0f, "", false)
     }
 
@@ -436,7 +486,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     /** The blob's page is no longer needed (saved, failed or abandoned): tell the caller, on main. */
     private fun fireBlobDone() {
         val d = onBlobDone; onBlobDone = null
-        if (d != null) main.post { d() }
+        if (d != null) main.post { if (!destroyed) d() }
     }
 
     /** Page navigated away / activity going: abandon a half-written blob. */
@@ -467,7 +517,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             armedToken = null // one-time: consumed even if saving then fails
             if (sink != null) {
                 fireBlobDone()
-                activity.runOnUiThread { ui.say("Another file is still saving") }; return false
+                uiPost { ui.say("Another file is still saving") }; return false
             }
             val safeName = FileNames.clean(name) ?: "download"
             return runCatching {
@@ -482,7 +532,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     sink = activity.contentResolver.openOutputStream(uri) ?: error("no storage")
                 } else {
                     if (activity.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                        activity.runOnUiThread { BrowserActivity.ensureStoragePermission(activity) }
+                        uiPost { BrowserActivity.ensureStoragePermission(activity) }
                         error("storage permission needed")
                     }
                     @Suppress("DEPRECATION")
@@ -493,9 +543,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 sinkName = safeName; sinkMime = type; sinkSize = size.toLong(); sinkDone = 0; lastShown = 0
                 sinkToken = token; sinkAt = android.os.SystemClock.uptimeMillis()
                 armSinkTimeout(++sinkGen)
-                activity.runOnUiThread { ui.downloadState(safeName, 0f, "Starting", false) }
+                uiPost { ui.downloadState(safeName, 0f, "Starting", false) }
                 true
-            }.getOrElse { drop(); fireBlobDone(); activity.runOnUiThread { ui.say("Couldn't save the file") }; false }
+            }.getOrElse { drop(); fireBlobDone(); uiPost { ui.say("Couldn't save the file") }; false }
         }
 
         @JavascriptInterface
@@ -503,17 +553,19 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             if (token != sinkToken) return false
             val out = sink ?: return false
             return runCatching {
+                if (b64.length > MAX_BLOB_CHUNK_B64_CHARS) error("chunk too large")
                 val bytes = Base64.decode(b64, Base64.DEFAULT)
+                if (sinkDone + bytes.size > MAX_BLOB_BYTES) error("file exceeds size limit")
                 out.write(bytes); sinkDone += bytes.size
                 sinkAt = android.os.SystemClock.uptimeMillis()
                 if (sinkAt - lastShown > 250) {
                     lastShown = sinkAt
                     val p = if (sinkSize > 0) sinkDone.toFloat() / sinkSize else 0f
                     val sub = if (sinkSize > 0) "${mb(sinkDone)} of ${mb(sinkSize)}" else "${mb(sinkDone)} saved"
-                    activity.runOnUiThread { ui.downloadState(sinkName, p, sub, false) }
+                    uiPost { ui.downloadState(sinkName, p, sub, false) }
                 }
                 true
-            }.getOrElse { drop(); fireBlobDone(); activity.runOnUiThread { ui.say("Couldn't save the file") }; false }
+            }.getOrElse { drop(); fireBlobDone(); uiPost { ui.say("Couldn't save the file") }; false }
         }
 
         @JavascriptInterface
@@ -523,22 +575,23 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             val out = sink ?: return
             if (sinkSize > 0 && sinkDone != sinkSize) { // truncated or padded: not the file promised
                 drop(); fireBlobDone()
-                activity.runOnUiThread { ui.downloadState(null, 0f, "", false); ui.say("Download failed") }
+                uiPost { ui.downloadState(null, 0f, "", false); ui.say("Download failed") }
                 return
             }
             runCatching {
                 out.close(); sink = null; sinkToken = null; sinkGen++
                 sinkUri?.takeIf { it.scheme != "file" }?.let { activity.contentResolver.update(it, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) }
                 lastBlob = sinkUri?.let { Triple(it, sinkName, sinkMime) }
+                lastDoneName = sinkName
                 sinkUri = null
                 val name = sinkName
                 val done = onBlobDone; onBlobDone = null
-                activity.runOnUiThread {
+                uiPost {
                     done?.invoke()
                     ui.downloadState(name, 1f, "Saved to Downloads", true)
-                    main.postDelayed({ if (!isActive) ui.downloadState(null, 0f, "", false) }, 4000)
+                    main.postDelayed({ if (!destroyed && !isActive) ui.downloadState(null, 0f, "", false) }, 4000)
                 }
-            }.onFailure { drop(); fireBlobDone(); activity.runOnUiThread { ui.say("Couldn't save the file") } }
+            }.onFailure { drop(); fireBlobDone(); uiPost { ui.say("Couldn't save the file") } }
             }
         }
 
@@ -549,7 +602,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 armedToken = null
                 drop(); fireBlobDone()
             }
-            activity.runOnUiThread { ui.downloadState(null, 0f, "", false); ui.say("Download failed") }
+            uiPost { ui.downloadState(null, 0f, "", false); ui.say("Download failed") }
         }
     }
 
@@ -580,7 +633,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             ui.say("Allow storage access, then try again"); return
         }
         // decode + write off the UI thread: a big data: URL must not freeze the page
-        runCatching { io.execute {
+        runIo {
             val result = runCatching {
                 require(dataUrl.contains(',')) { "bad data url" }
                 val header = dataUrl.substringBefore(',')
@@ -589,26 +642,26 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 val mime = mimeHint?.takeIf { it.isNotBlank() }
                     ?: params.firstOrNull()?.trim()?.lowercase()?.ifBlank { null } ?: "application/octet-stream"
                 val isB64 = params.drop(1).any { it.trim().equals("base64", true) }
-                val cap = 64L shl 20
+                require(!exceedsDataUrlCap(body.length, isB64)) { "too large" }
                 val bytes = if (isB64) {
-                    require(body.length.toLong() * 3 / 4 <= cap) { "too large" }
                     Base64.decode(body, Base64.DEFAULT)
                 } else {
-                    require(body.length.toLong() <= cap) { "too large" }
                     val charset = params.drop(1).firstOrNull { it.trim().startsWith("charset=", true) }
                         ?.substringAfter('=')?.trim()
                         ?.let { runCatching { java.nio.charset.Charset.forName(it) }.getOrNull() }
                         ?: Charsets.UTF_8
                     Uri.decode(body).toByteArray(charset)
                 }
-                require(bytes.size.toLong() <= cap) { "too large" }
+                require(bytes.size <= MAX_DATA_URL_BYTES) { "too large" }
                 Triple(saveBytes(bytes, name, mime), name, mime)
             }
-            main.post {
-                if (result.isSuccess) { lastBlob = result.getOrNull(); ui.say("✓ Saved to Downloads") }
-                else ui.say(if (result.exceptionOrNull()?.message == "too large") "File too large to save" else "Couldn't save the file")
+            uiPost {
+                if (result.isSuccess) {
+                    lastBlob = result.getOrNull(); lastDoneName = name
+                    ui.say("✓ Saved to Downloads")
+                } else ui.say(if (result.exceptionOrNull()?.message == "too large") "File too large to save" else "Couldn't save the file")
             }
-        } }.onFailure { ui.say("Couldn't save the file") }
+        }
     }
 
     private fun saveBytes(bytes: ByteArray, name: String, mime: String): Uri {
@@ -631,7 +684,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             }
         } else {
             if (activity.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                activity.runOnUiThread { BrowserActivity.ensureStoragePermission(activity) }
+                uiPost { BrowserActivity.ensureStoragePermission(activity) }
                 error("storage permission needed")
             }
             @Suppress("DEPRECATION")

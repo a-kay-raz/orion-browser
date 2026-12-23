@@ -58,6 +58,44 @@ object UserClient {
     fun sanitizeCustomUa(raw: String?): String =
         raw.orEmpty().replace(Regex("[\\r\\n\\t]+"), " ").trim().take(512)
 
+    private val TWO_PART_SUFFIXES = setOf(
+        "co.uk", "org.uk", "ac.uk", "gov.uk", "me.uk",
+        "com.au", "net.au", "org.au", "edu.au", "gov.au",
+        "co.in", "net.in", "org.in", "ac.in", "gov.in",
+        "co.jp", "ne.jp", "or.jp", "ac.jp", "go.jp",
+        "co.nz", "org.nz", "co.za", "com.br", "com.mx",
+        "com.sg", "com.hk", "com.tw", "co.kr", "com.tr",
+    )
+
+    // Multi-tenant app hosts: each subdomain is a distinct site, so keep 3 labels.
+    private val MULTI_TENANT_SUFFIXES = setOf(
+        "vercel.app", "github.io", "gitlab.io", "netlify.app",
+        "pages.dev", "workers.dev", "web.app", "firebaseapp.com",
+        "herokuapp.com", "onrender.com", "fly.dev", "railway.app",
+        "blogspot.com", "wordpress.com", "substack.com",
+    )
+
+    /**
+     * Canonical site key for persisting Desktop mode across subdomains (e.g. `app.vercel.com` ->
+     * `vercel.com`, `m.youtube.com` -> `youtube.com`), while keeping multi-tenant subdomains
+     * (e.g. `demo.vercel.app`) isolated.
+     */
+    fun siteKey(host: String): String {
+        val h = host.lowercase(java.util.Locale.US)
+            .trim()
+            .trimEnd('.')
+            .removePrefix("www.")
+            .removePrefix("m.")
+            .removePrefix("mobile.")
+            .replace(".m.", ".")
+        if (h.isEmpty() || h == "localhost" || h.all { it.isDigit() || it == '.' } || h.contains(':')) return h
+        val parts = h.split('.').filter { it.isNotEmpty() }
+        if (parts.size <= 2) return parts.joinToString(".")
+        val lastTwo = "${parts[parts.size - 2]}.${parts[parts.size - 1]}"
+        val keep = if (lastTwo in TWO_PART_SUFFIXES || lastTwo in MULTI_TENANT_SUFFIXES) 3 else 2
+        return if (parts.size <= keep) parts.joinToString(".") else parts.takeLast(keep).joinToString(".")
+    }
+
     fun looksMobile(ua: String): Boolean =
         ua.contains("Mobile", ignoreCase = true) || ua.contains("Android", ignoreCase = true)
 
@@ -68,17 +106,18 @@ object UserClient {
         mobileUa: String,
         chromeVersion: String,
     ): Resolved {
+        // UA identity and viewport width are independent choices: an explicit preset only picks
+        // the User-Agent (+ Sec-CH-UA hints); the Desktop toggle alone controls desktopViewport.
+        // Sole exception: the DEFAULT preset with Desktop ON promotes to a desktop Chrome UA
+        // (Sec-CH-UA-Mobile ?0) so the plain Desktop button still gets real desktop sites from
+        // UA-sniffing servers (YouTube, Wikipedia, Amazon).
         val rawPreset = Preset.fromId(presetId)
-        val effective = if (desktopToggle && (rawPreset == Preset.DEFAULT || rawPreset == Preset.IPHONE)) {
-            Preset.WINDOWS
-        } else {
-            rawPreset
-        }
+        val effective = if (desktopToggle && rawPreset == Preset.DEFAULT) Preset.WINDOWS else rawPreset
         return when (effective) {
             Preset.DEFAULT -> Resolved(
                 preset = Preset.DEFAULT,
                 userAgent = mobileUa,
-                desktopViewport = false,
+                desktopViewport = desktopToggle,
                 platform = "Android",
                 platformVersion = "",
                 architecture = "",
@@ -88,7 +127,7 @@ object UserClient {
             Preset.WINDOWS -> Resolved(
                 preset = Preset.WINDOWS,
                 userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) $chromeVersion Safari/537.36",
-                desktopViewport = true,
+                desktopViewport = desktopToggle,
                 platform = "Windows",
                 platformVersion = "10.0.0",
                 architecture = "x86",
@@ -98,7 +137,7 @@ object UserClient {
             Preset.MACOS -> Resolved(
                 preset = Preset.MACOS,
                 userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 14_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Safari/605.1.15",
-                desktopViewport = true,
+                desktopViewport = desktopToggle,
                 platform = "macOS",
                 platformVersion = "14.7.0",
                 architecture = "x86",
@@ -108,7 +147,7 @@ object UserClient {
             Preset.LINUX -> Resolved(
                 preset = Preset.LINUX,
                 userAgent = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) $chromeVersion Safari/537.36",
-                desktopViewport = true,
+                desktopViewport = desktopToggle,
                 platform = "Linux",
                 platformVersion = "",
                 architecture = "x86",
@@ -128,7 +167,7 @@ object UserClient {
             Preset.FIREFOX -> Resolved(
                 preset = Preset.FIREFOX,
                 userAgent = "Mozilla/5.0 (Windows NT 10.0; Win64; x64; rv:133.0) Gecko/20100101 Firefox/133.0",
-                desktopViewport = true,
+                desktopViewport = desktopToggle,
                 platform = "Windows",
                 platformVersion = "10.0.0",
                 architecture = "x86",
@@ -137,7 +176,7 @@ object UserClient {
             )
             Preset.CUSTOM -> {
                 val clean = sanitizeCustomUa(customUa).ifEmpty { mobileUa }
-                val desktop = desktopToggle || !looksMobile(clean)
+                val desktop = desktopToggle
                 Resolved(
                     preset = Preset.CUSTOM,
                     userAgent = clean,
@@ -244,7 +283,6 @@ object UserClient {
                 Prefs.setUserClientFor(host, p.id)
                 if (customUa != null) Prefs.setCustomUserAgentFor(host, customUa)
             }
-            Prefs.setDesktopFor(host, p.isDesktop)
         } else {
             Prefs.userClientId = p.id
             if (customUa != null) Prefs.customUserAgent = customUa

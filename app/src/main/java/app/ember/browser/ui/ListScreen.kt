@@ -40,9 +40,19 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     private lateinit var c: Kit.Colors
     private val fieldWrap = FrameLayout(act)
     private val moreWrap = FrameLayout(act)
+    private var selectedSpaceId: String? = null
+    private lateinit var spaceBar: android.widget.HorizontalScrollView
+    private lateinit var spaceChipRow: LinearLayout
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var loadGen = 0
+
+    override fun onShow() {
+        if (mode != "bookmarks") {
+            rebuildSpaceChips()
+            reload()
+        }
+    }
 
     override fun onDestroy() { loadGen++; main.removeCallbacksAndMessages(null); io.shutdownNow() }
 
@@ -57,6 +67,18 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         val top = LinearLayout(this).apply { gravity = Gravity.BOTTOM; setPadding(dpi(26f), 0, dpi(14f), dpi(14f)) }
         top.addView(Kit.text(this, if (isBm) "Bookmarks" else "History", 30f, c.ink, Kit.FUNKY).apply { Kit.skyText(this) }, LinearLayout.LayoutParams(0, -2, 1f))
         root.addView(top, LinearLayout.LayoutParams(-1, (resources.displayMetrics.heightPixels * 0.17f).toInt()))
+
+        spaceChipRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL
+            setPadding(dpi(18f), 0, dpi(18f), dpi(8f))
+        }
+        spaceBar = android.widget.HorizontalScrollView(this).apply {
+            isHorizontalScrollBarEnabled = false; overScrollMode = View.OVER_SCROLL_NEVER
+            visibility = View.GONE
+            addView(spaceChipRow)
+        }
+        root.addView(spaceBar, LinearLayout.LayoutParams(-1, -2))
+        if (!isBm) rebuildSpaceChips()
 
         val field = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; setPadding(dpi(18f), 0, dpi(12f), 0)
@@ -312,12 +334,56 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         for (e in list) if (e.url !in seen) drain(listOf(Frame(e, 0, BooleanArray(0), false, false)))
     }
 
+    private fun rebuildSpaceChips() {
+        val spaces = app.ember.browser.Spaces.decodeJson(app.ember.browser.data.Prefs.spacesJson)
+        if (spaces.size < 2) {
+            selectedSpaceId = null
+            spaceBar.visibility = View.GONE
+            return
+        }
+        if (selectedSpaceId != null && spaces.none { it.id == selectedSpaceId }) selectedSpaceId = null
+        spaceChipRow.removeAllViews()
+        spaceBar.visibility = View.VISIBLE
+        fun addChip(label: String, id: String?, dotColor: Int?) {
+            val active = selectedSpaceId == id
+            val chipInk = if (active) (if (c.dark) 0xFF111113.toInt() else android.graphics.Color.WHITE) else c.ink
+            val chipBg = if (active) (if (c.dark) 0xFFF2F2F7.toInt() else 0xFF111113.toInt()) else (if (c.dark) 0x22FFFFFF else 0x10000000)
+            val chip = LinearLayout(this).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpi(12f), dpi(6f), dpi(12f), dpi(6f))
+                background = rounded(chipBg, dp(16f))
+                if (dotColor != null) {
+                    addView(View(context).apply {
+                        background = android.graphics.drawable.GradientDrawable().apply {
+                            shape = android.graphics.drawable.GradientDrawable.OVAL; setColor(dotColor)
+                        }
+                    }, LinearLayout.LayoutParams(dpi(8f), dpi(8f)).apply { marginEnd = dpi(6f) })
+                }
+                addView(Kit.text(context, label, 12.5f, chipInk, if (active) Kit.FUNKY else Kit.MEDIUM))
+                Kit.pressable(this)
+                setOnClickListener {
+                    Haptics.tap(it)
+                    if (selectedSpaceId == id) return@setOnClickListener
+                    selectedSpaceId = id
+                    rebuildSpaceChips()
+                    reload()
+                }
+            }
+            spaceChipRow.addView(chip, LinearLayout.LayoutParams(-2, -2).apply {
+                if (spaceChipRow.childCount > 0) marginStart = dpi(6f)
+            })
+        }
+        addChip("All", null, null)
+        spaces.forEach { addChip(it.name, it.id, it.color) }
+    }
+
     private fun reload() {
         val q = search.text.toString()
         val m = mode
+        val spFilter = if (m == "bookmarks") null else selectedSpaceId
         val g = ++loadGen
         io.execute {
-            val loaded = if (m == "bookmarks") Db.bookmarks(q) else Db.history(q)
+            val loaded = if (m == "bookmarks") Db.bookmarks(q) else Db.history(q, spaceId = spFilter)
             val built = ArrayList<Row>()
             if (m == "bookmarks") loaded.forEach { built += Row.Visit(it) }
             else {

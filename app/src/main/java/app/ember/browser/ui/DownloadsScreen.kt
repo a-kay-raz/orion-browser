@@ -263,6 +263,20 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 else -> "File is gone"
             }); return
         }
+        // PDFs and Markdown open in OSIRIS itself; everything else goes through openFile
+        val isPdf = i.mime.equals("application/pdf", ignoreCase = true) || i.name.endsWith(".pdf", ignoreCase = true)
+        if (isPdf) {
+            (act as? app.ember.browser.BrowserActivity)?.let {
+                it.openPdfUri(i.uri, i.name)
+                return
+            }
+        }
+        if (app.ember.browser.Markdown.isMarkdownMime(i.mime) || app.ember.browser.Markdown.isMarkdownName(i.name)) {
+            (act as? app.ember.browser.BrowserActivity)?.let {
+                it.openMarkdownUri(i.uri, i.name)
+                return
+            }
+        }
         // APK install permission, chooser, grant flags and failure reasons live in one place
         app.ember.browser.Downloads.openFile(act, i.uri, i.name, i.mime) { toast(it) }
     }

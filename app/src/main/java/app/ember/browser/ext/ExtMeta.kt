@@ -633,6 +633,133 @@ object ExtMeta {
         return rel
     }
 
+    /**
+     * Validate `Origin` (or fallback `Referer` when `Origin` is absent/`null`) for virtual-origin
+     * `@resource` serving. Returns `(allowed, corsOrigin)`; `corsOrigin` is non-null only when a
+     * concrete `Origin` header matched.
+     */
+    fun checkVirtualAssetCaller(
+        originHeader: String?,
+        refererHeader: String?,
+        ownOrigin: String,
+        matches: List<String>,
+        includes: List<String>,
+        excludes: List<String>,
+        excludeMatches: List<String>,
+    ): Pair<Boolean, String?> {
+        val hdrOrigin = originHeader?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
+        if (hdrOrigin != null) {
+            if (hdrOrigin.any { it == '\r' || it == '\n' }) return false to null
+            val ok = hdrOrigin.equals(ownOrigin, ignoreCase = true) ||
+                matchesUrl("$hdrOrigin/", matches, includes, excludes, excludeMatches)
+            return if (ok) true to hdrOrigin else false to null
+        }
+        val ref = refererHeader?.trim()?.takeIf { it.isNotEmpty() && isHttpUrl(it) } ?: return false to null
+        val ok = sameOrigin(ownOrigin, ref) ||
+            matchesUrl(ref, matches, includes, excludes, excludeMatches)
+        return ok to null
+    }
+
+    /** Pure-Kotlin strict JSON value validator (depth-capped) so untrusted storage strings can never break out of JS closures. */
+    fun isValidJsonValue(raw: String, maxDepth: Int = 64): Boolean {
+        val s = raw.trim()
+        if (s.isEmpty()) return false
+        var i = 0
+        fun skipWs() { while (i < s.length && s[i] in " \t\r\n") i++ }
+        fun parseString(): Boolean {
+            if (i >= s.length || s[i] != '"') return false
+            i++
+            while (i < s.length) {
+                val ch = s[i++]
+                if (ch == '"') return true
+                if (ch.code < 0x20) return false
+                if (ch == '\\') {
+                    if (i >= s.length) return false
+                    when (val e = s[i++]) {
+                        '"', '\\', '/', 'b', 'f', 'n', 'r', 't' -> Unit
+                        'u' -> {
+                            if (i + 4 > s.length) return false
+                            for (k in 0 until 4) if (s[i++].digitToIntOrNull(16) == null) return false
+                        }
+                        else -> return false
+                    }
+                }
+            }
+            return false
+        }
+        fun parseNumber(): Boolean {
+            if (i < s.length && s[i] == '-') i++
+            if (i >= s.length) return false
+            if (s[i] == '0') i++
+            else if (s[i] in '1'..'9') { while (i < s.length && s[i].isDigit()) i++ }
+            else return false
+            if (i < s.length && s[i] == '.') {
+                i++
+                val fs = i
+                while (i < s.length && s[i].isDigit()) i++
+                if (i == fs) return false
+            }
+            if (i < s.length && (s[i] == 'e' || s[i] == 'E')) {
+                i++
+                if (i < s.length && (s[i] == '+' || s[i] == '-')) i++
+                val es = i
+                while (i < s.length && s[i].isDigit()) i++
+                if (i == es) return false
+            }
+            return true
+        }
+        fun parseValue(depth: Int): Boolean {
+            if (depth > maxDepth) return false
+            skipWs()
+            if (i >= s.length) return false
+            return when (s[i]) {
+                '"' -> parseString()
+                't' -> if (s.startsWith("true", i)) { i += 4; true } else false
+                'f' -> if (s.startsWith("false", i)) { i += 5; true } else false
+                'n' -> if (s.startsWith("null", i)) { i += 4; true } else false
+                '[' -> {
+                    i++; skipWs()
+                    if (i < s.length && s[i] == ']') { i++; return true }
+                    while (true) {
+                        if (!parseValue(depth + 1)) return false
+                        skipWs()
+                        if (i >= s.length) return false
+                        when (s[i++]) {
+                            ',' -> continue
+                            ']' -> return true
+                            else -> return false
+                        }
+                    }
+                    false
+                }
+                '{' -> {
+                    i++; skipWs()
+                    if (i < s.length && s[i] == '}') { i++; return true }
+                    while (true) {
+                        skipWs()
+                        if (!parseString()) return false
+                        skipWs()
+                        if (i >= s.length || s[i++] != ':') return false
+                        if (!parseValue(depth + 1)) return false
+                        skipWs()
+                        if (i >= s.length) return false
+                        when (s[i++]) {
+                            ',' -> continue
+                            '}' -> return true
+                            else -> return false
+                        }
+                    }
+                    false
+                }
+                '-', in '0'..'9' -> parseNumber()
+                else -> false
+            }
+        }
+        if (!parseValue(0)) return false
+        skipWs()
+        return i == s.length
+    }
+
     /** Build a capped UTF-8 JSON object string for storage preload. Values are already JSON-encoded strings. */
     fun capStorageSnapshot(entries: Map<String, String>, maxBytes: Int = SNAPSHOT_MAX_BYTES): Pair<String, Boolean> {
         val sb = StringBuilder(256)
@@ -641,7 +768,7 @@ object ExtMeta {
         var first = true
         var truncated = false
         for ((k, v) in entries) {
-            val cleanVal = v.ifBlank { "null" }
+            val cleanVal = if (v.isBlank() || !isValidJsonValue(v)) "null" else v.trim()
             val piece = (if (first) "" else ",") + jsonQuote(k) + ":" + cleanVal
             val bytes = piece.toByteArray(Charsets.UTF_8).size
             if (used + bytes > maxBytes) {
@@ -756,9 +883,9 @@ object ExtMeta {
         if (deleteFromWindow) {
             sb.append("try{delete w[").append(jsonQuote(bridgeName)).append("];}catch(e){}\n")
         }
-        sb.append("var _pm=_b.postMessage.bind(_b),_JP=JSON.parse,_JS=JSON.stringify,_P=Promise,_OK=Object.keys,_ce=d.createElement.bind(d),_ael=w.addEventListener.bind(w),_dael=d.addEventListener.bind(d),_fnCall=Function.prototype.call.bind(Function.prototype.call),_URL=w.URL,_Blob=w.Blob,_DP=w.DOMParser,_atob=w.atob,_U8=w.Uint8Array;\n")
+        sb.append("var _pm=_b.postMessage.bind(_b),_JP=JSON.parse,_JS=JSON.stringify,_OC=Object.create,_P=Promise,_OK=Object.keys,_ce=d.createElement.bind(d),_ael=w.addEventListener.bind(w),_dael=d.addEventListener.bind(d),_fnCall=Function.prototype.call.bind(Function.prototype.call),_URL=w.URL,_Blob=w.Blob,_DP=w.DOMParser,_atob=w.atob,_U8=w.Uint8Array;\n")
         sb.append("""
-var _seq=1,_pending={},_bySec={};
+var _seq=1,_pending=_OC(null),_bySec=_OC(null);
 function _b64ToBuf(b64){
   var s=_atob(b64),u=new _U8(s.length);
   for(var i=0;i<s.length;i++)u[i]=s.charCodeAt(i);
@@ -807,7 +934,8 @@ function _call(sec,op,args,rt){
   var pu='';try{pu=w.location.href}catch(e){}
   return new _P(function(rs,rj){
     var id=_seq++;_pending[id]={rs:rs,rj:rj,rt:rt||''};
-    try{_pm(_JS({id:id,sec:sec,op:op,pageUrl:pu,args:args||null}))}catch(e){delete _pending[id];rj(e)}
+    var msg=_OC(null);msg.id=id;msg.sec=sec;msg.op=op;msg.pageUrl=pu;msg.args=args||null;
+    try{_pm(_JS(msg))}catch(e){delete _pending[id];rj(e)}
   });
 }
 function _globRx(g,ci){return new RegExp('^'+g.replace(/[.+^${'$'}{}()|[\]\\]/g,'\\${'$'}&').replace(/\*/g,'.*').replace(/\?/g,'.')+'${'$'}',ci?'i':'')}
@@ -893,7 +1021,7 @@ function _watchSpa(cb){
 function _boot(cfg,fn){
   if(cfg.nf&&w!==w.top)return;
   var url='';try{url=w.location.href}catch(e){return}
-  var sec=cfg.sec,cache=Object.create(null),trunc=cfg.tr,vSeq=1,vlis={},mSeq=1,mCmds={};
+  var sec=cfg.sec,cache=_OC(null),trunc=cfg.tr,vSeq=1,vlis=_OC(null),mSeq=1,mCmds=_OC(null);
   function _loadSnap(s,isTrunc){
     trunc=!!isTrunc;
     if(!s)return;
@@ -913,7 +1041,7 @@ function _boot(cfg,fn){
       else{var nv;try{nv=_JP(m.vj)}catch(e){nv=undefined}cache[m.key]=nv;_notify(m.key,ov,nv,true)}
     }
   }};
-  var gSet={};for(var gi=0;gi<cfg.g.length;gi++)gSet[cfg.g[gi]]=1;
+  var gSet=_OC(null);for(var gi=0;gi<cfg.g.length;gi++)gSet[cfg.g[gi]]=1;
   var allowMinimal=cfg.g.length===0||!!gSet['none'];
   function hasG(a,b){return !!gSet[a]||(b&&!!gSet[b])}
   var gmInfo={script:{name:cfg.n,version:cfg.v,namespace:cfg.ns,runAt:cfg.ra},scriptHandler:'OSIRIS',version:'1.0'};
@@ -1018,7 +1146,8 @@ function _boot(cfg,fn){
       p.abort=function(){
         if(aborted||settled)return;
         aborted=true;
-        try{_pm(_JS({id:0,sec:sec,op:'http.abort',args:{callId:hid}}))}catch(_){}
+        var am=_OC(null),aa=_OC(null);aa.callId=hid;am.id=0;am.sec=sec;am.op='http.abort';am.args=aa;
+        try{_pm(_JS(am))}catch(_){}
         var aObj={readyState:4,status:0};
         if(ctx!==undefined)aObj.context=ctx;
         if(d0&&d0.onabort)try{d0.onabort(aObj)}catch(_){}

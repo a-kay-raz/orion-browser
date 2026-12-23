@@ -14,6 +14,7 @@ import android.webkit.WebStorage
 import android.webkit.WebView
 import android.widget.EditText
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
@@ -97,7 +98,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         if (Prefs.theme == Theme.GLASS) clarityRow()
         toggle(R.drawable.ic_reader, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
         toggle(R.drawable.ic_play, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
-        toggle(R.drawable.ic_moon, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it }
+        toggle(R.drawable.ic_moon, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it; (act as? app.ember.browser.BrowserActivity)?.applyDarkPagesAll() }
         toggle(R.drawable.ic_fullscreen, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }
 
         section()
@@ -131,6 +132,8 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         toggle(R.drawable.ic_home, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
         toggle(R.drawable.ic_tabs, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
         row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
+        row(R.drawable.ic_globe, "Web apps", webAppsSummary()) { openWebApps() }
+        row(R.drawable.ic_sparkles, "Gesture guide", "Replay the pill tour") { (act as? BrowserActivity)?.replayGestureGuide() }
 
         // about: the OSIRIS mark, then one quiet line
         col.addView(Kit.text(this, "OSIRIS", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
@@ -146,6 +149,167 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun appVersion(): String =
         runCatching { act.packageManager.getPackageInfo(act.packageName, 0).versionName }.getOrNull() ?: "?"
+
+    private fun webAppsSummary(): String {
+        val count = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson).size
+        return if (count == 0) "None" else "$count installed"
+    }
+
+    private fun openWebApps() {
+        val apps = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson)
+        val spaces = app.ember.browser.Spaces.decodeJson(Prefs.spacesJson)
+        if (apps.isEmpty()) {
+            Sheet(act, "Web apps", "Open a website, hold the pill, and tap Add to Home.")
+                .buttons(null, "Done") {}
+                .show()
+            return
+        }
+        val s = Sheet(act, "Web apps", "${apps.size} installed")
+        val danger = 0xFFFF453A.toInt()
+        val listWrap = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+        val resetCallbacks = ArrayList<() -> Unit>()
+        var remainingCount = apps.size
+
+        for (wa in apps) {
+            val sp = app.ember.browser.Spaces.findSpace(wa.spaceId, spaces)
+            val host = runCatching { android.net.Uri.parse(wa.startUrl).host?.removePrefix("www.") }.getOrNull() ?: wa.startUrl
+            val sub = if (sp.isolated) "$host · ${sp.name} (isolated)" else if (sp.id != app.ember.browser.Spaces.DEFAULT_ID) "$host · ${sp.name}" else host
+            val bmp = app.ember.browser.WebViewSetup.loadIconBitmap(act, wa)
+            val row = LinearLayout(act).apply {
+                gravity = Gravity.CENTER_VERTICAL
+                minimumHeight = dpi(58f)
+                setPadding(dpi(16f), dpi(8f), dpi(12f), dpi(8f))
+                background = rounded(Color.TRANSPARENT, dp(18f))
+                foreground = rippleRounded(act, c)
+                setOnClickListener { Haptics.tap(it); s.dismiss(); openWebAppActions(wa, sp) }
+            }
+            if (bmp != null) {
+                row.addView(ImageView(act).apply {
+                    setImageBitmap(bmp)
+                    background = rounded(c.raised, act.dp(10f))
+                    clipToOutline = true
+                }, LinearLayout.LayoutParams(dpi(36f), dpi(36f)))
+            } else {
+                row.addView(Kit.tile(act, R.drawable.ic_globe, c.raised, 36f, 10f, c.ink), LinearLayout.LayoutParams(dpi(36f), dpi(36f)))
+            }
+            row.addView(View(act), LinearLayout.LayoutParams(dpi(14f), 1))
+            val texts = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
+            texts.addView(Kit.text(act, wa.name, 16f, c.ink, Kit.MEDIUM))
+            texts.addView(Kit.text(act, sub, 13f, c.soft), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(2f) })
+            row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
+
+            // Two-tap inline delete: trash icon -> "Confirm" pill -> deletes immediately (auto-reverts in 3s).
+            var armed = false
+            val delWrap = FrameLayout(act).apply {
+                clipChildren = false
+                clipToPadding = false
+            }
+            val trashIcon = ImageView(act).apply {
+                setImageResource(R.drawable.ic_trash)
+                setColorFilter(danger)
+                setPadding(dpi(9f), dpi(9f), dpi(9f), dpi(9f))
+                background = rounded(Color.TRANSPARENT, act.dp(20f))
+                foreground = rippleRounded(act, c)
+                contentDescription = "Remove ${wa.name}"
+            }
+            val confirmChip = Kit.text(act, "Confirm", 12.5f, Color.WHITE, Kit.BOLD).apply {
+                gravity = Gravity.CENTER
+                visibility = View.GONE
+                background = rounded(danger, act.dp(999f))
+                setPadding(dpi(12f), dpi(7f), dpi(12f), dpi(7f))
+                contentDescription = "Confirm remove ${wa.name}"
+            }
+            delWrap.addView(trashIcon, FrameLayout.LayoutParams(dpi(40f), dpi(40f), Gravity.END or Gravity.CENTER_VERTICAL))
+            delWrap.addView(confirmChip, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
+
+            val autoRevert = object : Runnable {
+                override fun run() {
+                    if (!armed) return
+                    armed = false
+                    confirmChip.animate().cancel()
+                    confirmChip.visibility = View.GONE
+                    trashIcon.visibility = View.VISIBLE
+                    trashIcon.alpha = 0f
+                    trashIcon.scaleX = 0.8f
+                    trashIcon.scaleY = 0.8f
+                    trashIcon.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).start()
+                }
+            }
+            resetCallbacks += { extMain.removeCallbacks(autoRevert); armed = false }
+
+            val onDeleteTap: (View) -> Unit = { v ->
+                if (!armed) {
+                    Haptics.tick(v)
+                    armed = true
+                    trashIcon.visibility = View.GONE
+                    confirmChip.visibility = View.VISIBLE
+                    confirmChip.alpha = 0f
+                    confirmChip.scaleX = 0.86f
+                    confirmChip.scaleY = 0.86f
+                    confirmChip.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).setInterpolator(Kit.EASE).start()
+                    extMain.removeCallbacks(autoRevert)
+                    extMain.postDelayed(autoRevert, 3000L)
+                } else {
+                    extMain.removeCallbacks(autoRevert)
+                    armed = false
+                    Haptics.confirm(v)
+                    deleteWebApp(wa)
+                    remainingCount--
+                    row.animate().alpha(0f).translationX(act.dp(24f)).setDuration(160).withEndAction {
+                        listWrap.removeView(row)
+                        if (remainingCount <= 0) s.dismiss()
+                    }.start()
+                }
+            }
+            trashIcon.setOnClickListener(onDeleteTap)
+            confirmChip.setOnClickListener(onDeleteTap)
+            row.addView(delWrap, LinearLayout.LayoutParams(-2, dpi(40f)).apply { marginStart = dpi(8f) })
+            listWrap.addView(row)
+        }
+        s.add(listWrap)
+        s.onDismiss { resetCallbacks.forEach { it() } }
+        s.buttons(null, "Done") {}
+        s.show()
+    }
+
+    private fun deleteWebApp(wa: app.ember.browser.WebApp) {
+        val remaining = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson).filter { it.id != wa.id }
+        Prefs.webAppsJson = app.ember.browser.WebApps.encodeJson(remaining)
+        app.ember.browser.WebViewSetup.deleteIconFile(act, wa.id, wa.iconPath)
+        app.ember.browser.WebViewSetup.disableShortcut(act, wa.id)
+        build()
+        toast("Removed ${wa.name}")
+    }
+
+    private fun confirmRemoveWebApp(wa: app.ember.browser.WebApp) {
+        Sheet(act, "Remove ${wa.name}?", "Deletes this app from OSIRIS and disables its home-screen shortcut.")
+            .buttons("Cancel", "Remove") { deleteWebApp(wa) }
+            .show()
+    }
+
+    private fun openWebAppActions(wa: app.ember.browser.WebApp, sp: app.ember.browser.Space) {
+        val sub = if (sp.isolated) "${sp.name} · Isolated cookies" else sp.name
+        Sheet(act, wa.name, sub)
+            .option("Open", "Launch in its own window", R.drawable.ic_external) {
+                val i = Intent(act, app.ember.browser.WebAppActivity::class.java).apply {
+                    action = app.ember.browser.WebApps.ACTION_OPEN
+                    data = android.net.Uri.parse("${app.ember.browser.WebApps.SCHEME_DATA}://${wa.id}")
+                    putExtra("pwa_id", wa.id)
+                    addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT)
+                }
+                act.startActivity(i)
+            }
+            .option("Pin to Home screen", "Place a shortcut on your launcher", R.drawable.ic_home) {
+                val bmp = app.ember.browser.WebViewSetup.loadIconBitmap(act, wa)
+                    ?: app.ember.browser.WebViewSetup.buildAdaptiveIcon(null, false, wa.name.take(1), wa.themeColor)
+                val pinned = app.ember.browser.WebViewSetup.pinShortcut(act, wa, bmp)
+                toast(if (pinned) "Added ${wa.name} to Home screen" else "Launcher couldn't pin shortcut")
+            }
+            .option("Remove app", "Delete and disable its shortcut", R.drawable.ic_trash, iconTint = 0xFFFF453A.toInt()) {
+                confirmRemoveWebApp(wa)
+            }
+            .show()
+    }
 
     private fun extSummary(): String {
         val list = app.ember.browser.ext.Extensions.list()
