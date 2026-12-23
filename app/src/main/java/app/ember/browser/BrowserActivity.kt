@@ -555,7 +555,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 // full screen hides the status bar, but pages still keep clear of the camera hole
                 val cut = insets.getInsets(WindowInsets.Type.displayCutout())
                 val kb = ime.bottom > bars.bottom
-                if (kb != imeOpen) { imeOpen = kb; updateLift() }
+                if (kb != imeOpen) {
+                    imeOpen = kb
+                    if (kb) {
+                        barInsetAnim?.cancel()
+                        if (::bottomStrip.isInitialized) bottomStrip.translationY = 0f
+                    }
+                    updateLift()
+                }
                 applyInsets(max(bars.top, cut.top), max(bars.bottom, ime.bottom), bars.bottom, max(bars.left, cut.left), max(bars.right, cut.right))
                 insets
             }
@@ -584,10 +591,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.layoutParams = lp
         }
         island.setAvailableHeight(root.height - top - m - dp(16))
-        if (::bottomStrip.isInitialized) {
+        if (::bottomStrip.isInitialized && barInsetAnim == null) {
             val stripH = if (!imeOpen && barInsetPx > 0) nav + barInsetPx else 0
             val blp = bottomStrip.layoutParams as FrameLayout.LayoutParams
             if (blp.height != stripH) { blp.height = stripH; bottomStrip.layoutParams = blp }
+            if (bottomStrip.translationY != 0f) bottomStrip.translationY = 0f
             val vis = if (stripH > 0) View.VISIBLE else View.GONE
             if (bottomStrip.visibility != vis) bottomStrip.visibility = vis
         }
@@ -2975,19 +2983,57 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         liftPx = want
         updateBottomStripColor(on)
         barInsetAnim?.cancel()
-        barInsetAnim = android.animation.ValueAnimator.ofInt(barInsetPx, want).apply {
+        barInsetAnim = null
+        val stripH = insetNav + dp(60)
+        if (!::bottomStrip.isInitialized || stripH <= 0) {
+            if (::bottomStrip.isInitialized) bottomStrip.translationY = 0f
+            barInsetPx = want
+            applyInsets(insetTop, insetBottom, insetNav)
+            barInsetEndedAt = SystemClock.uptimeMillis()
+            return
+        }
+        val blp = bottomStrip.layoutParams as FrameLayout.LayoutParams
+        if (blp.height != stripH) { blp.height = stripH; bottomStrip.layoutParams = blp }
+        bottomStrip.visibility = View.VISIBLE
+        val fromY = if (want == 0) bottomStrip.translationY.coerceIn(0f, stripH.toFloat())
+            else if (barInsetPx == 0 && bottomStrip.translationY == 0f) stripH.toFloat()
+            else bottomStrip.translationY.coerceIn(0f, stripH.toFloat())
+        val toY = if (want == 0) stripH.toFloat() else 0f
+        var canceled = false
+        val anim = android.animation.ValueAnimator.ofFloat(fromY, toY).apply {
             duration = if (want == 0) 180 else 240
-            addUpdateListener {
-                barInsetPx = it.animatedValue as Int
-                applyInsets(insetTop, insetBottom, insetNav)
-            }
+            interpolator = if (want == 0) android.view.animation.AccelerateInterpolator()
+                else android.view.animation.DecelerateInterpolator()
+            addUpdateListener { bottomStrip.translationY = it.animatedValue as Float }
             addListener(object : android.animation.AnimatorListenerAdapter() {
+                override fun onAnimationCancel(animation: android.animation.Animator) {
+                    canceled = true
+                    bottomStrip.translationY = 0f
+                    if (barInsetAnim === animation) barInsetAnim = null
+                }
                 override fun onAnimationEnd(animation: android.animation.Animator) {
-                    if (barInsetAnim === animation) barInsetEndedAt = SystemClock.uptimeMillis()
+                    if (canceled) return
+                    if (barInsetAnim === animation) barInsetAnim = null
+                    if (want == 0) {
+                        bottomStrip.visibility = View.GONE
+                        bottomStrip.translationY = 0f
+                        barInsetEndedAt = SystemClock.uptimeMillis()
+                    } else if (!imeOpen && liftOn) {
+                        bottomStrip.translationY = 0f
+                        barInsetPx = want
+                        applyInsets(insetTop, insetBottom, insetNav)
+                        barInsetEndedAt = SystemClock.uptimeMillis()
+                    }
                 }
             })
-            start()
         }
+        barInsetAnim = anim
+        if (want == 0) {
+            // Single-shot WebView resize behind the opaque sliding strip (no per-frame Blink reflow).
+            barInsetPx = 0
+            applyInsets(insetTop, insetBottom, insetNav)
+        }
+        anim.start()
     }
 
     private fun updateBottomStripColor(visible: Boolean) {
