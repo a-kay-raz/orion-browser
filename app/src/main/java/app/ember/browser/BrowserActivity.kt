@@ -423,8 +423,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             main.postDelayed({ requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_NOTIF) }, 1500)
         }
         // Settings may have changed dark pages / ad blocking
-        tabs.forEach { it.webView?.let { w -> applyDarkPages(w) } }
+        applyDarkPagesAll()
         refreshScriptlets()
+    }
+
+    /** Apply the Dark pages preference live to all currently attached WebViews. */
+    fun applyDarkPagesAll() {
+        tabs.forEach { it.webView?.let { w -> applyDarkPages(w) } }
     }
 
     /** Android is short of memory: put every tab but the one on screen (and playing media) to sleep. */

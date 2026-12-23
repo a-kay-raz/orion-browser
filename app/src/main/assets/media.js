@@ -42,7 +42,7 @@
   } catch (_) {}
 
   function all() { return Array.prototype.slice.call(document.querySelectorAll('video,audio')); }
-  function anyPlaying() { return all().some(function (m) { return !m.paused && !m.ended; }); }
+  function anyPlaying() { return all().some(function (m) { return !m.paused && !m.ended && !m.muted; }); }
   function activeEl() {
     var playing = all().filter(function (m) { return !m.paused && !m.ended && !m.muted; });
     return playing[0] || last || all()[0] || null;
@@ -87,8 +87,8 @@
   function onEvent(e) {
     var m = e.target;
     if (!(m instanceof HTMLMediaElement)) return;
-    // Ignore muted autoplay previews (feeds, hover previews).
-    if (m.muted && (e.type === 'play' || e.type === 'playing')) return;
+    // Ignore muted autoplay previews (feeds, hover previews) unless this element is the active track.
+    if (m.muted && m !== last) return;
     if (e.type === 'play' || e.type === 'playing') {
       last = m;
       bridge.state(true, title());

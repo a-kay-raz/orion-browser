@@ -154,6 +154,8 @@ object UrlUtil {
     /** Pull the first URL out of shared text, if any. */
     fun firstUrl(text: String): String? {
         val m = Patterns.WEB_URL.matcher(text)
-        return if (m.find()) m.group().let { if (it.startsWith("http")) it else "https://$it" } else null
+        return if (m.find()) m.group().let {
+            if (it.startsWith("http://", true) || it.startsWith("https://", true)) it else "https://$it"
+        } else null
     }
 }

@@ -65,4 +65,10 @@ class MarkdownTest {
         assertFalse(doc.contains("src=\"#x\""))
         assertTrue(doc.contains("src=\"https://example.com/a.png\""))
     }
+
+    @Test fun emphasisDoesNotCorruptUrlsOrLinkLabels() {
+        val html = Markdown.toHtmlBody("[**bold**](https://example.com/a_b_c/d_e) ![alt_text](https://example.com/x_y_z.png)")
+        assertTrue(html.contains("<a href=\"https://example.com/a_b_c/d_e\"><strong>bold</strong></a>"))
+        assertTrue(html.contains("<img alt=\"alt_text\" src=\"https://example.com/x_y_z.png\">"))
+    }
 }

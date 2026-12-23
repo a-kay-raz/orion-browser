@@ -1032,8 +1032,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
      * top-left (Unbounded), the page title and tab number top-right. Swipe a card away to close it.
      */
     private fun makeCard(c: CardInfo, current: Boolean): View {
-        // Paper cards are light parchment written in black; the others are dark with white text
-        val ink = if (Palette.theme == Theme.PAPER) 0xFF111111.toInt() else Color.WHITE
+        // Paper cards are light parchment written in black; Incognito and the other themes are dark with white text.
+        val ink = if (Palette.theme == Theme.PAPER && !c.incognito) 0xFF111111.toInt() else Color.WHITE
         val card = FrameLayout(context)
         val r = dp(18f)
         val kind = when { c.incognito -> CardArt.Kind.INCOGNITO; c.home -> CardArt.Kind.HOME; else -> CardArt.Kind.SITE }

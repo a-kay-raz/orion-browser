@@ -771,7 +771,9 @@ object Extensions {
             "storage.set" -> if (hasAnyGrant(ext, "GM_setValue", "GM.setValue")) {
                 val k = args.optString("key")
                 val vj = args.optString("valueJson", "null")
-                rpcIo.execute {
+                if (!ExtMeta.isValidJsonValue(vj)) {
+                    replyErr(replyProxy, callId, "Invalid JSON value")
+                } else rpcIo.execute {
                     runCatching {
                         writeExtStorage(ext.row.id, incognito, k, vj)
                     }.onFailure { err ->

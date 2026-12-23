@@ -236,16 +236,35 @@ object Spaces {
                     s.startsWith("true", i) -> { i += 4; true }
                     s.startsWith("false", i) -> { i += 5; false }
                     s.startsWith("null", i) -> { i += 4; null }
-                    ch == '-' || ch.isDigit() -> readLong()
+                    ch == '-' || ch.isDigit() -> readNumber()
                     else -> throw IllegalArgumentException("Unexpected char '$ch'")
                 }
             }
 
-            fun readLong(): Long {
+            fun readNumber(): Number {
                 val start = i
                 if (peek() == '-') i++
+                val intStart = i
                 while (i < s.length && s[i].isDigit()) i++
-                return s.substring(start, i).toLong()
+                if (i == intStart) throw IllegalArgumentException("Invalid number")
+                var isFloat = false
+                if (peek() == '.') {
+                    isFloat = true
+                    i++
+                    val fracStart = i
+                    while (i < s.length && s[i].isDigit()) i++
+                    if (i == fracStart) throw IllegalArgumentException("Invalid fraction")
+                }
+                if (peek() == 'e' || peek() == 'E') {
+                    isFloat = true
+                    i++
+                    if (peek() == '+' || peek() == '-') i++
+                    val expStart = i
+                    while (i < s.length && s[i].isDigit()) i++
+                    if (i == expStart) throw IllegalArgumentException("Invalid exponent")
+                }
+                val tok = s.substring(start, i)
+                return if (isFloat) tok.toDouble() else tok.toLongOrNull() ?: tok.toDouble()
             }
 
             fun readString(): String {

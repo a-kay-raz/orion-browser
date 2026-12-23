@@ -977,7 +977,7 @@ class ExtStoreScreen(
         main.postDelayed({
             if (expectedGen != searchGen.get() || storeViews[idx] !== view) return@postDelayed
             view.evaluateJavascript(js) { raw ->
-                if (expectedGen != searchGen.get()) return@evaluateJavascript
+                if (act.isFinishing || act.isDestroyed || expectedGen != searchGen.get()) return@evaluateJavascript
                 val res = ExtStoreParser.parseExtractedJson(store, raw)
                 storeStatus[idx] = res.status
                 storeItems[idx] = res.items
@@ -1241,6 +1241,7 @@ class ExtStoreScreen(
             )
             val dl = json?.let { ExtStoreParser.pickGitHubScriptDownloadUrl(it) }
             main.post {
+                if (act.isFinishing || act.isDestroyed) return@post
                 btn.isEnabled = true
                 btn.text = "Get Script"
                 if (dl != null) {

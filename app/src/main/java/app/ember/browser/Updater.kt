@@ -222,6 +222,9 @@ object Updater {
         val installed = runCatching { pm.getPackageInfo(c.packageName, flags) }.getOrNull() ?: return false
         val archive = runCatching { pm.getPackageArchiveInfo(apk.absolutePath, flags) }.getOrNull() ?: return false
         if (archive.packageName != c.packageName) return false
+        val installedVer = if (Build.VERSION.SDK_INT >= 28) installed.longVersionCode else installed.versionCode.toLong()
+        val archiveVer = if (Build.VERSION.SDK_INT >= 28) archive.longVersionCode else archive.versionCode.toLong()
+        if (archiveVer <= installedVer) return false
         val expected = certDigests(pm, installed)
         val actual = certDigests(pm, archive)
         return expected.isNotEmpty() && actual.isNotEmpty() && expected.any { it in actual }

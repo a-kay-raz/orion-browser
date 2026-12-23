@@ -28,6 +28,13 @@ class SpacesTest {
         assertEquals(listOf(Spaces.defaultSpace()), Spaces.decodeJson(""))
         assertEquals(listOf(Spaces.defaultSpace()), Spaces.decodeJson("not json{{{"))
         assertEquals(listOf(Spaces.defaultSpace()), Spaces.decodeJson("[]"))
+
+        // Float timestamps/numbers in JSON must not wipe custom Spaces.
+        val withFloat = """[{"id":"default","name":"OSIRIS","color":-11563273,"isolated":false,"created":0.0},{"id":"a1b2c3d4e5","name":"Work","color":-7639817,"isolated":true,"created":1.5e2}]"""
+        val parsedFloat = Spaces.decodeJson(withFloat)
+        assertEquals(2, parsedFloat.size)
+        assertEquals("Work", parsedFloat[1].name)
+        assertEquals(150L, parsedFloat[1].created)
     }
 
     @Test fun sanitizeSpacesProtectsDefaultAndDropsInvalidIds() {

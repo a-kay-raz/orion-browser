@@ -189,30 +189,43 @@ object Markdown {
         line.trim().removePrefix("|").removeSuffix("|").split('|').map { it.trim() }
 
     private fun renderInline(raw: String): String {
+        // Strip NUL so user content can never collide with internal placeholder sentinels.
+        val cleaned = raw.replace("\u0000", "")
         // Stash inline code spans as placeholders so formatting chars inside code aren't touched.
         val codes = ArrayList<String>()
-        var s = INLINE_CODE.replace(raw) { m ->
+        var s = INLINE_CODE.replace(cleaned) { m ->
             val idx = codes.size
             codes += "<code>${escapeHtml(m.groupValues[1])}</code>"
             "\u0000CODE$idx\u0000"
         }
         s = escapeHtml(s)
+        // Stash emitted <img>/<a> tags so emphasis passes can't mangle `_`, `*`, or `~~` inside URLs/alt text.
+        val tags = ArrayList<String>()
         s = IMAGE.replace(s) { m ->
             val alt = m.groupValues[1]
             val url = safeImageUrl(unescapeMinimal(m.groupValues[2])) ?: return@replace alt
-            "<img alt=\"$alt\" src=\"${escapeHtml(url)}\">"
+            val idx = tags.size
+            tags += "<img alt=\"$alt\" src=\"${escapeHtml(url)}\">"
+            "\u0000TAG$idx\u0000"
         }
         s = LINK.replace(s) { m ->
-            val label = m.groupValues[1]
+            val label = applyEmphasis(m.groupValues[1])
             val url = safeUrl(unescapeMinimal(m.groupValues[2])) ?: return@replace label
-            "<a href=\"${escapeHtml(url)}\">$label</a>"
+            val idx = tags.size
+            tags += "<a href=\"${escapeHtml(url)}\">$label</a>"
+            "\u0000TAG$idx\u0000"
         }
-        s = BOLD_ITALIC.replace(s, "<strong><em>$1</em></strong>")
-        s = BOLD.replace(s) { m -> "<strong>${m.groupValues[1].ifEmpty { m.groupValues[2] }}</strong>" }
-        s = ITALIC.replace(s) { m -> "<em>${m.groupValues[1].ifEmpty { m.groupValues[2] }}</em>" }
-        s = STRIKE.replace(s, "<del>$1</del>")
+        s = applyEmphasis(s)
+        tags.forEachIndexed { idx, html -> s = s.replace("\u0000TAG$idx\u0000", html) }
         codes.forEachIndexed { idx, html -> s = s.replace("\u0000CODE$idx\u0000", html) }
         return s
+    }
+
+    private fun applyEmphasis(input: String): String {
+        var s = BOLD_ITALIC.replace(input, "<strong><em>$1</em></strong>")
+        s = BOLD.replace(s) { m -> "<strong>${m.groupValues[1].ifEmpty { m.groupValues[2] }}</strong>" }
+        s = ITALIC.replace(s) { m -> "<em>${m.groupValues[1].ifEmpty { m.groupValues[2] }}</em>" }
+        return STRIKE.replace(s, "<del>$1</del>")
     }
 
     private fun unescapeMinimal(s: String) =
