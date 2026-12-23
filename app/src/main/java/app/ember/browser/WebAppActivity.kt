@@ -653,6 +653,12 @@ class WebAppActivity : Activity(), Downloads.Ui {
             if (req.isForMainFrame) t.mainNavUrl = uri.toString()
             if (scheme in WebViewSetup.BLOCKED_NAV_SCHEMES) return true
             if (scheme == "http" || scheme == "https") {
+                val opener = if (isPopup) t.popupOpenerUrl else null
+                if (req.isForMainFrame && opener != null && Adblock.shouldBlockPopup(uri.toString(), opener)) {
+                    t.popupOpenerUrl = null
+                    main.post { closePopup() }
+                    return true
+                }
                 if (isPopup) popupDomain.text = uri.host?.removePrefix("www.") ?: uri.toString()
                 return false
             }
@@ -689,6 +695,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
+            if (isPopup && url.startsWith("http")) t.popupOpenerUrl = null
             view.setBackgroundColor(WebViewSetup.webBackgroundColor(this@WebAppActivity, url, false, committed = true))
             if (!isPopup) main.postDelayed({ dismissSplash() }, 80L)
             if (!docStartScripts) {
@@ -750,8 +757,18 @@ class WebAppActivity : Activity(), Downloads.Ui {
     private inner class AppChrome(private val t: Tab, private val isPopup: Boolean) : WebChromeClient() {
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (!isUserGesture) return false
+            val hit = runCatching { view.hitTestResult }.getOrNull()
+            val hitUrl = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+            ) hit.extra else null
+            if (!hitUrl.isNullOrBlank() && Adblock.shouldBlockPopup(hitUrl, t.pageUrl)) {
+                flash("Blocked popup")
+                return false
+            }
             closePopup()
-            val pt = Tab(TabIds.next(), "", app.name, incognito = false, spaceId = space.id)
+            val pt = Tab(TabIds.next(), "", app.name, incognito = false, spaceId = space.id).apply {
+                popupOpenerUrl = t.pageUrl
+            }
             val pw = createWebView(pt, isPopup = true)
             popupWeb = pw
             popupDomain.text = "Signing in…"

@@ -9,6 +9,7 @@ import android.util.Log
 import android.webkit.JavascriptInterface
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
+import app.ember.browser.UserClient
 import app.ember.browser.data.Prefs
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -21,34 +22,16 @@ import kotlin.concurrent.read
 import kotlin.concurrent.write
 
 /**
- * A filter list. [trusted] = published by uBlock Origin itself, so its rules may use uBO's
- * "trusted-*" scriptlets (as in uBO). [cookies] = only used while "Hide cookie banners" is on.
- */
-data class FilterList(val id: String, val name: String, val url: String, val trusted: Boolean = false, val cookies: Boolean = false)
-
-/**
  * Owns the native adblock engine: loading the cached engine at startup, downloading and
  * compiling filter lists, and answering block / cosmetic queries from WebView threads.
  */
 object Adblock {
     private const val TAG = "EmberAdblock"
     /** Bump when the Rust side changes the serialized format or how lists are parsed. */
-    private const val ENGINE_FORMAT = 4
+    private const val ENGINE_FORMAT = 5
     private const val UPDATE_EVERY_MS = 4L * 24 * 3600 * 1000
-    private const val UBO = "https://ublockorigin.github.io/uAssets/filters"
 
-    val allLists = listOf(
-        FilterList("easylist", "EasyList", "https://easylist.to/easylist/easylist.txt"),
-        FilterList("easyprivacy", "EasyPrivacy", "https://easylist.to/easylist/easyprivacy.txt"),
-        FilterList("ubo-filters", "uBlock filters", "$UBO/filters.txt", trusted = true),
-        FilterList("ubo-privacy", "uBlock filters – Privacy", "$UBO/privacy.txt", trusted = true),
-        FilterList("ubo-unbreak", "uBlock filters – Unbreak", "$UBO/unbreak.txt", trusted = true),
-        FilterList("ubo-quick", "uBlock filters – Quick fixes", "$UBO/quick-fixes.txt", trusted = true),
-        FilterList("ubo-badware", "uBlock filters – Badware risks", "$UBO/badware.txt", trusted = true),
-        FilterList("pgl", "Peter Lowe's list", "https://pgl.yoyo.org/adservers/serverlist.php?hostformat=adblockplus&showintro=1&mimetype=plaintext"),
-        FilterList("ubo-cookies", "uBlock filters – Cookie notices", "$UBO/annoyances-cookies.txt", trusted = true, cookies = true),
-        FilterList("easylist-cookies", "EasyList Cookie", "https://secure.fanboy.co.nz/fanboy-cookiemonster.txt", cookies = true),
-    )
+    val allLists get() = Lists.allLists
 
     /** The lists in use with the current settings. */
     val activeLists get() = allLists.filter { !it.cookies || Prefs.hideCookieBanners }
@@ -58,6 +41,8 @@ object Adblock {
     private lateinit var app: Context
     private val lock = ReentrantReadWriteLock()
     @Volatile private var handle = 0L
+    @Volatile private var popupBlocker: PopupBlocker = PopupBlocker.EMPTY
+    private const val POPUPS_FILE = "popups-v1.txt"
     private val io = Executors.newSingleThreadExecutor()
     private val main = Handler(Looper.getMainLooper())
 
@@ -93,7 +78,11 @@ object Adblock {
                     setStatus("Ready (loaded in ${(System.nanoTime() - t) / 1_000_000} ms)")
                 }
             }
-            if (handle == 0L || System.currentTimeMillis() - Prefs.listsUpdatedAt > UPDATE_EVERY_MS || Prefs.listsKey != listsKey()) {
+            val popFile = File(dir, POPUPS_FILE)
+            if (popFile.exists()) {
+                runCatching { popupBlocker = PopupBlocker.compile(popFile.readLines()) }
+            }
+            if (handle == 0L || !popFile.exists() || System.currentTimeMillis() - Prefs.listsUpdatedAt > UPDATE_EVERY_MS || Prefs.listsKey != listsKey()) {
                 updateNow()
             }
         }
@@ -121,6 +110,11 @@ object Adblock {
             setStatus(if (ready) "Update failed, using saved lists" else "No filter lists yet (offline?)")
             return
         }
+        val popupLines = PopupBlocker.extractLines(texts)
+        val newPopups = PopupBlocker.compile(popupLines)
+        writeAtomicText(File(dir, POPUPS_FILE), popupLines.joinToString("\n"))
+        popupBlocker = newPopups
+        Log.i(TAG, "popup rules: ${newPopups.ruleCount}")
         val t = System.nanoTime()
         val h = AdblockNative.createFromLists(texts.toTypedArray(), trusted.toBooleanArray())
         texts.clear()
@@ -230,20 +224,68 @@ object Adblock {
 
     private val EMPTY = ByteArray(0)
 
-    /** Returns an empty response (or a harmless stub) if the request should be blocked, else null. */
+    internal fun resolveSourceUrl(referer: String?, pageUrl: String?, reqUrl: String): String =
+        Lists.resolveSourceUrl(referer, pageUrl, reqUrl)
+
+    /**
+     * Returns true when a newly opened popup / `target=_blank` tab should be blocked:
+     * checks compiled `$popup` rules ([PopupBlocker], covering EasyList/uBO/AdGuard rules ignored
+     * by `adblock-rust 0.13`), plus `$document` / `$all` rules and cross-site untyped ad-domain
+     * rules via `adblock-rust`. Never touches normal in-tab navigation.
+     */
+    fun shouldBlockPopup(url: String, openerUrl: String?): Boolean {
+        if (!Prefs.adblockEnabled || handle == 0L) return false
+        val clean = url.substringBefore('#')
+        if (!clean.startsWith("https://") && !clean.startsWith("http://")) return false
+        val source = openerUrl?.takeIf { it.startsWith("https://") || it.startsWith("http://") } ?: clean
+        val openerHost = runCatching { Uri.parse(source).host }.getOrNull()
+        val targetHost = runCatching { Uri.parse(clean).host }.getOrNull()
+        if (Prefs.isAdblockDisabledFor(openerHost)) return false
+        if (popupBlocker.matches(clean, source)) return true
+        val crossSite = openerHost != null && targetHost != null &&
+            UserClient.siteKey(openerHost) != UserClient.siteKey(targetHost)
+        val matched = lock.read {
+            if (handle == 0L) return@read null
+            AdblockNative.check(handle, clean, source, "document", "GET")
+                ?: if (crossSite) AdblockNative.check(handle, clean, source, "other", "GET") else null
+        }
+        return matched != null && !matched.startsWith("data:")
+    }
+
+    /** Returns an empty 403 abort (or a harmless `$redirect=` stub) if the request should be blocked, else null. */
     fun intercept(req: WebResourceRequest, pageUrl: String?): WebResourceResponse? {
         if (!Prefs.adblockEnabled || req.isForMainFrame || handle == 0L) return null
         // the #part never reaches the server (an SVG sprite's "icons.svg#search"); as uBO, rules don't see it
         val url = req.url.toString().substringBefore('#')
         if (!url.startsWith("http")) return null
-        val source = pageUrl?.takeIf { it.startsWith("http") } ?: url
-        if (Prefs.isAdblockDisabledFor(Uri.parse(source).host)) return null
+        val pageHost = pageUrl?.takeIf { it.startsWith("http") }?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+        if (Prefs.isAdblockDisabledFor(pageHost)) return null
+        val referer = req.requestHeaders.entries.firstOrNull { it.key.equals("Referer", true) }?.value
+        val source = resolveSourceUrl(referer, pageUrl, url)
         val type = requestType(req)
         val method = req.method?.takeIf { it.isNotBlank() } ?: "GET"
-        val r = lock.read { if (handle != 0L) AdblockNative.check(handle, url, source, type, method) else null } ?: return null
+        val r = lock.read {
+            if (handle == 0L) return@read null
+            AdblockNative.check(handle, url, source, type, method)
+                ?: if (type == "other" && isAmbiguousCrossSiteScript(req, url, source)) {
+                    // Android WebView strips Sec-Fetch-Dest and sends Accept: */*, so extensionless
+                    // third-party ad scripts arrive as "other"; re-check as "script" so uBO's
+                    // rotated-domain $script,3p regex rules match as they do in Chromium/Brave.
+                    AdblockNative.check(handle, url, source, "script", method)
+                } else null
+        } ?: return null
         if (r.startsWith("data:")) dataResponse(r)?.let { return it }
-        // A failed-looking reply, as uBO gives; harmless stand-ins only where a rule asks ($redirect, above).
-        return WebResourceResponse("text/plain", "utf-8", 200, "OK", CORS, ByteArrayInputStream(EMPTY))
+        // Return a failed HTTP status so ad/anti-adblock scripts observe an error rather than a fake 200 OK.
+        return WebResourceResponse("text/plain", "utf-8", 403, "Blocked", CORS, ByteArrayInputStream(EMPTY))
+    }
+
+    private fun isAmbiguousCrossSiteScript(req: WebResourceRequest, url: String, source: String): Boolean {
+        val h = req.requestHeaders
+        val accept = h.entries.firstOrNull { it.key.equals("Accept", true) }?.value?.trim()
+        if (!accept.isNullOrEmpty() && !accept.startsWith("*/*")) return false
+        val reqHost = req.url.host ?: return false
+        val srcHost = runCatching { Uri.parse(source).host }.getOrNull() ?: return false
+        return UserClient.siteKey(reqHost) != UserClient.siteKey(srcHost)
     }
 
     /** Stubs are fetched cross-origin by the page, so let it read them. */

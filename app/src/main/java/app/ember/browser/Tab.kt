@@ -51,6 +51,10 @@ class Tab(
     var backedHome = false
     /** When Back last went back a page, to spot a page that bounces straight forward again. */
     var backAt = 0L
+    /** Non-null while a window.open / target=_blank tab hasn't committed its first real page (for $popup blocking). */
+    var popupOpenerUrl: String? = null
+    /** Anchor href from `view.hitTestResult` at `onCreateWindow` time, to detect click-hijack popunders. */
+    var expectedPopupUrl: String? = null
     /** Size of the video playing in this tab (0 = none / just audio), for the popup window. */
     var videoW = 0; var videoH = 0
 

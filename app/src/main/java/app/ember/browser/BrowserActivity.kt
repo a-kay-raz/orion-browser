@@ -3053,11 +3053,51 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
+    private var lastPopupFlashAt = 0L
+    private fun flashPopupBlocked(parent: Tab?) {
+        parent?.blocked?.incrementAndGet()
+        sessionBlocked.incrementAndGet()
+        val now = SystemClock.uptimeMillis()
+        if (now - lastPopupFlashAt >= 2500L) {
+            lastPopupFlashAt = now
+            island.flash("Blocked popup")
+        }
+    }
+
     private inner class Client(val t: Tab) : WebViewClient() {
 
         override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
             val uri = req.url
             if (req.isForMainFrame) t.mainNavUrl = uri.toString()
+            // Catch JS window.open / click-hijack popunders on a freshly spawned popup tab before committing.
+            val opener = t.popupOpenerUrl
+            if (req.isForMainFrame && opener != null) {
+                val targetUrl = uri.toString()
+                val expected = t.expectedPopupUrl
+                val openerHost = runCatching { Uri.parse(opener).host }.getOrNull()
+                val targetHost = uri.host
+                val expectedHost = expected?.let { runCatching { Uri.parse(it).host }.getOrNull() }
+                // Click-hijack detection: user tapped a real <a target="_blank" href="expected">,
+                // yet JS steered the popup to a totally different third-party domain (not a 302 redirect).
+                val hijacked = !req.isRedirect &&
+                    expectedHost != null && targetHost != null &&
+                    UserClient.siteKey(targetHost) != UserClient.siteKey(expectedHost) &&
+                    (openerHost == null || UserClient.siteKey(targetHost) != UserClient.siteKey(openerHost))
+                if (Adblock.shouldBlockPopup(targetUrl, opener) || hijacked) {
+                    val parent = tabs.firstOrNull { it.id == t.parentId }
+                    t.popupOpenerUrl = null
+                    t.expectedPopupUrl = null
+                    flashPopupBlocked(parent)
+                    if (hijacked && !Adblock.shouldBlockPopup(expected, opener)) {
+                        // Send the user straight to the genuine link they actually tapped.
+                        t.url = expected; t.pageUrl = expected; t.mainNavUrl = expected
+                        main.post { if (t.webView === view) view.loadUrl(expected) }
+                    } else {
+                        main.post { closeTab(t) }
+                    }
+                    return true
+                }
+            }
             // A genuine tap/link navigation cancels the back-bounce window below: result
             // links often arrive via a redirect (google.com/goto?...), whose second request
             // has no gesture flag — without this, tapping a result within 2.5s of Back was
@@ -3144,6 +3184,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
+            // Once a popup tab commits a real page, treat further navigation as normal browsing.
+            if (url.startsWith("http")) { t.popupOpenerUrl = null; t.expectedPopupUrl = null }
             // Pages that don't paint a background are meant to be on white (like any browser);
             // Orion's own home page uses the app colour. "Dark pages" darkens the white itself.
             view.setBackgroundColor(webBackgroundColor(url, t.incognito, committed = true))
@@ -3317,7 +3359,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (!isUserGesture) return false // popup blocker
+            // Pre-block <a target="_blank"> ad popunders before spawning a tab to avoid flicker.
+            val hit = runCatching { view.hitTestResult }.getOrNull()
+            val hitUrl = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
+                hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
+            ) hit.extra else null
+            if (!hitUrl.isNullOrBlank() && Adblock.shouldBlockPopup(hitUrl, t.pageUrl)) {
+                flashPopupBlocked(t)
+                return false
+            }
             val nt = openTab("", parent = t, incognito = t.incognito, select = false, load = false)
+            nt.popupOpenerUrl = t.pageUrl
+            if (!hitUrl.isNullOrBlank() && (hitUrl.startsWith("https://") || hitUrl.startsWith("http://"))) {
+                nt.expectedPopupUrl = hitUrl
+            }
             // Inherit desktop identity before WebView creation so target=_blank sends the desktop UA on its first request.
             nt.desktop = t.desktop
             ensureWebView(nt, loadUrl = false)
