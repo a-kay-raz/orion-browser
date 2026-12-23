@@ -23,62 +23,67 @@ object Changelog {
 
     private val sections = listOf(
         Section(
-            "NEW",
+            "HIGHLIGHTS",
             listOf(
                 Entry(
                     R.drawable.ic_tabs,
                     "Spaces (workspaces)",
-                    "Organize tabs into named, color-accented Spaces with a locked OSIRIS default, optional isolated ProfileStore sessions, a Space filter bar in History, and a swipe-up-and-hold Space fan.",
+                    "Organize tabs into named, color-accented Spaces with a locked OSIRIS default, optional isolated ProfileStore sessions, a Space filter in History, and a pull-through Space fan (plus a + orb to create your first Space).",
                 ),
                 Entry(
                     R.drawable.ic_globe,
-                    "Standalone Web Apps (PWAs)",
-                    "Install https:// sites to your Home screen with manifest parsing, branded splash overlay, offline cache fallback, Find in page, adaptive safe-zone icons, separate Recents cards, Space-bound sessions, OAuth popups, and a Settings → Web apps manager.",
+                    "Add apps to Home screen (PWAs)",
+                    "Install https:// sites as standalone apps with manifest parsing, branded splash overlay, offline cache fallback, adaptive icons, separate Recents cards, Space-bound sessions, OAuth popups, Find in page, and Settings → Web apps.",
                 ),
                 Entry(
                     R.drawable.ic_reader,
                     "Built-in PDF & Markdown viewers",
-                    "Open PDFs inline with lazy PdfRenderer zoom, go-to-page, and Android 15+ text search, and view .md files with a strict CSP and Black, White, or Paper theme parity — including from Android Open with.",
-                ),
-            ),
-        ),
-        Section(
-            "MEDIA & UI POLISH",
-            listOf(
-                Entry(
-                    R.drawable.ic_play,
-                    "Background audio & seekbar",
-                    "Reliable background playback with wake lock, lock-screen artwork and waveform seekbar for all media, and smarter audio-vs-video Picture-in-Picture.",
-                ),
-                Entry(
-                    R.drawable.ic_sparkles,
-                    "Pill polish & loading fixes",
-                    "Deferred pill color cross-fade until first paint, Black-theme webpage flash fix, single dual-function nav chevron, ↙ suggestion insert arrow, debounced suggestions, and funky pill flashes.",
-                ),
-                Entry(
-                    R.drawable.ic_phone,
-                    "Sticky desktop mode",
-                    "Canonical siteKey keeps desktop mode active across subdomains (while isolating multi-tenant hosts like *.vercel.app) and inherits desktop mode on new windows.",
-                ),
-            ),
-        ),
-        Section(
-            "SECURITY & LEAN CORE",
-            listOf(
-                Entry(
-                    R.drawable.ic_extensions,
-                    "Leaner extension runtime",
-                    "Removed Tier 2 Chrome/Firefox WebExtensions (.xpi/.crx) to keep OSIRIS fast and focused on userscripts (.user.js) and userstyles (.user.css).",
+                    "Open PDFs inline with lazy PdfRenderer zoom, go-to-page, and Android 15+ text search (pull-to-refresh disabled), and read .md files with a strict CSP and Black, White, or Paper theme parity — including from Android Open with.",
                 ),
                 Entry(
                     R.drawable.ic_shield,
-                    "Hardened redirects, SSL & intents",
-                    "Redirect-safe bounded fetchers (stripping cross-origin cookies and blocking HTTPS downgrades), cert-pinned SSL bypasses, confirmed PWA external-app launches, per-permission grants, and strict Markdown CSP.",
+                    "Stronger adblock & popup blocking",
+                    "New ${'$'}popup rule matcher (~2,892 EasyList, uBO & AdGuard rules), lookahead-free uBO regex fallback (~109 rules), cross-site extensionless script blocking, Referer-aware ${'$'}third-party, 403 aborts, and click-hijack recovery.",
+                ),
+                Entry(
+                    R.drawable.ic_play,
+                    "YouTube, YT Music & Spotify in background",
+                    "Keep playing with the screen off or in other apps — wake-locked background audio, lock-screen artwork and seekbar for all media, muted-autoplay filtering, and smarter audio-vs-video Picture-in-Picture.",
+                ),
+            ),
+        ),
+        Section(
+            "EXPERIENCE & POLISH",
+            listOf(
+                Entry(
+                    R.drawable.ic_sparkles,
+                    "Gesture Guide & jelly pill",
+                    "Versioned animated spotlight tour anchored to the real pill (replay in Settings), GPU jelly pill drag, single dual-function nav chevron, ↙ suggestion insert arrow, debounced suggestions, and deferred color cross-fades.",
+                ),
+                Entry(
+                    R.drawable.ic_phone,
+                    "Sticky desktop mode & live Dark pages",
+                    "Independent User Client vs. desktop viewport, canonical siteKey across subdomains (isolating *.vercel.app etc.), desktop mode inherited on new windows, and live Dark pages toggling.",
+                ),
+            ),
+        ),
+        Section(
+            "SECURITY & STABILITY",
+            listOf(
+                Entry(
+                    R.drawable.ic_extensions,
+                    "Leaner, safer userscript runtime",
+                    "Removed Tier 2 Chrome/Firefox WebExtensions to stay fast on userscripts (.user.js) and userstyles (.user.css), plus null-prototype RPC payloads and strict JSON storage validation.",
                 ),
                 Entry(
                     R.drawable.ic_lock,
-                    "Multi-touch & stability fixes",
-                    "Active-pointer tracking on the pill, Space fan detach cleanup, bounded PDF bitmaps and download/RPC limits, history(space_id, last) index, and owner-scoped multi-activity hooks.",
+                    "Hardened redirects, SSL & intents",
+                    "Redirect-safe bounded fetchers, cert-pinned SSL bypasses, normalized PWA scope matching, clamped intent:// actions and fallbacks, per-permission grants, and strict Markdown CSP.",
+                ),
+                Entry(
+                    R.drawable.ic_settings,
+                    "Reliability & multi-activity fixes",
+                    "Adblock 0L rebuild guard, owner-scoped PWA media controls, safe Downloads cleanup, monotonic updater versionCode checks, resilient Spaces JSON, Paper Incognito card contrast, and multi-touch pill guards.",
                 ),
             ),
         ),
@@ -109,13 +114,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "Spaces, PWAs & viewers", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "Biggest update yet", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Workspaces, standalone Web Apps, inline PDF/Markdown viewers, and tighter security.", 13.5f, col.ink, Kit.MEDIUM, lines = 2).apply {
+            Kit.text(act, "Spaces, Home screen Web Apps, PDF & Markdown viewers, stronger ad/popup blocking, and YouTube, YT Music & Spotify background play.", 13.5f, col.ink, Kit.MEDIUM, lines = 3).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },
