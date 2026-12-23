@@ -26,7 +26,28 @@ Remove an item once fixed (and update `docs/FEATURES.md` if behavior changes).
 
 ---
 
-## Recently Fixed (`v0.9.17` cycle)
+## Recently Fixed (`v1.0.1`)
+- **`+` droplet infinite wobble / neck re-join loop (`ui/Island.kt`)** — Fixed in `9a767b6` by computing `r2` in `drawNeck()` from the un-wobbled drop scale and adding a one-shot `wobbleFired` latch.
+- **Horizontal stretch on pill/icons when tapping or holding (`ui/Island.kt`)** — Fixed in `9a767b6` by switching `ACTION_DOWN` press scaling from `1.02f / 0.93f` to uniform `0.96f`.
+- **Mid-range scrolling lag (`ui/Island.kt`, `assets/scroll.js`, `assets/cosmetic.js`, `BrowserActivity.kt`)** — Fixed in `9e9e101` (direct `miniFill.p` fill when in `Face.MINI`, rAF-throttled capture-phase `scroll`, debounced `cosmetic.js` with fast `firstAsk`) and `fd1463f` (GPU `translationY` `bottomStrip` slide + single-shot `applyInsets`). Verified on M35 (`SM_M356B`): `1,261` frames, `1.90%` jank, `9 ms` p50 / `17 ms` p95 / `27 ms` p99.
+- **Cookie-banner scroll-lock on sites like `allrecipes.com` (`assets/cosmetic.js`)** — Fixed in `a942030` by replacing `n.__oStyle` with `setProperty()` declaration checks so overwritten inline `overflow`/`position` styles re-apply automatically.
+
+## Recently Fixed (`v1.0.0`)
+- **`PopupBlocker` `from=` / `to=` widening bug (`adblock/PopupBlocker.kt`)** — Fixed in `8a64081` by parsing `from=`, `to=` (incl. bare TLDs), and `strict3p`, skipping unknown modifiers, and rejecting unanchored `*` wildcards fail-safe.
+- **Lookahead regexes dropped & extensionless ad scripts missed (`adblock/Lists.kt`, `adblock/Adblock.kt`)** — Fixed in `8a64081` by preserving regex network rules from exact `!#if env_safari` blocks and re-checking cross-site `Accept: */*` `"other"` requests as `"script"` (`ENGINE_FORMAT` `5`).
+- **PWA media notification buttons ignored `ownerAction` (`MediaService.kt`)** — Fixed in `f46deca` (`(ownerAction ?: onAction)?.invoke(it)`).
+- **PWA OAuth `popupOverlay` stuck after renderer crash (`WebAppActivity.kt`)** — Fixed in `f46deca` by removing `popupHost` views and hiding `popupOverlay` directly in `onRenderProcessGone()`.
+- **`Downloads.destroy()` leaked callbacks & partial blob streams (`Downloads.kt`)** — Fixed in `f46deca` with `@Volatile destroyed`, `uiPost()` guards, and `dropLocked()`.
+- **`Adblock.updateNow()` lacked `0L` engine guard (`adblock/Adblock.kt`)** — Fixed in `f46deca` before swapping `popupBlocker`, writing cache, or calling `swap()`.
+- **PWA `isInScope()` path traversal & `intent://` action/fallback gaps (`WebApps.kt`, `BrowserActivity.kt`, `WebAppActivity.kt`)** — Fixed in `f46deca` (`URI.normalize()` + `%2f`/`%5c`/`%2e` reject; `ACTION_VIEW` clamping & dangerous fallback filtering).
+- **`SRC_IMAGE_ANCHOR_TYPE` `hit.extra` treated as link URL (`BrowserActivity.kt`, `WebAppActivity.kt`)** — Fixed in `f46deca` by restricting `hitTestResult` pre-blocking/hijack capture to `SRC_ANCHOR_TYPE`, clearing popup metadata on `onPageFinished`/`onReceivedError`, and guarding `flashPopupBlocked()`.
+- **Paper-theme Incognito Wallet card unreadable (`ui/Wallet.kt`)** — Fixed in `a921b04` (white text when `c.incognito`).
+- **Userscript RPC `Object.prototype.toJSON` & unvalidated `storage.set` JSON (`ext/ExtMeta.kt`, `ext/Extensions.kt`)** — Fixed in `a921b04` with `_OC(null)` payloads/maps and pure-Kotlin `isValidJsonValue()`.
+- **Updater missing monotonic `versionCode` check (`Updater.kt`)** — Fixed in `a921b04`.
+- **Markdown emphasis corrupting `_`/`*` in URLs (`Markdown.kt`)** — Fixed in `a921b04` (strip `\u0000`, stash `<img>`/`<a>` tags, format link labels safely).
+- **Muted autoplay videos spoofing visibility/focus (`assets/media.js`)** — Fixed in `a921b04`.
+- **`Spaces` `JsonMini.readLong()` failing on floats (`Spaces.kt`)** — Fixed in `a921b04` (`readNumber()`).
+- **`ExtStoreScreen` async lifecycle guards, `UrlUtil.firstUrl()` `"http"` bug, and live `Dark pages` toggle (`ui/ExtStoreScreen.kt`, `Tab.kt`, `ui/SettingsScreen.kt`)** — Fixed in `a921b04`.
 - **PDF pull-to-refresh triggered on downward swipe** — Fixed in `1111da3` by excluding `t.pdfFile != null || t.pdfUri != null` from `swipe.isEnabled` and `setOnChildScrollUpCallback`, plus `swipe.isEnabled = false` in `showScreen()`.
 - **PWA white blank screen while opening** — Fixed in `1111da3` by persisting manifest `background_color` and showing an instant branded splash overlay until `onPageCommitVisible` (1.8 s timeout).
 - **PWA splash title truncation (`"G..."`) & unrounded icon corners** — Fixed in `8c6b97c` by using full-width splash label container and an opaque fill on the icon `GradientDrawable` outline.
