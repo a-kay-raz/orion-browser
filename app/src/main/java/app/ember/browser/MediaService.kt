@@ -241,7 +241,7 @@ class MediaService : Service() {
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        intent?.action?.let { onAction?.invoke(it) }
+        intent?.action?.let { (ownerAction ?: onAction)?.invoke(it) }
         return START_NOT_STICKY
     }
 

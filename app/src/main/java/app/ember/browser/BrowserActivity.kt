@@ -3055,6 +3055,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private var lastPopupFlashAt = 0L
     private fun flashPopupBlocked(parent: Tab?) {
+        if (isFinishing || isDestroyed) return
         parent?.blocked?.incrementAndGet()
         sessionBlocked.incrementAndGet()
         val now = SystemClock.uptimeMillis()
@@ -3203,6 +3204,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            if (url.startsWith("http")) { t.popupOpenerUrl = null; t.expectedPopupUrl = null }
             view.title?.takeIf { it.isNotBlank() }?.let { t.title = it }
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (url == HOME_URL && t.incognito) view.evaluateJavascript("document.documentElement.classList.add('incog')", null)
@@ -3255,6 +3257,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
         override fun onReceivedError(view: WebView, req: WebResourceRequest, error: android.webkit.WebResourceError) {
             if (!req.isForMainFrame) return
+            t.popupOpenerUrl = null; t.expectedPopupUrl = null
             // An app link that got past shouldOverrideUrlLoading (loadUrl, some redirects): open the app, no error page.
             if (req.url.scheme?.lowercase() in BLOCKED_NAV_SCHEMES) return
             if (!isWebScheme(req.url.scheme)) { leaveForApp(t, view, req.url.toString()); return }
@@ -3360,10 +3363,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (!isUserGesture) return false // popup blocker
             // Pre-block <a target="_blank"> ad popunders before spawning a tab to avoid flicker.
+            // Only use SRC_ANCHOR_TYPE: on SRC_IMAGE_ANCHOR_TYPE WebView puts the image URL in hit.extra, not the href.
             val hit = runCatching { view.hitTestResult }.getOrNull()
-            val hitUrl = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-                hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
-            ) hit.extra else null
+            val hitUrl = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE) hit.extra else null
             if (!hitUrl.isNullOrBlank() && Adblock.shouldBlockPopup(hitUrl, t.pageUrl)) {
                 flashPopupBlocked(t)
                 return false
@@ -3499,19 +3501,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun openIntentUri(t: Tab, view: WebView, uri: String, onDone: () -> Unit) {
         val intent = runCatching { Intent.parseUri(uri, Intent.URI_INTENT_SCHEME) }.getOrNull() ?: run { onDone(); return }
+        intent.action = Intent.ACTION_VIEW
         intent.addCategory(Intent.CATEGORY_BROWSABLE)
         intent.removeFlags(
             Intent.FLAG_GRANT_READ_URI_PERMISSION or Intent.FLAG_GRANT_WRITE_URI_PERMISSION or
                 Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION or Intent.FLAG_GRANT_PREFIX_URI_PERMISSION
         )
         intent.component = null; intent.selector = null
+        val dataScheme = intent.data?.scheme?.lowercase()
+        if (dataScheme != null && dataScheme in BLOCKED_NAV_SCHEMES) { onDone(); return }
         val fallback = intent.getStringExtra("browser_fallback_url")?.let { Uri.parse(it) }
         val pkg = intent.`package`
         openExternal(null, intent, onFail = {
+            val fbScheme = fallback?.scheme?.lowercase()
             when {
-                // as Chrome: a web fallback opens here, anything else (market://, another app) outside
-                fallback?.scheme == "http" || fallback?.scheme == "https" -> if (t.webView === view) view.loadUrl(fallback.toString())
-                fallback != null -> openExternal(fallback, null) { onDone() }
+                // as Chrome: a web fallback opens here; dangerous/intent fallbacks are dropped
+                fbScheme == "http" || fbScheme == "https" -> if (t.webView === view) view.loadUrl(fallback.toString())
+                fallback != null && fbScheme != null && fbScheme !in WebViewSetup.BLOCKED_NAV_SCHEMES && fbScheme != "intent" ->
+                    openExternal(fallback, null) { onDone() }
                 // no fallback: the app's store page
                 pkg != null -> openExternal(Uri.parse("market://details?id=$pkg"), null) { onDone() }
                 else -> { island.flash("No app can open this link"); onDone() }

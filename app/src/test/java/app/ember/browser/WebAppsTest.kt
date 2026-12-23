@@ -41,6 +41,9 @@ class WebAppsTest {
         assertFalse(WebApps.isInScope("https://accounts.google.com/o/oauth2", "https://example.com/"))
         assertFalse(WebApps.isInScope("https://example.com:8443/app", "https://example.com/app"))
         assertTrue(WebApps.isInScope("https://example.com:443/app/page", "https://example.com/app/"))
+        assertFalse(WebApps.isInScope("https://example.com/app/../admin", "https://example.com/app/"))
+        assertFalse(WebApps.isInScope("https://example.com/app/%2e%2e/admin", "https://example.com/app/"))
+        assertFalse(WebApps.isInScope("https://example.com/app/..%2fadmin", "https://example.com/app/"))
     }
 
     @Test

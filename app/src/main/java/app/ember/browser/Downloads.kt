@@ -43,6 +43,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         fun downloadState(name: String?, progress: Float, sub: String, done: Boolean)
     }
 
+    @Volatile private var destroyed = false
     private val dm = activity.getSystemService(Context.DOWNLOAD_SERVICE) as DownloadManager
     private val main = Handler(Looper.getMainLooper())
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
@@ -57,9 +58,20 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     private var lastBlob: Pair<Uri, String>? = null
 
     fun destroy() {
+        destroyed = true
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
-        synchronized(blobLock) { onBlobDone = null }
+        synchronized(blobLock) {
+            onBlobDone = null
+            dropLocked()
+        }
+    }
+
+    private fun uiPost(block: () -> Unit) {
+        if (destroyed || activity.isFinishing || activity.isDestroyed) return
+        activity.runOnUiThread {
+            if (!destroyed && !activity.isFinishing && !activity.isDestroyed) block()
+        }
     }
 
     private fun runIo(task: () -> Unit) {
@@ -292,18 +304,18 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                         sinkUri = uri; sink = activity.contentResolver.openOutputStream(uri)
                     } else {
                         if (activity.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                            activity.runOnUiThread { BrowserActivity.ensureStoragePermission(activity) }
-                            error("storage permission needed")
-                        }
-                        @Suppress("DEPRECATION")
-                        val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
-                        sinkUri = null; sink = File(dir, cleanName).outputStream()
+                        uiPost { BrowserActivity.ensureStoragePermission(activity) }
+                        error("storage permission needed")
                     }
-                    activeToken = token
-                    sinkName = cleanName; sinkMime = type; sinkSize = size.toLong(); sinkDone = 0; lastShown = 0
-                    activity.runOnUiThread { ui.downloadState(cleanName, 0f, "Starting", false) }
-                    true
-                }.getOrElse { dropLocked(); activity.runOnUiThread { ui.say("Couldn't save the file") }; false }
+                    @Suppress("DEPRECATION")
+                    val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
+                    sinkUri = null; sink = File(dir, cleanName).outputStream()
+                }
+                activeToken = token
+                sinkName = cleanName; sinkMime = type; sinkSize = size.toLong(); sinkDone = 0; lastShown = 0
+                uiPost { ui.downloadState(cleanName, 0f, "Starting", false) }
+                true
+            }.getOrElse { dropLocked(); uiPost { ui.say("Couldn't save the file") }; false }
             }
         }
 
@@ -323,10 +335,10 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                         val p = if (sinkSize > 0) sinkDone.toFloat() / sinkSize else 0f
                         val sub = if (sinkSize > 0) "${mb(sinkDone)} of ${mb(sinkSize)}" else "${mb(sinkDone)} saved"
                         val name = sinkName
-                        activity.runOnUiThread { ui.downloadState(name, p, sub, false) }
+                        uiPost { ui.downloadState(name, p, sub, false) }
                     }
                     true
-                }.getOrElse { dropLocked(); activity.runOnUiThread { ui.say("Couldn't save the file") }; false }
+                }.getOrElse { dropLocked(); uiPost { ui.say("Couldn't save the file") }; false }
             }
         }
 
@@ -343,15 +355,15 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     sinkUri = null
                     val name = sinkName
                     val done = onBlobDone; onBlobDone = null
-                    activity.runOnUiThread {
+                    uiPost {
                         done?.invoke()
                         ui.downloadState(name, 1f, "Saved to Downloads", true)
-                        main.postDelayed({ if (!isActive) ui.downloadState(null, 0f, "", false) }, 4000)
+                        main.postDelayed({ if (!destroyed && !isActive) ui.downloadState(null, 0f, "", false) }, 4000)
                     }
                 }.onFailure {
                     val done = onBlobDone; onBlobDone = null
                     dropLocked()
-                    activity.runOnUiThread { done?.invoke(); ui.say("Couldn't save the file") }
+                    uiPost { done?.invoke(); ui.say("Couldn't save the file") }
                 }
             }
         }
@@ -364,7 +376,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 dropLocked()
                 val d = onBlobDone; onBlobDone = null; d
             }
-            activity.runOnUiThread { done?.invoke(); ui.downloadState(null, 0f, "", false); ui.say("Download failed") }
+            uiPost { done?.invoke(); ui.downloadState(null, 0f, "", false); ui.say("Download failed") }
         }
     }
 
@@ -395,7 +407,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 if (bytes.size > MAX_DATA_URL_BYTES) error("data url too large")
                 saveBytes(bytes, name, mime)
             }.isSuccess
-            activity.runOnUiThread { ui.say(if (ok) "✓ Saved to Downloads" else "Couldn't save the file") }
+            uiPost { ui.say(if (ok) "✓ Saved to Downloads" else "Couldn't save the file") }
         }
     }
 
@@ -416,7 +428,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             }
         } else {
             if (activity.checkSelfPermission(android.Manifest.permission.WRITE_EXTERNAL_STORAGE) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
-                activity.runOnUiThread { BrowserActivity.ensureStoragePermission(activity) }
+                uiPost { BrowserActivity.ensureStoragePermission(activity) }
                 error("storage permission needed")
             }
             @Suppress("DEPRECATION")

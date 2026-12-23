@@ -668,6 +668,11 @@ class WebAppActivity : Activity(), Downloads.Ui {
                 if (scheme == "intent") Intent.parseUri(uri.toString(), Intent.URI_INTENT_SCHEME)
                 else Intent(Intent.ACTION_VIEW, uri)
             }.getOrNull() ?: return true
+            if (scheme == "intent") {
+                parsed.action = Intent.ACTION_VIEW
+                val dataScheme = parsed.data?.scheme?.lowercase(Locale.US)
+                if (dataScheme != null && dataScheme in WebViewSetup.BLOCKED_NAV_SCHEMES) return true
+            }
             parsed.addCategory(Intent.CATEGORY_BROWSABLE)
             parsed.component = null
             parsed.selector = null
@@ -744,7 +749,12 @@ class WebAppActivity : Activity(), Downloads.Ui {
 
         override fun onRenderProcessGone(view: WebView, detail: android.webkit.RenderProcessGoneDetail): Boolean {
             destroyWebView(view)
-            if (isPopup) { popupWeb = null; closePopup(); return true }
+            if (isPopup) {
+                popupWeb = null
+                popupHost.removeAllViews()
+                popupOverlay.visibility = View.GONE
+                return true
+            }
             val next = createWebView(t, isPopup = false)
             mainWeb = next
             webHost.removeAllViews()
@@ -758,9 +768,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
         override fun onCreateWindow(view: WebView, isDialog: Boolean, isUserGesture: Boolean, resultMsg: Message): Boolean {
             if (!isUserGesture) return false
             val hit = runCatching { view.hitTestResult }.getOrNull()
-            val hitUrl = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE ||
-                hit?.type == WebView.HitTestResult.SRC_IMAGE_ANCHOR_TYPE
-            ) hit.extra else null
+            val hitUrl = if (hit?.type == WebView.HitTestResult.SRC_ANCHOR_TYPE) hit.extra else null
             if (!hitUrl.isNullOrBlank() && Adblock.shouldBlockPopup(hitUrl, t.pageUrl)) {
                 flash("Blocked popup")
                 return false

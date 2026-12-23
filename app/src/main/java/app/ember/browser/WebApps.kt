@@ -146,11 +146,13 @@ object WebApps {
         return origin + path + query
     }
 
-    /** Same-origin prefix match respecting path segment boundaries (`/app` matches `/app/foo`, not `/apple`). */
+    /** Same-origin prefix match respecting normalized path segment boundaries (`/app` matches `/app/foo`, not `/apple` or `/app/../admin`). */
     fun isInScope(candidateUrl: String?, scopeUrl: String): Boolean {
         if (!isSameOrigin(candidateUrl, scopeUrl)) return false
-        val cand = parseUri(candidateUrl) ?: return false
-        val scope = parseUri(scopeUrl) ?: return false
+        val candRaw = parseUri(candidateUrl)?.rawPath.orEmpty()
+        if (candRaw.contains("%2f", ignoreCase = true) || candRaw.contains("%5c", ignoreCase = true) || candRaw.contains("%2e", ignoreCase = true)) return false
+        val cand = parseUri(candidateUrl)?.normalize() ?: return false
+        val scope = parseUri(scopeUrl)?.normalize() ?: return false
         val candPath = cand.rawPath.orEmpty().ifEmpty { "/" }
         var scopePath = scope.rawPath.orEmpty().ifEmpty { "/" }
         if (scopePath == "/") return true

@@ -112,13 +112,17 @@ object Adblock {
         }
         val popupLines = PopupBlocker.extractLines(texts)
         val newPopups = PopupBlocker.compile(popupLines)
-        writeAtomicText(File(dir, POPUPS_FILE), popupLines.joinToString("\n"))
-        popupBlocker = newPopups
-        Log.i(TAG, "popup rules: ${newPopups.ruleCount}")
         val t = System.nanoTime()
         val h = AdblockNative.createFromLists(texts.toTypedArray(), trusted.toBooleanArray())
         texts.clear()
         val ms = (System.nanoTime() - t) / 1_000_000
+        if (h == 0L) {
+            setStatus(if (ready) "Update failed, keeping active engine" else "Failed to build adblock engine")
+            return
+        }
+        writeAtomicText(File(dir, POPUPS_FILE), popupLines.joinToString("\n"))
+        popupBlocker = newPopups
+        Log.i(TAG, "popup rules: ${newPopups.ruleCount}")
         runCatching {
             val bytes = AdblockNative.serialize(h)
             if (bytes != null && bytes.isNotEmpty()) {
