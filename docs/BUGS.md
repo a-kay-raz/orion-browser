@@ -29,6 +29,7 @@ Remove an item once fixed (and update `docs/FEATURES.md` if behavior changes).
 ## Recently Fixed (`v1.0.1`)
 - **`+` droplet infinite wobble / neck re-join loop (`ui/Island.kt`)** — Fixed in `9a767b6` by computing `r2` in `drawNeck()` from the un-wobbled drop scale and adding a one-shot `wobbleFired` latch.
 - **Horizontal stretch on pill/icons when tapping or holding (`ui/Island.kt`)** — Fixed in `9a767b6` by switching `ACTION_DOWN` press scaling from `1.02f / 0.93f` to uniform `0.96f`.
+- **Upward drag from the right `<` chevron swallowed (`ui/Island.kt`)** — Fixed in `v1.0.1` by handing off vertical drags (`abs(dy) > abs(dx) * 0.8f`) from `navTouch` to the pill drag handler while keeping tap, hold, and horizontal Back/Forward swipes intact.
 - **Mid-range scrolling lag (`ui/Island.kt`, `assets/scroll.js`, `assets/cosmetic.js`, `BrowserActivity.kt`)** — Fixed in `9e9e101` (direct `miniFill.p` fill when in `Face.MINI`, rAF-throttled capture-phase `scroll`, debounced `cosmetic.js` with fast `firstAsk`) and `fd1463f` (GPU `translationY` `bottomStrip` slide + single-shot `applyInsets`). Verified on M35 (`SM_M356B`): `1,261` frames, `1.90%` jank, `9 ms` p50 / `17 ms` p95 / `27 ms` p99.
 - **Cookie-banner scroll-lock on sites like `allrecipes.com` (`assets/cosmetic.js`)** — Fixed in `a942030` by replacing `n.__oStyle` with `setProperty()` declaration checks so overwritten inline `overflow`/`position` styles re-apply automatically.
 

@@ -38,7 +38,7 @@ object Changelog {
                 Entry(
                     R.drawable.ic_plus,
                     "Pill & + droplet polish",
-                    "Fixed the + droplet wobble/neck re-join loop on web pages with an un-wobbled radius and one-shot latch, and switched pill tap/hold press scaling to uniform 0.96x so icons never stretch.",
+                    "Fixed the + droplet wobble/neck re-join loop on web pages, switched pill tap/hold press scaling to uniform 0.96x so icons never stretch, and let vertical drags on the right < chevron pull up Wallet / Space fan.",
                 ),
                 Entry(
                     R.drawable.ic_lift_up,
@@ -74,13 +74,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "Biggest update yet", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "Smoothness & fixes", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Spaces, Home screen Web Apps, PDF & Markdown viewers, stronger ad/popup blocking, and YouTube, YT Music & Spotify background play.", 13.5f, col.ink, Kit.MEDIUM, lines = 3).apply {
+            Kit.text(act, "Smoother scrolling on mid-range phones, cookie-banner scroll-lock fix, + droplet & tap-press polish, right-side upward pill drag, and live Lift page above pill toggle.", 13.5f, col.ink, Kit.MEDIUM, lines = 3).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },

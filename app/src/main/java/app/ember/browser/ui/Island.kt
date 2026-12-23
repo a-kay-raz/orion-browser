@@ -1304,21 +1304,36 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 if (navTouch) {
                     if (navHoldFired) return
                     val dx = curX - sx; val dy = curY - sy
-                    if (!moved && hypot(dx, dy) > slop) { moved = true; main.removeCallbacks(navHold) }
-                    val maxDrag = dp(18f)
-                    navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
-                    val wantDir = when {
-                        dx > dp(22f) && canForward -> 1
-                        dx < -dp(22f) && canBack -> -1
-                        else -> 0
+                    if (!moved && hypot(dx, dy) > slop) {
+                        main.removeCallbacks(navHold)
+                        if (abs(dy) > abs(dx) * 0.8f) {
+                            // Vertical drag starting on the right nav chevron: hand off to pill drag
+                            // (Wallet / Space fan / Save) instead of swallowing the upward swipe.
+                            navTouch = false
+                            navCrossedDir = 0
+                            navTile.spring(Spring.SCALE_X, 1f); navTile.spring(Spring.SCALE_Y, 1f)
+                            resetNavChevron()
+                            vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
+                        } else {
+                            moved = true
+                        }
                     }
-                    if (wantDir != navCrossedDir) {
-                        navCrossedDir = wantDir
-                        if (wantDir != 0) Haptics.threshold(navTile)
-                        val rot = if (wantDir > 0) 0f else 180f
-                        navBack.animate().rotation(rot).setDuration(110).start()
+                    if (navTouch) {
+                        val maxDrag = dp(18f)
+                        navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
+                        val wantDir = when {
+                            dx > dp(22f) && canForward -> 1
+                            dx < -dp(22f) && canBack -> -1
+                            else -> 0
+                        }
+                        if (wantDir != navCrossedDir) {
+                            navCrossedDir = wantDir
+                            if (wantDir != 0) Haptics.threshold(navTile)
+                            val rot = if (wantDir > 0) 0f else 180f
+                            navBack.animate().rotation(rot).setDuration(110).start()
+                        }
+                        return
                     }
-                    return
                 }
                 vt?.addMovement(e)
                 val prevFanX = fanLastX
