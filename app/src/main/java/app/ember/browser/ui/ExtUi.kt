@@ -91,7 +91,7 @@ object ExtUi {
             onChanged(live.row.id)
         }
         if (!live.row.sourceUrl.isNullOrBlank()) {
-            s.check("Auto-update", cfg.autoUpdate) { on ->
+            s.check("Auto-update", Extensions.autoUpdateOn(live)) { on ->
                 Extensions.saveConfig(live.row.id, Extensions.config(live.row.id).copy(autoUpdate = on))
             }
         }
@@ -99,7 +99,7 @@ object ExtUi {
         // Site access (Chrome-style): all / specific / on click, plus per-site block.
         val accessLabel = when (cfg.siteAccess) {
             "specific" -> "Specific sites (${cfg.siteHosts.size})"
-            "click" -> "On click only"
+            "click" -> if (live.kind == "webext") "On click only" else "Specific sites (${cfg.siteHosts.size})"
             else -> "All sites it matches"
         }
         s.option("Site access", accessLabel, R.drawable.ic_globe) {
@@ -291,9 +291,13 @@ object ExtUi {
         s.option("All sites it matches", "Runs wherever its rules say", R.drawable.ic_globe,
             selected = cfg.siteAccess == "all") { pick("all") }
         s.option("Specific sites", "Only the sites listed below", R.drawable.ic_lock,
-            selected = cfg.siteAccess == "specific") { pick("specific") }
-        s.option("On click only", "Never runs by itself; popup still opens", R.drawable.ic_eye_off,
-            selected = cfg.siteAccess == "click") { pick("click") }
+            selected = cfg.siteAccess == "specific" || (cfg.siteAccess == "click" && live.kind != "webext")) { pick("specific") }
+        // No popup tap exists for a script/style, so click mode could never
+        // grant it a site; official had no such mode for them either.
+        if (live.kind == "webext") {
+            s.option("On click only", "Never runs by itself; popup still opens", R.drawable.ic_eye_off,
+                selected = cfg.siteAccess == "click") { pick("click") }
+        }
         if (curHost != null && curHost !in cfg.siteHosts) {
             s.option("Add $curHost", "Allow this site in Specific mode", R.drawable.ic_plus) {
                 val c0 = Extensions.config(live.row.id)
@@ -350,7 +354,12 @@ object ExtUi {
                 val res = runCatching {
                     val prev = Extensions.prepareInstall(text, sourceUrl = live.row.sourceUrl,
                         isStyleHint = live.kind == "userstyle")
-                    Extensions.commitInstall(prev, incognito = live.row.incognito)
+                    val done = Extensions.commitInstall(prev, incognito = live.row.incognito)
+                    // An edit is the user's code now: silent auto-update must
+                    // not overwrite it on the next start.
+                    Extensions.saveConfig(done.row.id,
+                        Extensions.config(done.row.id).copy(autoUpdate = false))
+                    done
                 }
                 main.post {
                     if (act.isFinishing || act.isDestroyed) return@post

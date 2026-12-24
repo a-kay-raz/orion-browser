@@ -1006,7 +1006,10 @@ class ExtStoreScreen(
                     (ExtMeta.isUserScriptUrl(url) || pkgUrl ||
                         guessed.endsWith(".user.js", true) || guessed.endsWith(".user.css", true))
                 ) {
-                    if (ExtStoreParser.isAllowedStoreUrl(STORES[idx], url)) {
+                    // Official: any https .user.js/.user.css in the store page
+                    // installs (preview confirm still applies). Packages keep
+                    // the allowlist gate.
+                    if (!pkgUrl || ExtStoreParser.isAllowedStoreUrl(STORES[idx], url)) {
                         (act as? BrowserActivity)?.installExtensionFromStore(url, isPackage = pkgUrl)
                     } else {
                         toast("Blocked untrusted extension link")
@@ -1659,7 +1662,10 @@ class ExtStoreScreen(
             if (!kindOk) false
             else (!item.storeId.isNullOrBlank() && ext.webExt?.storeId == item.storeId) ||
                 (item.installUrl != null && ext.row.sourceUrl == item.installUrl) ||
-                ext.row.sourceUrl == item.pageUrl
+                ext.row.sourceUrl == item.pageUrl ||
+                // Official name fallback for scripts/styles: a local import or
+                // a resolved-URL source still shows Installed on its card.
+                (ext.kind != "webext" && ext.row.name.equals(item.title, ignoreCase = true))
         }
     }
 

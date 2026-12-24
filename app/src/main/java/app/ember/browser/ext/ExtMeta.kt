@@ -299,11 +299,49 @@ object ExtMeta {
         return if (rules.isEmpty()) setOf("*") else rules
     }
 
+    /**
+     * Official userscript @match semantics, verbatim: path+query matched,
+     * port ignored, <all_urls> is http/https only. The wrapper JS (_matchPat)
+     * uses the same rules, so Kotlin origin validation agrees with JS boot.
+     * Chrome matchPattern below stays for WebExtensions only.
+     */
+    fun officialMatchPattern(pattern: String, url: String): Boolean {
+        val p = pattern.trim()
+        if (p == "<all_urls>") return url.startsWith("http://") || url.startsWith("https://")
+        val schemeEnd = p.indexOf("://")
+        if (schemeEnd <= 0) return false
+        val pScheme = p.substring(0, schemeEnd)
+        val rest = p.substring(schemeEnd + 3)
+        val slash = rest.indexOf('/')
+        val pHost = if (slash >= 0) rest.substring(0, slash) else rest
+        val pPath = if (slash >= 0) rest.substring(slash) else "/*"
+        val u = runCatching { URI(url) }.getOrNull() ?: return false
+        val uScheme = u.scheme?.lowercase(Locale.US) ?: return false
+        val uHost = u.host?.lowercase(Locale.US) ?: return false
+        when (pScheme.lowercase(Locale.US)) {
+            "*" -> if (uScheme != "http" && uScheme != "https") return false
+            else -> if (uScheme != pScheme.lowercase(Locale.US)) return false
+        }
+        val lh = pHost.lowercase(Locale.US).substringBefore(':')
+        val hostOk = when {
+            lh == "*" -> true
+            lh.startsWith("*.") -> {
+                val base = lh.substring(2)
+                uHost == base || uHost.endsWith(".$base")
+            }
+            else -> uHost == lh
+        }
+        if (!hostOk) return false
+        val pathPart = u.rawPath?.takeIf { it.isNotEmpty() } ?: "/"
+        val uPath = pathPart + (u.rawQuery?.let { "?$it" } ?: "")
+        return globMatches(pPath, uPath)
+    }
+
     /** Exact URL matching used by both JS match rules and Kotlin origin validation. */
     fun matchesUrl(url: String, matches: List<String>, includes: List<String>, excludes: List<String>, excludeMatches: List<String>): Boolean {
-        val hit = matches.any { matchPattern(it, url) } || includes.any { includePattern(it, url) }
+        val hit = matches.any { officialMatchPattern(it, url) } || includes.any { includePattern(it, url) }
         if (!hit) return false
-        if (excludeMatches.any { matchPattern(it, url) }) return false
+        if (excludeMatches.any { officialMatchPattern(it, url) }) return false
         if (excludes.any { includePattern(it, url) }) return false
         return true
     }

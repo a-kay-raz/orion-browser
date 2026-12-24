@@ -404,7 +404,7 @@ object Extensions {
     /** Silent update check for extensions with auto-update on and a known source. */
     private fun checkAutoUpdates() {
         val due = loadedList.filter {
-            running(it) && !it.row.sourceUrl.isNullOrBlank() && config(it.row.id).autoUpdate
+            running(it) && !it.row.sourceUrl.isNullOrBlank() && autoUpdateOn(it)
         }
         if (due.isEmpty()) return
         rpcIo.execute {
@@ -456,7 +456,7 @@ object Extensions {
         for (r in rows) {
             val sec = processSecrets.getOrPut(r.id) { randomHex(16) }
             // One malformed row must never crash-loop the whole app at start.
-            val ext = runCatching { parseRow(r, sec) }.getOrNull() ?: continue
+            val ext = runCatching { parseRow(r, sec) }.getOrNull() ?: continue // unknown kind: ignored, never deleted (official)
             list += ext
             idMap[r.id] = ext
             secMap[sec] = ext
@@ -653,7 +653,12 @@ object Extensions {
     }
 
     fun config(extId: String): ExtConfig = configCache.getOrPut(extId) {
-        val c = readWxState(extId).optJSONObject("config") ?: return@getOrPut ExtConfig()
+        // Scripts/styles default auto-update OFF (official had none); only
+        // WebExtensions default on. Kind comes from the loaded row, and the
+        // cache is cleared on every reload before any of this is read.
+        val autoDefault = byId[extId]?.kind == "webext"
+        val c = readWxState(extId).optJSONObject("config")
+            ?: return@getOrPut ExtConfig(autoUpdate = autoDefault)
         fun arr(k: String) = c.optJSONArray(k)?.let { a ->
             (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
         }.orEmpty()
@@ -662,8 +667,20 @@ object Extensions {
             siteHosts = arr("siteHosts"), deniedHosts = arr("deniedHosts"),
             pinned = c.optBoolean("pinned", false),
             revokedPerms = arr("revokedPerms"), revokedOrigins = arr("revokedOrigins"),
-            autoUpdate = c.optBoolean("autoUpdate", true),
+            autoUpdate = c.optBoolean("autoUpdate", autoDefault),
         )
+    }
+
+    /**
+     * Auto-update on/off as the user actually chose it. Official had no
+     * userscript auto-update, so for scripts/styles it is OFF unless the
+     * toggle was explicitly turned on (stored key present). WebExtensions
+     * keep the default-on behaviour.
+     */
+    fun autoUpdateOn(ext: LoadedExt): Boolean {
+        if (ext.kind == "webext") return config(ext.row.id).autoUpdate
+        val c = readWxState(ext.row.id).optJSONObject("config") ?: return false
+        return c.has("autoUpdate") && c.optBoolean("autoUpdate", false)
     }
 
     fun saveConfig(extId: String, cfg: ExtConfig) {
@@ -692,7 +709,11 @@ object Extensions {
         if (hostIn(host, cfg.deniedHosts)) return false
         return when (cfg.siteAccess) {
             "specific" -> hostIn(host, cfg.siteHosts)
-            "click" -> clickGrants.any { it.startsWith(ext.row.id + "|") && hostIn(host, listOf(it.substringAfter('|'))) }
+            // "On click" can never fire for a userscript/userstyle (no popup
+            // tap grants it), so a stored click mode means Specific there.
+            "click" -> if (ext.kind == "webext")
+                clickGrants.any { it.startsWith(ext.row.id + "|") && hostIn(host, listOf(it.substringAfter('|'))) }
+            else hostIn(host, cfg.siteHosts)
             else -> true
         }
     }
@@ -702,7 +723,7 @@ object Extensions {
         val cfg = config(ext.row.id)
         if (cfg.siteAccess == "all" && cfg.deniedHosts.isEmpty()) return ""
         val granted = clickGrants.filter { it.startsWith(ext.row.id + "|") }.map { it.substringAfter('|') }
-        val only = if (cfg.siteAccess == "click") granted else cfg.siteHosts
+        val only = if (cfg.siteAccess == "click" && ext.kind == "webext") granted else cfg.siteHosts
         fun arr(l: List<String>) = l.joinToString(",") { JSONObject.quote(it) }
         return "(function(){try{var h=(location.hostname||'').toLowerCase();" +
             "var den=[${arr(cfg.deniedHosts)}],only=[${arr(only)}];" +
@@ -5099,7 +5120,7 @@ object Extensions {
         }
     }
 
-    private fun parseRow(r: ExtRow, secret: String): LoadedExt {
+    private fun parseRow(r: ExtRow, secret: String): LoadedExt? {
         val m = runCatching { JSONObject(r.manifestJson) }.getOrElse { JSONObject() }
         fun strList(key: String): List<String> {
             val a = m.optJSONArray(key) ?: return emptyList()
@@ -5120,7 +5141,14 @@ object Extensions {
             }
         } ?: emptyList()
 
-        val kind = m.optString("kind", r.kind)
+        // Row kind is authoritative (official isSupportedKind): a script/style
+        // row runs as script/style whatever the manifest claims, and an
+        // unknown kind is ignored, never deleted.
+        val kind = when (r.kind) {
+            "userscript", "userstyle", "webext" -> r.kind
+            else -> m.optString("kind", "").takeIf { it in setOf("userscript", "userstyle", "webext") }
+                ?: return null
+        }
         val webExt = if (kind == "webext") WebExtPkg.fromManifestJson(m) else null
         // A WebExtension with no manifest content_scripts (uBO Lite registers
         // them dynamically via scripting) has empty matches; without a fallback
@@ -5476,7 +5504,7 @@ object Extensions {
                     }
 
                     val declared = conn.contentLengthLong
-                    if (declared > MAX_XHR_BYTES) throw SecurityException("Response exceeds 4 MB limit")
+                    if (declared > MAX_XHR_BYTES) throw SecurityException("Response exceeds ${MAX_XHR_BYTES / (1024 * 1024)} MB limit")
                     val stream = if (curMethod == "HEAD") null else (runCatching { conn.inputStream }.getOrNull() ?: conn.errorStream)
                     val bytes = readBounded(stream, MAX_XHR_BYTES)
                     val statusText = conn.responseMessage ?: ""
