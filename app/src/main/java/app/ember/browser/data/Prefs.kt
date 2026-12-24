@@ -199,6 +199,12 @@ object Prefs {
         get() = p.getBoolean("fullscreen", false)
         set(v) { p.edit().putBoolean("fullscreen", v).commit() }
 
+    /** Lift webpage content above the bottom pill by default. A pill position
+     *  the user set in the menu ([pillUp]) always wins over this. */
+    var liftPage: Boolean
+        get() = p.getBoolean("liftPage", true)
+        set(v) { p.edit().putBoolean("liftPage", v).commit() }
+
     /** Quick actions (hold the pill) the user took out of the menu. */
     var hiddenActions: Set<String>
         get() = p.getStringSet("hiddenActions", emptySet())?.toSet() ?: emptySet()

@@ -765,6 +765,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (prev != f) {
             if (prev == Face.FIND) host.islandFindClosed()  // highlights don't outlive the find bar
             stopJellyImmediately()
+            if (f == Face.MINI) miniFill.p = readProgress
             faces[prev]?.let { v ->
                 v.animate().cancel()
                 v.animate().alpha(0f).scaleX(0.96f).scaleY(0.96f).setStartDelay(0).setDuration(110)
@@ -865,6 +866,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var dropWant = 0f
     private var dropWob = 0f
     private var joined = false
+    private var wobbleFired = false
     private val DROP = Spring.prop<Island>("drop", { it.dropT * K }, { v, x -> v.dropT = x / K; v.applyDrop() })
     private val WOB = Spring.prop<Island>("wob", { it.dropWob * K }, { v, x -> v.dropWob = x / K; v.applyDrop() })
     /** Springs stop below a change of ~1 unit: run these 0..1 values ×1000 so they animate. */
@@ -876,18 +878,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val dropIn = Path(); private val cardOut = Path()
     private var overPx = 0f
 
-    /** The snap wobble fires once per emerge. At rest the neck geometry sits
-     *  right at the join/snap boundary (gap 5dp, maxD = r1 + r2 + 2dp), so a
-     *  wobble's own overshoot re-joined the neck and its return re-snapped it,
-     *  restarting the wobble every spring period (~250ms) forever — the plus
-     *  squash-flickered on a still page. Armed only by [emerge]. */
-    private var wobbleArmed = false
-
     private fun updatePlus() {
         val want = if (plusOn(face)) 1f else 0f
         if (want == dropWant) return
         dropWant = want
-        if (want == 0f) wobbleArmed = false
         removeCallbacks(dripWhenPill)
         when {
             want > 0f -> dripWhenPill.run()
@@ -906,7 +900,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
-    private fun emerge() { wobbleArmed = true; spring(DROP, K, 170f, 0.42f) }
+    private fun emerge() {
+        wobbleFired = false
+        spring(DROP, K, 170f, 0.42f)
+    }
 
     /** Landing on a home tab: the + is pulled back in and drips out again. */
     private var homeKey = -1L
@@ -943,6 +940,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun applyDrop() {
         val t = dropT.coerceAtLeast(0f)
         val tl = t.coerceAtMost(1f)
+        if (t < 0.7f) wobbleFired = false
         // room in the row grows with the drop (the pill slides over to share it); overshoot is translation only
         (plus.layoutParams as? LayoutParams)?.let { lp ->
             val m = (dp(PILL_H + plusGap) * tl - dp(PILL_H)).toInt()
@@ -980,7 +978,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         joined = false
         if (plus.visibility != VISIBLE || bubble.visibility == VISIBLE || face.big) { return }
         val r1 = card.height * card.scaleY / 2f
-        val r2 = plus.height * plus.scaleY / 2f
+        val r2 = plus.height * (0.42f + 0.58f * dropT.coerceIn(0f, 1f)) / 2f
         if (r1 <= 0f || r2 <= 0f) return
         val ccx = card.x + card.pivotX + (card.width / 2f - card.pivotX) * card.scaleX
         val cy = card.y + card.pivotY + (card.height / 2f - card.pivotY) * card.scaleY
@@ -990,11 +988,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val d = hypot(x2 - x1, y2 - cy)
         val maxD = r1 + r2 + dp(2f)   // snaps before the drop reaches its rest, so it doesn't re-join while wobbling
         if (d >= maxD || d <= abs(r1 - r2)) {
-            // the neck just snapped on the way out: the freed drop wobbles,
-            // once per emerge — never re-armed by the wobble itself (above)
-            if (was && d >= maxD && dropWant > 0f && wobbleArmed) {
-                wobbleArmed = false
-                if (abs(dropWob) < 0.02f) { Haptics.tick(plus); spring(WOB, 0f, 520f, 0.22f, from = 0.16f * K) }
+            // the neck just snapped on the way out: the freed drop wobbles once per emerge
+            if (was && d >= maxD && dropWant > 0f && !wobbleFired) {
+                wobbleFired = true
+                Haptics.tick(plus)
+                spring(WOB, 0f, 520f, 0.22f, from = 0.16f * K)
             }
             return
         }
@@ -1433,14 +1431,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
                 main.postDelayed(longPress, 430)
                 card.pivotX = card.width / 2f; card.pivotY = card.height / 2f
-                if (Palette.glass) {
-                    // Glass: uniform lift only — the jelly squish fights the Kyant backdrop.
-                    card.spring(Spring.SCALE_X, 1.02f, 340f, 0.72f)
-                    card.spring(Spring.SCALE_Y, 1.02f, 340f, 0.72f)
-                } else {
-                    card.spring(Spring.SCALE_X, 1.02f, 480f, 0.48f)
-                    card.spring(Spring.SCALE_Y, 0.93f, 480f, 0.48f)
-                }
+                card.spring(Spring.SCALE_X, 0.96f, 480f, 0.55f)
+                card.spring(Spring.SCALE_Y, 0.96f, 480f, 0.55f)
                 removeCallbacks(neckFollow); neckFollowTicks = 0; postOnAnimation(neckFollow)
             }
             MotionEvent.ACTION_POINTER_DOWN -> return // Ignore secondary fingers so rawX/rawY never jump.
@@ -1463,21 +1455,36 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 if (navTouch) {
                     if (navHoldFired) return
                     val dx = curX - sx; val dy = curY - sy
-                    if (!moved && hypot(dx, dy) > slop) { moved = true; main.removeCallbacks(navHold) }
-                    val maxDrag = dp(18f)
-                    navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
-                    val wantDir = when {
-                        dx > dp(22f) && canForward -> 1
-                        dx < -dp(22f) && canBack -> -1
-                        else -> 0
+                    if (!moved && hypot(dx, dy) > slop) {
+                        main.removeCallbacks(navHold)
+                        if (abs(dy) > abs(dx) * 0.8f) {
+                            // Vertical drag starting on the right nav chevron: hand off to pill drag
+                            // (Wallet / Space fan / Save) instead of swallowing the upward swipe.
+                            navTouch = false
+                            navCrossedDir = 0
+                            navTile.spring(Spring.SCALE_X, 1f); navTile.spring(Spring.SCALE_Y, 1f)
+                            resetNavChevron()
+                            vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
+                        } else {
+                            moved = true
+                        }
                     }
-                    if (wantDir != navCrossedDir) {
-                        navCrossedDir = wantDir
-                        if (wantDir != 0) Haptics.threshold(navTile)
-                        val rot = if (wantDir > 0) 0f else 180f
-                        navBack.animate().rotation(rot).setDuration(110).start()
+                    if (navTouch) {
+                        val maxDrag = dp(18f)
+                        navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
+                        val wantDir = when {
+                            dx > dp(22f) && canForward -> 1
+                            dx < -dp(22f) && canBack -> -1
+                            else -> 0
+                        }
+                        if (wantDir != navCrossedDir) {
+                            navCrossedDir = wantDir
+                            if (wantDir != 0) Haptics.threshold(navTile)
+                            val rot = if (wantDir > 0) 0f else 180f
+                            navBack.animate().rotation(rot).setDuration(110).start()
+                        }
+                        return
                     }
-                    return
                 }
                 vt?.addMovement(e)
                 val prevFanX = fanLastX
@@ -1959,8 +1966,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     val isReading get() = readingMini
 
+    private var readProgress = 0f
+
     fun setReadProgress(p: Float) {
-        miniFill.animateTo(p.coerceIn(0f, 1f))
+        val clamped = p.coerceIn(0f, 1f)
+        readProgress = clamped
+        if (face != Face.MINI) return
+        if (abs(clamped - miniFill.p) >= 0.004f || clamped == 0f || clamped == 1f) {
+            miniFill.p = clamped
+        }
     }
 
     // Upstream dropped the dead media sub-line; art stays in the API but the

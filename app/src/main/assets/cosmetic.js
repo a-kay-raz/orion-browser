@@ -185,17 +185,19 @@
     if (!t) n.style.setProperty('display', 'none', 'important');
     else if (t === 'remove') n.remove();
     else if (t === 'style') {
-      // dedupe per node, and setProperty per declaration: re-running a pass
-      // neither re-applies nor grows cssText
-      var applied = n.__oStyle || (n.__oStyle = []);
-      if (applied.indexOf(action.arg) === -1) {
-        applied.push(action.arg);
-        action.arg.split(';').forEach(function (d) {
-          var i = d.indexOf(':'); if (i < 0) return;
-          var prop = d.slice(0, i).trim(), val = d.slice(i + 1).trim(), pri = '';
-          if (/!important\s*$/.test(val)) { pri = 'important'; val = val.replace(/!important\s*$/, '').trim(); }
-          try { n.style.setProperty(prop, val, pri); } catch (e) {}
-        });
+      var parts = action.arg.split(';');
+      for (var i = 0; i < parts.length; i++) {
+        var decl = parts[i].trim();
+        var col = decl.indexOf(':');
+        if (col <= 0) continue;
+        var prop = decl.slice(0, col).trim();
+        var raw = decl.slice(col + 1).trim();
+        var imp = /\s*!important\s*$/i.test(raw);
+        var val = imp ? raw.replace(/\s*!important\s*$/i, '').trim() : raw;
+        var prio = imp ? 'important' : '';
+        if (n.style.getPropertyValue(prop) !== val || n.style.getPropertyPriority(prop) !== prio) {
+          n.style.setProperty(prop, val, prio);
+        }
       }
     }
     else if (t === 'remove-attr') action.arg.split('|').forEach(function (a) { n.removeAttribute(a.trim()); });
@@ -211,8 +213,8 @@
     }
   }
   function scheduleProcedural() {
-    // at most every 250 ms while the page keeps changing
-    if (procedural.length && !procTimer) procTimer = setTimeout(runProcedural, Math.max(30, 250 - (Date.now() - procLast)));
+    // at most every 450 ms while the page keeps changing
+    if (procedural.length && !procTimer) procTimer = setTimeout(runProcedural, Math.max(30, 450 - (Date.now() - procLast)));
   }
 
   // ---------------------------------------------------------------- 4. generic class / id rules
@@ -250,7 +252,14 @@
     try { hide(JSON.parse(ab.generic(location.href, JSON.stringify(c), JSON.stringify(d), exceptions))); } catch (e) {}
   }
 
-  function schedule() { if (generic && !timer) timer = setTimeout(ask, 80); }
+  var firstAsk = true;
+  var lastScroll = 0;
+  function schedule() {
+    if (!generic || timer) return;
+    var delay = firstAsk ? 80 : (Date.now() - lastScroll < 180 ? 320 : 220);
+    firstAsk = false;
+    timer = setTimeout(ask, delay);
+  }
 
   var mo = new MutationObserver(function (muts) {
     for (var m = 0; m < muts.length; m++) {
@@ -278,6 +287,7 @@
       mo.observe(document.documentElement, { childList: true });
       return;
     }
+    addEventListener('scroll', function () { lastScroll = Date.now(); }, { capture: true, passive: true });
     var opts = { childList: true, subtree: true };
     if (generic) { opts.attributes = true; opts.attributeFilter = ['class', 'id']; }
     mo.observe(document.documentElement, opts);

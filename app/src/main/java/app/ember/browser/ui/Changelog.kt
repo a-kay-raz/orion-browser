@@ -18,46 +18,31 @@ object Changelog {
     private data class Entry(val icon: Int, val title: String, val desc: String)
     private data class Section(val label: String, val entries: List<Entry>)
 
-    private const val SINCE = "v0.9.16"
+    private const val SINCE = "v1.0.0"
 
     private val sections = listOf(
         Section(
-            "HIGHLIGHTS",
-            listOf(
-                Entry(
-                    R.drawable.ic_tabs,
-                    "Spaces (workspaces)",
-                    "Organize tabs into named, color-accented Spaces with a locked OSIRIS default, optional isolated ProfileStore sessions, a Space filter in History, and a pull-through Space fan (plus a + orb to create your first Space).",
-                ),
-                Entry(
-                    R.drawable.ic_globe,
-                    "Add apps to Home screen (PWAs)",
-                    "Install https:// sites as standalone apps with manifest parsing, branded splash overlay, offline cache fallback, adaptive icons, separate Recents cards, Space-bound sessions, OAuth popups, Find in page, and Settings → Web apps.",
-                ),
-                Entry(
-                    R.drawable.ic_reader,
-                    "Built-in PDF & Markdown viewers",
-                    "Open PDFs inline with lazy PdfRenderer zoom, go-to-page, and Android 15+ text search (pull-to-refresh disabled), and read .md files with a strict CSP and Black, White, or Paper theme parity — including from Android Open with.",
-                ),
-                Entry(
-                    R.drawable.ic_shield,
-                    "Stronger adblock & popup blocking",
-                    "New ${'$'}popup rule matcher (~2,892 EasyList, uBO & AdGuard rules), lookahead-free uBO regex fallback (~109 rules), cross-site extensionless script blocking, Referer-aware ${'$'}third-party, 403 aborts, and click-hijack recovery.",
-                ),
-                Entry(
-                    R.drawable.ic_play,
-                    "YouTube, YT Music & Spotify in background",
-                    "Keep playing with the screen off or in other apps — wake-locked background audio, lock-screen artwork and seekbar for all media, muted-autoplay filtering, and smarter audio-vs-video Picture-in-Picture.",
-                ),
-            ),
-        ),
-        Section(
-            "EXPERIENCE & POLISH",
+            "FIXES & PERFORMANCE",
             listOf(
                 Entry(
                     R.drawable.ic_sparkles,
-                    "Gesture Guide & jelly pill",
-                    "Versioned animated spotlight tour anchored to the real pill (replay in Settings), GPU jelly pill drag, single dual-function nav chevron, ↙ suggestion insert arrow, debounced suggestions, and deferred color cross-fades.",
+                    "Smoother scrolling on every phone",
+                    "GPU translationY bottom-strip slide with a single WebView resize, direct read-progress fill (no per-pixel ValueAnimator churn), rAF-throttled scroll checks, and lighter cosmetic filtering cadence mid-scroll.",
+                ),
+                Entry(
+                    R.drawable.ic_shield,
+                    "Cookie-banner scroll-lock fix",
+                    "Cosmetic :style() rules now re-apply via setProperty() whenever a site script overwrites inline overflow/position styles, preventing pages like allrecipes.com from getting stuck at the top.",
+                ),
+                Entry(
+                    R.drawable.ic_plus,
+                    "Pill & + droplet polish",
+                    "Fixed the + droplet wobble/neck re-join loop on web pages, switched pill tap/hold press scaling to uniform 0.96x so icons never stretch, and let vertical drags on the right < chevron pull up Wallet / Space fan.",
+                ),
+                Entry(
+                    R.drawable.ic_lift_up,
+                    "Lift page above pill toggle",
+                    "Added a global Lift page above pill switch in Settings that applies live while still respecting the pill position you set in the menu.",
                 ),
                 Entry(
                     R.drawable.ic_phone,
@@ -73,11 +58,6 @@ object Changelog {
                     R.drawable.ic_extensions,
                     "Safer extension & userscript runtime",
                     "Userscripts (.user.js), userstyles (.user.css), and WebExtensions stay available behind the Enable extensions switch, plus null-prototype RPC payloads and strict JSON storage validation.",
-                ),
-                Entry(
-                    R.drawable.ic_lock,
-                    "Hardened redirects, SSL & intents",
-                    "Redirect-safe bounded fetchers, cert-pinned SSL bypasses, normalized PWA scope matching, clamped intent:// actions and fallbacks, per-permission grants, and strict Markdown CSP.",
                 ),
                 Entry(
                     R.drawable.ic_settings,
@@ -117,13 +97,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "Biggest update yet", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "Smoothness & fixes", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Spaces, Home screen Web Apps, PDF & Markdown viewers, stronger ad/popup blocking, and YouTube, YT Music & Spotify background play.", 13.5f, col.ink, Kit.MEDIUM, lines = 3).apply {
+            Kit.text(act, "Smoother scrolling on mid-range phones, cookie-banner scroll-lock fix, + droplet & tap-press polish, right-side upward pill drag, and live Lift page above pill toggle.", 13.5f, col.ink, Kit.MEDIUM, lines = 3).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },
