@@ -394,6 +394,15 @@ object ExtMeta {
         if (ownVirtualOrigin != null && originStr.equals(ownVirtualOrigin, ignoreCase = true)) {
             return true
         }
+        // SPA route change: the content script was injected legitimately and
+        // the origin never changed, only the path left the match pattern.
+        // Chrome keeps its RPC alive; cutting it here killed sendMessage on
+        // every SPA navigation outside the matched path.
+        if (op != "hello" && storedPageUrl != null &&
+            (storedOrigin == null || sameOrigin(originStr, storedOrigin)) &&
+            sameOrigin(originStr, storedPageUrl) &&
+            matchesUrl(storedPageUrl, matches, includes, excludes, excludeMatches)
+        ) return true
         val envPage = pageUrl?.takeIf { sameOrigin(originStr, it) }
         val checkUrl = when {
             op == "hello" -> (envPage ?: argsUrl?.takeIf { sameOrigin(originStr, it) }) ?: "$originStr/"

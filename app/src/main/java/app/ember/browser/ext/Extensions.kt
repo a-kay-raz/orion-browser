@@ -245,6 +245,13 @@ object Extensions {
     /** Recent DNR matches for getMatchedRules: extId -> JSON entries, newest last. */
     private val dnrMatched = ConcurrentHashMap<String, MutableList<JSONObject>>()
     private val bgStartupFired = ConcurrentHashMap.newKeySet<String>()
+    /** Pushes queued for a sleeping background, delivered in order on its next hello. */
+    private val bgWakeQueue = ConcurrentHashMap<String, ArrayDeque<String>>()
+    /** Push names the background last reported listeners for (persisted in wx-state
+     *  "wakeEvents"); absent = never reported, so wake on anything (Chrome wakes a
+     *  service worker only for events it listens to — without this every tab event
+     *  would keep every background awake). */
+    private val wakeInterests = ConcurrentHashMap<String, Set<String>>()
     /** Extensions with an onInstalled delivery in flight (not yet written to wx-state). */
     private val wxInstalledPending = ConcurrentHashMap.newKeySet<String>()
     private val wxStateLock = Any()
@@ -760,8 +767,21 @@ object Extensions {
     }
 
     private fun recordDnrMatch(extId: String, ruleId: Int, rulesetId: String, tabId: Long) {
-        val perms = byId[extId]?.webExt?.permissions.orEmpty()
+        val ext = byId[extId] ?: return
+        val perms = ext.webExt?.permissions.orEmpty()
         if ("declarativeNetRequestFeedback" !in perms) return
+        // onRuleMatchedDebug: only delivered/woken for a known listener
+        // (pushToExtContexts interest gate), never a per-request wake storm.
+        if (wakeInterests[extId]?.contains("wx.dnr.matched") == true ||
+            proxies[extId]?.values?.any { it.tabId < 0L } == true
+        ) {
+            pushToExtContexts(
+                ext, JSONObject().put("push", "wx.dnr.matched")
+                    .put("info", JSONObject()
+                        .put("rule", JSONObject().put("ruleId", ruleId).put("rulesetId", rulesetId))
+                        .put("request", JSONObject().put("tabId", tabId))),
+            )
+        }
         val list = dnrMatched.getOrPut(extId) { java.util.Collections.synchronizedList(ArrayList()) }
         synchronized(list) {
             list += JSONObject()
@@ -1089,9 +1109,43 @@ object Extensions {
         val targets = proxies[ext.row.id]?.values
             ?.filter { it.tabId < 0L && (!it.incognito || ext.row.incognito) }
             ?.map { it.proxy }.orEmpty()
-        if (targets.isEmpty()) return
         val msg = payload.toString()
-        main.post { targets.forEach { runCatching { it.postMessage(msg) } } }
+        if (targets.isNotEmpty()) {
+            if (proxies[ext.row.id]?.values?.any { it.tabId == ExtMeta.BG_HOST_TAB_ID } == true) {
+                WebExtBgHost.touch(ext.row.id)
+            }
+            main.post { targets.forEach { runCatching { it.postMessage(msg) } } }
+            return
+        }
+        // Sleeping background: Chrome wakes the worker for events it listens
+        // to. Queue the push (order kept) and wake; the queue flushes on the
+        // background's hello, and the shim buffers until listeners register.
+        if (ext.kind != "webext" || ext.webExt?.background == null || !running(ext)) return
+        val push = payload.optString("push")
+        val interests = wakeInterests[ext.row.id] ?: run {
+            val arr = readWxState(ext.row.id).optJSONArray("wakeEvents")
+            if (arr == null) null else (0 until arr.length()).map { arr.optString(it) }.toSet()
+                .also { wakeInterests[ext.row.id] = it }
+        }
+        // DNR matched-debug fires per request: only a known listener wakes for it.
+        if (interests == null && push == "wx.dnr.matched") return
+        if (interests != null && push !in interests) return
+        val q = bgWakeQueue.getOrPut(ext.row.id) { ArrayDeque() }
+        synchronized(q) {
+            while (q.size >= 32) q.removeFirst()
+            q.addLast(msg)
+        }
+        WebExtBgHost.ensureStarted(ext)
+    }
+
+    /** Deliver pushes queued while the background slept, oldest first. */
+    private fun flushBgWakeQueue(extId: String, target: JavaScriptReplyProxy) {
+        val q = bgWakeQueue[extId] ?: return
+        val msgs = synchronized(q) {
+            val out = q.toList(); q.clear(); out
+        }
+        if (msgs.isEmpty()) return
+        main.post { msgs.forEach { runCatching { target.postMessage(it) } } }
     }
 
     private fun tabJsonFor(tab: Tab, ext: LoadedExt): JSONObject {
@@ -1216,7 +1270,7 @@ object Extensions {
 
     fun invokeContextMenu(item: CtxMenuItem, info: JSONObject, tab: JSONObject) {
         val ext = byId[item.extId]?.takeIf { running(it) } ?: return
-        WebExtBgHost.ensureStarted(ext)
+        WebExtBgHost.ensureStarted(ext, force = true) // user tap revives a crash-capped host
         rpcIo.execute {
             awaitBgProxy(ext, 2_500L)
             pushToExtContexts(
@@ -3172,6 +3226,8 @@ object Extensions {
         WebExtBgHost.closeOffscreen(id)
         bgStartupFired.remove(id)
         wxInstalledPending.remove(id)
+        bgWakeQueue.remove(id)
+        wakeInterests.remove(id)
         menus.values.forEach { list -> synchronized(list) { list.removeAll { it.extId == id } } }
         File(extRoot, id).deleteRecursively()
         reloadFromDb()
@@ -3583,6 +3639,7 @@ object Extensions {
     fun fireActionClicked(ext: LoadedExt, tab: Tab?) {
         if (ext.kind != "webext" || !running(ext)) return
         grantClickAccess(ext, tab?.host)
+        WebExtBgHost.ensureStarted(ext, force = true) // user tap revives a crash-capped host
         rpcIo.execute {
             awaitBgProxy(ext)
             pushToExtContexts(
@@ -4010,6 +4067,7 @@ object Extensions {
                 )
                 if (tabId == ExtMeta.BG_HOST_TAB_ID) {
                     notifyBgProxyReady()
+                    flushBgWakeQueue(ext.row.id, replyProxy)
                     if (ext.kind == "webext") {
                         // Module background scripts register listeners async after the shim's
                         // hello, so deliver lifecycle events with a short delay.
@@ -4073,6 +4131,15 @@ object Extensions {
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))
                 }
             }
+
+            "wx.wake.interests" -> if (ext.kind == "webext" && tabId == ExtMeta.BG_HOST_TAB_ID) {
+                val arr = args.optJSONArray("events")
+                val events = if (arr == null) emptySet()
+                    else (0 until arr.length()).map { arr.optString(it) }.filter { it.isNotEmpty() }.toSet()
+                wakeInterests[ext.row.id] = events
+                updateWxState(ext.row.id) { it.put("wakeEvents", JSONArray(events.toList())) }
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Background only")
 
             "storage.get" -> if (hasAnyGrant(ext, "GM_getValue", "GM.getValue")) {
                 val k = args.optString("key")

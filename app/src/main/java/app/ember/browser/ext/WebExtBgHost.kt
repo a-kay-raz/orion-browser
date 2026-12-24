@@ -52,18 +52,39 @@ object WebExtBgHost {
         appCtx = context.applicationContext
     }
 
-    /** Ensure the background host for [ext] is running (no-op if no background declared). */
-    fun ensureStarted(ext: Extensions.LoadedExt) {
+    private var startsInFlight = 0
+
+    /**
+     * Ensure the background host for [ext] is running (no-op if no background
+     * declared). [force] = a user tap (toolbar/context menu): it revives a
+     * host that hit the crash cap, so the extension is never dead until the
+     * app restarts just because its background crashed a few times.
+     */
+    fun ensureStarted(ext: Extensions.LoadedExt, force: Boolean = false) {
         val m = ext.webExt ?: return
         val bg = m.background ?: return
         if (!Extensions.running(ext)) return
+        if (force) crashCounts.remove(ext.row.id)
         if ((crashCounts[ext.row.id] ?: 0) > MAX_CRASH_RETRIES) return
         if (hosts.containsKey(ext.row.id)) {
             touch(ext.row.id)
             return
         }
         val ctx = appCtx ?: return
-        main.post { startOnMain(ctx, ext, bg) }
+        // Stagger simultaneous wakes (one tab event can wake many extensions):
+        // starting every hidden WebView in the same frame froze the UI.
+        val slot = synchronized(this) { startsInFlight++ }
+        main.postDelayed({
+            synchronized(this) { startsInFlight-- }
+            startOnMain(ctx, ext, bg)
+        }, (slot.coerceAtMost(8) * 150L))
+    }
+
+    /** Memory pressure: sleep every non-persistent background now (wake queue keeps events). */
+    fun trimMemory() {
+        for ((id, entry) in hosts.entries.toList()) {
+            if (!entry.persistent) stop(id)
+        }
     }
 
     /** Reset the 5-minute idle sleep timer for [extId]. */

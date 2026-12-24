@@ -229,6 +229,7 @@ object WebExtShim {
   // background script's imports are async, so hello reaches the host before
   // onMessage/onAlarm/etc. exist and the push used to vanish.
   function _makeEvent(buffered, onExpire, fireImpl) {
+    let buf = !!buffered;
     const ls = new Set();
     const queue = [];
     const ev = {
@@ -236,7 +237,7 @@ object WebExtShim {
         if (typeof fn !== 'function') return;
         const first = ls.size === 0;
         ls.add(fn);
-        if (buffered && first && queue.length) {
+        if (buf && first && queue.length) {
           const pending = queue.splice(0, queue.length);
           for (const item of pending) {
             if (item.timer) clearTimeout(item.timer);
@@ -247,8 +248,9 @@ object WebExtShim {
       removeListener(fn) { ls.delete(fn); },
       hasListener(fn) { return ls.has(fn); },
       hasListeners() { return ls.size > 0; },
+      _buffer() { buf = true; },
       _fire(...args) {
-        if (buffered && ls.size === 0) {
+        if (buf && ls.size === 0) {
           if (queue.length >= 16) {
             const dropped = queue.shift();
             if (dropped.timer) clearTimeout(dropped.timer);
@@ -2481,6 +2483,65 @@ object WebExtShim {
     }
   };
 
+  // Wake interests: the host wakes a sleeping background only for pushes it
+  // listens to (Chrome service-worker behaviour). Report the listener set
+  // whenever it changes; also buffer these events until the first listener
+  // registers, so a queued wake push delivered at hello is never lost while
+  // module imports are still running.
+  if (_CTX === 'background') {
+    const _wakeMap = {
+      'wx.tabs.created': _tabs.onCreated, 'wx.tabs.removed': _tabs.onRemoved,
+      'wx.tabs.updated': _tabs.onUpdated, 'wx.tabs.activated': _tabs.onActivated,
+      'wx.tabs.moved': _tabs.onMoved, 'wx.tabs.zoomChange': _tabs.onZoomChange,
+      'wx.windows.created': _windows.onCreated, 'wx.windows.removed': _windows.onRemoved,
+      'wx.windows.focusChanged': _windows.onFocusChanged,
+      'wx.webNavigation.beforeNavigate': _webNavigation.onBeforeNavigate,
+      'wx.webNavigation.committed': _webNavigation.onCommitted,
+      'wx.webNavigation.domContentLoaded': _webNavigation.onDOMContentLoaded,
+      'wx.webNavigation.completed': _webNavigation.onCompleted,
+      'wx.webNavigation.error': _webNavigation.onErrorOccurred,
+      'wx.webNavigation.historyStateUpdated': _webNavigation.onHistoryStateUpdated,
+      'wx.webNavigation.referenceFragmentUpdated': _webNavigation.onReferenceFragmentUpdated,
+      'wx.webNavigation.createdNavigationTarget': _webNavigation.onCreatedNavigationTarget,
+      'wx.storage.changed': _onStorageChanged,
+      'wx.permissions.added': _permissions.onAdded,
+      'wx.permissions.removed': _permissions.onRemoved,
+      'wx.alarms.fire': _onAlarm,
+      'wx.contextMenus.clicked': _contextMenus.onClicked,
+      'wx.commands.command': _commands.onCommand,
+      'wx.cookies.changed': _cookies.onChanged,
+      'wx.downloads.created': _downloads.onCreated,
+      'wx.downloads.changed': _downloads.onChanged,
+      'wx.downloads.erased': _downloads.onErased,
+      'wx.notifications.clicked': _notifications.onClicked,
+      'wx.notifications.closed': _notifications.onClosed,
+      'wx.notifications.buttonClicked': _notifications.onButtonClicked,
+      'wx.action.clicked': _action.onClicked,
+      'wx.action.userSettingsChanged': _actionUserSettingsChanged,
+      'wx.sidePanel.opened': _sidePanel.onOpened,
+      'wx.sidePanel.closed': _sidePanel.onClosed,
+      'wx.dnr.matched': _dnr.onRuleMatchedDebug
+    };
+    let _wakeTimer = null;
+    const _reportWake = () => {
+      if (_wakeTimer) clearTimeout(_wakeTimer);
+      _wakeTimer = setTimeout(() => {
+        const events = Object.keys(_wakeMap).filter(k => _wakeMap[k].hasListeners());
+        _rpc('wx.wake.interests', { events }).catch(() => {});
+      }, 250);
+    };
+    for (const ev of Object.values(_wakeMap)) {
+      if (!ev || typeof ev.addListener !== 'function') continue;
+      if (ev._buffer) ev._buffer();
+      const add = ev.addListener.bind(ev);
+      const rem = ev.removeListener.bind(ev);
+      ev.addListener = (fn) => { add(fn); _reportWake(); };
+      ev.removeListener = (fn) => { rem(fn); _reportWake(); };
+    }
+    // Learn the empty set too, after module imports have had time to run.
+    setTimeout(_reportWake, 5000);
+  }
+
   _B.onmessage = function(ev) {
     let m;
     try { m = JSON.parse(ev.data); } catch(_) { return; }
@@ -3293,8 +3354,21 @@ object WebExtShim {
           .then(() => null, () => null)
       };
     }
+    const _swNo = (name) => () => Promise.reject(
+      new Error(name + ' is not supported on this browser (no real service worker)'));
     if (typeof globalThis.registration === 'undefined') {
       globalThis.registration = {
+        pushManager: {
+          subscribe: _swNo('pushManager.subscribe'),
+          getSubscription: () => Promise.resolve(null),
+          permissionState: () => Promise.resolve('denied')
+        },
+        sync: { register: _swNo('sync.register'), getTags: () => Promise.resolve([]) },
+        periodicSync: {
+          register: _swNo('periodicSync.register'),
+          getTags: () => Promise.resolve([]),
+          unregister: () => Promise.resolve()
+        },
         scope: _ORIGIN + '/',
         active: { state: 'activated', scriptURL: location.href },
         installing: null, waiting: null,
@@ -3310,10 +3384,26 @@ object WebExtShim {
         }
       };
     }
+    // fetch/push/sync listeners can register but can never fire here: there
+    // is no real service worker intercepting page network. Say so once in
+    // the console instead of silently pretending.
+    const _origAdd2 = globalThis.addEventListener;
+    globalThis.addEventListener = function(type, fn, opts) {
+      if (type === 'fetch' || type === 'push' || type === 'sync' || type === 'periodicsync') {
+        try { console.warn('[Orion] service worker ' + type + ' events are not supported'); } catch (_) {}
+        return;
+      }
+      return _origAdd2(type, fn, opts);
+    };
     let _swFired = false;
     const _fireSw = () => {
       if (_swFired) return;
       _swFired = true;
+      // Chrome fires install once per version, not on every wake. The
+      // background page origin storage persists across sleeps.
+      let _swInstalledFor = '';
+      try { _swInstalledFor = localStorage.getItem('__osirisSwInstalled') || ''; } catch (_) {}
+      const _swVersion = String((_MANIFEST && _MANIFEST.version) || '');
       const fire = (type) => {
         const waits = [];
         const ev = {
@@ -3324,7 +3414,14 @@ object WebExtShim {
         for (const fn of _swListeners[type]) { try { fn(ev); } catch (_) {} }
         return Promise.all(waits);
       };
-      fire('install').then(() => fire('activate'));
+      if (_swInstalledFor === _swVersion && _swVersion) {
+        fire('activate');
+      } else {
+        fire('install').then(() => {
+          try { localStorage.setItem('__osirisSwInstalled', _swVersion); } catch (_) {}
+          return fire('activate');
+        });
+      }
     };
     if (document.readyState === 'complete') setTimeout(_fireSw, 0);
     else _origAdd('load', () => setTimeout(_fireSw, 0), { once: true });

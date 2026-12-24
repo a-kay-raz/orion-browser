@@ -642,6 +642,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             // on screen, but the phone is short of memory (UI_HIDDEN = just left the screen: nothing to do)
             TRIM_MEMORY_RUNNING_LOW, TRIM_MEMORY_RUNNING_CRITICAL -> sleepTabs(keep = 2)
         }
+        // Sleeping extension backgrounds free their WebView too; queued wake
+        // events survive and the next event/tap restarts them.
+        app.ember.browser.ext.WebExtBgHost.trimMemory()
     }
 
     override fun onPause() {
