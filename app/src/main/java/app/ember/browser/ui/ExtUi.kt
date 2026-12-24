@@ -254,10 +254,8 @@ object ExtUi {
         }
         addInfoRow(act, s, R.drawable.ic_info, s.col.soft, metaLines.joinToString("\n"))
 
-        if (!live.row.sourceUrl.isNullOrBlank()) {
-            s.option("Check for update", "Fetch the latest version from its source", R.drawable.ic_refresh) {
-                checkUpdate(act, live, onChanged)
-            }
+        s.option("Check for update", "Fetch the latest version from its source", R.drawable.ic_refresh) {
+            checkUpdate(act, live, onChanged)
         }
         s.option("Clear data", "Saved storage and settings the extension made", R.drawable.ic_trash) {
             Sheet(act, "Clear data for ${live.row.name}?", "Its saved storage is deleted. The extension and your settings stay.")
@@ -376,22 +374,46 @@ object ExtUi {
         live: Extensions.LoadedExt,
         onChanged: (reloadExtId: String?) -> Unit,
     ) {
-        val url = live.row.sourceUrl?.takeIf { it.isNotBlank() } ?: return
         val onError: (String) -> Unit = { showErrorSheet(act, "Update failed", it) }
         val onInstalled: (Extensions.LoadedExt) -> Unit = { onChanged(it.row.id) }
-        if (live.kind == "webext" || WebExtPkg.isPackageName(url)) {
-            // AMO source URLs point at one versioned .xpi forever; resolve the
-            // current file by guid first or "check for update" never updates.
-            io.execute {
-                val resolved = runCatching { Extensions.resolvePackageUpdateUrl(live) }
-                    .getOrNull()?.takeIf { it.isNotBlank() } ?: url
-                main.post {
-                    if (act.isFinishing || act.isDestroyed) return@post
-                    installPackageFromUrl(act, io, main, resolved, storeId = live.webExt?.storeId, onError, onInstalled)
+        io.execute {
+            val result = runCatching { Extensions.checkForUpdate(live) }
+                .getOrElse { Extensions.UpdateCheck.Failed(it.message ?: "Update check failed") }
+            main.post {
+                if (act.isFinishing || act.isDestroyed) {
+                    (result as? Extensions.UpdateCheck.PackageAvailable)
+                        ?.let { Extensions.discardPackagePreview(it.preview) }
+                    return@post
+                }
+                when (result) {
+                    is Extensions.UpdateCheck.UpToDate -> {
+                        val s = Sheet(act, "Up to date", live.row.name)
+                        addInfoRow(act, s, R.drawable.ic_check, s.col.accent,
+                            "v${result.version} is the latest version from its source.")
+                        s.buttons(null, "Got it") {}
+                        s.show()
+                    }
+                    is Extensions.UpdateCheck.NoSource ->
+                        showErrorSheet(act, "No update source",
+                            "This extension was installed from a file, so there is no source to check. Install a newer package over it to update.")
+                    is Extensions.UpdateCheck.Failed -> onError(result.message)
+                    is Extensions.UpdateCheck.PackageAvailable ->
+                        openPackagePreview(act, result.preview, io, main, onError, onInstalled)
+                    is Extensions.UpdateCheck.ScriptAvailable ->
+                        openInstallPreview(act, result.preview) { allowIncog ->
+                            io.execute {
+                                val saved = runCatching {
+                                    Extensions.commitInstall(result.preview, incognito = allowIncog)
+                                }
+                                main.post {
+                                    if (act.isFinishing || act.isDestroyed) return@post
+                                    saved.onFailure { onError("Update failed: ${it.message ?: "error"}") }
+                                        .onSuccess { ext -> onInstalled(ext) }
+                                }
+                            }
+                        }
                 }
             }
-        } else {
-            installFromUrl(act, io, main, url, onError, onInstalled)
         }
     }
 

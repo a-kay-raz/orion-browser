@@ -424,37 +424,165 @@ object Extensions {
         checkAutoUpdates()
     }
 
-    /** Silent update check for extensions with auto-update on and a known source. */
+    /** Outcome of one update check; the caller decides silent vs shown. */
+    sealed interface UpdateCheck {
+        /** Source has nothing newer than [version] (the installed one). */
+        data class UpToDate(val version: String) : UpdateCheck
+        /** Newer package staged; commit or discard the preview. */
+        data class PackageAvailable(val preview: PackageInstallPreview, val version: String) : UpdateCheck
+        /** Newer script/style prepared; commit it or drop it. */
+        data class ScriptAvailable(val preview: InstallPreview, val version: String) : UpdateCheck
+        /** No source URL was recorded at install time. */
+        object NoSource : UpdateCheck
+        /** Network/source/identity failure — never reported as "latest". */
+        data class Failed(val message: String) : UpdateCheck
+    }
+
+    /**
+     * Numeric-aware version order: "1.10" > "1.9", "2026.1218.1630" works,
+     * missing segments count as 0, non-numeric segments compare as text.
+     * Plain string compare called 1.9 newer than 1.10 and let a downgrade
+     * install silently because the old check was only `!=`.
+     */
+    fun compareVersions(a: String, b: String): Int {
+        fun parts(v: String) = v.trim().trimStart('v', 'V')
+            .split('.', '-', '_', '+').filter { it.isNotEmpty() }
+        val pa = parts(a); val pb = parts(b)
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val x = pa.getOrElse(i) { "0" }; val y = pb.getOrElse(i) { "0" }
+            val xn = x.toLongOrNull(); val yn = y.toLongOrNull()
+            val c = if (xn != null && yn != null) xn.compareTo(yn)
+                else x.compareTo(y, ignoreCase = true)
+            if (c != 0) return c
+        }
+        return 0
+    }
+
+    private const val AUTO_UPDATE_INTERVAL_MS = 6L * 60 * 60 * 1000
+
+    /**
+     * Silent auto-update: only running extensions with the toggle on, at
+     * most once per [AUTO_UPDATE_INTERVAL_MS] each (stamp in wx-state, so
+     * a failing source cannot download-storm every app start). One
+     * extension failing never stops the rest. Manual "Check for update"
+     * ignores the throttle.
+     */
     private fun checkAutoUpdates() {
+        val now = System.currentTimeMillis()
         val due = loadedList.filter {
-            running(it) && !it.row.sourceUrl.isNullOrBlank() && autoUpdateOn(it)
+            running(it) && !it.row.sourceUrl.isNullOrBlank() && autoUpdateOn(it) &&
+                now - readWxState(it.row.id).optLong("lastUpdateCheck", 0L) >= AUTO_UPDATE_INTERVAL_MS
         }
         if (due.isEmpty()) return
         rpcIo.execute {
             for (ext in due) {
                 runCatching {
-                    val url = if (ext.kind == "webext") resolvePackageUpdateUrl(ext)
-                        else ext.row.sourceUrl
-                    if (url.isNullOrBlank()) return@runCatching
-                    if (ext.kind == "webext" || WebExtPkg.isPackageName(url)) {
-                        val prev = preparePackageInstall(fetchPackageBytes(url), url, ext.webExt?.storeId)
-                        val acc = prev.result as? WebExtPkg.ParseResult.Accepted
-                        if (acc != null && acc.manifest.version.isNotBlank() &&
-                            acc.manifest.version != ext.row.version) {
-                            commitPackageInstall(prev, incognito = ext.row.incognito)
-                            main.post { onAutoUpdated?.invoke(ext.row.id) }
-                        } else discardPackagePreview(prev)
-                    } else {
-                        val (text, isStyle) = fetchInstallText(url)
-                        val prev = prepareInstall(text, url, isStyle)
-                        if (prev.meta.version.isNotBlank() && prev.meta.version != ext.row.version) {
-                            commitInstall(prev, incognito = ext.row.incognito)
-                            main.post { onAutoUpdated?.invoke(ext.row.id) }
+                    // Re-check at run time: master/enabled/toggle may have
+                    // flipped while earlier extensions were downloading.
+                    val live = byId[ext.row.id] ?: return@runCatching
+                    if (!running(live) || !autoUpdateOn(live)) return@runCatching
+                    updateWxState(live.row.id) { it.put("lastUpdateCheck", System.currentTimeMillis()) }
+                    when (val r = checkForUpdate(live)) {
+                        is UpdateCheck.PackageAvailable -> {
+                            commitPackageInstall(r.preview, incognito = live.row.incognito)
+                            main.post { onAutoUpdated?.invoke(live.row.id) }
                         }
+                        is UpdateCheck.ScriptAvailable -> {
+                            commitInstall(r.preview, incognito = live.row.incognito)
+                            main.post { onAutoUpdated?.invoke(live.row.id) }
+                        }
+                        else -> Unit // up to date / no source / failed: stay silent
                     }
                 }
             }
         }
+    }
+
+    /**
+     * Blocking update check against the recorded source. Downloads the
+     * package only when a cheap probe cannot rule an update out (AMO API
+     * version, script metadata), never accepts a downgrade, and refuses a
+     * package whose identity is a different extension. Call off main.
+     */
+    fun checkForUpdate(ext: LoadedExt): UpdateCheck {
+        val source = ext.row.sourceUrl?.takeIf { it.isNotBlank() } ?: return UpdateCheck.NoSource
+        return try {
+            if (ext.kind == "webext" || WebExtPkg.isPackageName(source)) {
+                checkPackageUpdate(ext, source)
+            } else {
+                checkScriptUpdate(ext, source)
+            }
+        } catch (t: Throwable) {
+            UpdateCheck.Failed(t.message ?: "Update check failed")
+        }
+    }
+
+    private fun checkPackageUpdate(ext: LoadedExt, source: String): UpdateCheck {
+        var url = source
+        val storeId = ext.webExt?.storeId.orEmpty()
+        if (storeId.startsWith("amo:")) {
+            // AMO installs remember one versioned .xpi URL forever; the API
+            // by guid gives the current version AND file, so an up-to-date
+            // extension costs one small JSON fetch, not the whole package.
+            val guid = storeId.removePrefix("amo:")
+            if (guid.isNotBlank()) {
+                val api = "https://addons.mozilla.org/api/v5/addons/addon/" +
+                    java.net.URLEncoder.encode(guid, "UTF-8") + "/"
+                val json = fetchVerifiedHttps(api, 2 * 1024 * 1024, null).toString(Charsets.UTF_8)
+                val root = WebExtPkg.MiniJson.parse(json) as? Map<*, *>
+                val current = root?.get("current_version") as? Map<*, *>
+                val remoteVersion = (current?.get("version") as? String).orEmpty()
+                val fileUrl = ((current?.get("file") as? Map<*, *>)?.get("url") as? String)
+                    ?.takeIf { it.startsWith("https://", true) }
+                if (remoteVersion.isNotBlank() &&
+                    compareVersions(remoteVersion, ext.row.version) <= 0) {
+                    return UpdateCheck.UpToDate(ext.row.version)
+                }
+                if (fileUrl != null) url = fileUrl
+            }
+        }
+        // No storeId stamp: stamping ours onto whatever the source serves
+        // made any package "match" and overwrite this extension silently.
+        val prev = preparePackageInstall(fetchPackageBytes(url), sourceUrl = source, storeId = null)
+        val acc = prev.result as? WebExtPkg.ParseResult.Accepted
+            ?: run {
+                discardPackagePreview(prev)
+                return UpdateCheck.Failed("The source no longer serves a compatible package")
+            }
+        val m = acc.manifest
+        val identityClash = (!m.identityId.isNullOrBlank() && !ext.webExt?.identityId.isNullOrBlank() &&
+            m.identityId != ext.webExt?.identityId) ||
+            (prev.existingId != null && prev.existingId != ext.row.id)
+        if (identityClash) {
+            discardPackagePreview(prev)
+            return UpdateCheck.Failed("The source now serves a different extension; nothing was changed")
+        }
+        if (m.version.isBlank() || compareVersions(m.version, ext.row.version) <= 0) {
+            discardPackagePreview(prev)
+            return UpdateCheck.UpToDate(ext.row.version)
+        }
+        // Target this row even when identity matching found nothing (old
+        // installs without identityId): config/wx-state carry via commit.
+        return UpdateCheck.PackageAvailable(prev.copy(existingId = ext.row.id), m.version)
+    }
+
+    private fun checkScriptUpdate(ext: LoadedExt, source: String): UpdateCheck {
+        val (text, isStyle) = fetchInstallText(source)
+        // Metadata first: @require/@resource downloads in prepareInstall
+        // only happen when the script itself is actually newer.
+        val meta = ExtMeta.parse(text, fallbackName = ext.row.name, isStyleHint = isStyle)
+        if (meta.kind != ext.kind ||
+            (meta.name != ext.row.name && meta.namespace != ext.namespace)) {
+            return UpdateCheck.Failed("The source now serves a different script; nothing was changed")
+        }
+        if (meta.version.isBlank() || compareVersions(meta.version, ext.row.version) <= 0) {
+            return UpdateCheck.UpToDate(ext.row.version)
+        }
+        val prev = prepareInstall(text, source, isStyle)
+        if (prev.existingId != null && prev.existingId != ext.row.id) {
+            return UpdateCheck.Failed("The source now serves a different script; nothing was changed")
+        }
+        return UpdateCheck.ScriptAvailable(prev.copy(existingId = ext.row.id), meta.version)
     }
 
     fun isIsolatedWorldSupported(): Boolean =
@@ -951,30 +1079,6 @@ object Extensions {
         map.entries.removeIf { shouldRemove(it.value) }
         dead.forEach { disconnectPortsForProxy(extId, it.proxy) }
     }
-
-    /**
-     * The URL an update check should fetch. AMO installs remember only the
-     * versioned .xpi file URL, which never changes; resolve the current
-     * file through the AMO API by guid so updates actually arrive.
-     * Blocking network: call off the main thread.
-     */
-    fun resolvePackageUpdateUrl(ext: LoadedExt): String? {
-        val storeId = ext.webExt?.storeId.orEmpty()
-        if (storeId.startsWith("amo:")) {
-            val guid = storeId.removePrefix("amo:")
-            if (guid.isNotBlank()) {
-                val api = "https://addons.mozilla.org/api/v5/addons/addon/" +
-                    java.net.URLEncoder.encode(guid, "UTF-8") + "/"
-                val json = fetchVerifiedHttps(api, 2 * 1024 * 1024, null).toString(Charsets.UTF_8)
-                val root = WebExtPkg.MiniJson.parse(json) as? Map<*, *>
-                val file = (root?.get("current_version") as? Map<*, *>)?.get("file") as? Map<*, *>
-                val url = (file?.get("url") as? String)?.takeIf { it.startsWith("https://", true) }
-                if (url != null) return url
-            }
-        }
-        return ext.row.sourceUrl?.takeIf(String::isNotBlank)
-    }
-
 
     // ---------- WebExtension extra APIs (tabs/cookies/downloads/menus/alarms/…) ----------
 
