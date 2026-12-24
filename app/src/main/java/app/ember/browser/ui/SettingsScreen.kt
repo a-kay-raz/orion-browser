@@ -565,7 +565,18 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             .check("Cache", checked[2]) { checked[2] = it }
             .buttons("Cancel", "Clear") {
                 if (checked[0]) Thread { Db.clearHistory() }.start()
-                if (checked[1]) { CookieManager.getInstance().apply { removeAllCookies(null); flush() }; WebStorage.getInstance().deleteAllData() }
+                if (checked[1]) {
+                    CookieManager.getInstance().apply { removeAllCookies(null); flush() }
+                    WebStorage.getInstance().deleteAllData()
+                    // Isolated Space + incognito profiles keep their own
+                    // cookies: clear every profile, not just the default.
+                    runCatching {
+                        val store = androidx.webkit.ProfileStore.getInstance()
+                        for (name in store.allProfileNames) {
+                            runCatching { store.getProfile(name)?.cookieManager?.apply { removeAllCookies(null); flush() } }
+                        }
+                    }
+                }
                 if (checked[2]) runCatching { WebView(this).apply { clearCache(true); destroy() } }
                 toast("Cleared")
             }.show()

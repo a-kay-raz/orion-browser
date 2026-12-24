@@ -1510,7 +1510,7 @@ class ExtStoreScreen(
     private fun rebuildInstalled() {
         if (!::installedCol.isInitialized) return
         installedCol.removeAllViews()
-        val list = Extensions.list()
+        val list = Extensions.list().sortedByDescending { Extensions.config(it.row.id).pinned }
         if (list.isEmpty()) {
             installedCol.addView(installedCaption("Nothing installed yet"))
             val emptyCard = LinearLayout(this).apply {

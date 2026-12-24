@@ -723,7 +723,34 @@ class WebAppActivity : Activity(), Downloads.Ui {
 
         override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? {
             if (req.isForMainFrame) req.url?.toString()?.let { t.mainNavUrl = it }
-            Extensions.intercept(req, false)?.let { return it }
+            runCatching { Extensions.intercept(req, false) }.getOrNull()?.let { return it }
+            // Same extension stages as a browser tab: a Web App is not an
+            // adblock-free zone for DNR/webRequest extensions (uBO Lite).
+            val popupFrom = if (isPopup && req.isForMainFrame) t.popupOpenerUrl else null
+            fun extOutcome(o: Extensions.DnrOutcome): WebResourceResponse? = when (o) {
+                is Extensions.DnrOutcome.Response -> o.resp
+                Extensions.DnrOutcome.Blocked -> {
+                    main.post { closePopup(); flash("Popup blocked") }
+                    WebResourceResponse("text/plain", "utf-8", 204, "No Content",
+                        emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+                is Extensions.DnrOutcome.Redirect -> {
+                    main.post { if (popupWeb === view || mainWeb === view) view.loadUrl(o.url) }
+                    WebResourceResponse("text/plain", "utf-8", 204, "No Content",
+                        emptyMap(), java.io.ByteArrayInputStream(ByteArray(0)))
+                }
+                else -> null
+            }
+            var dnrAllow = false
+            val dnr = Extensions.interceptDnr(req, t.pageUrl, false, t.id, popupFrom, profileName)
+            if (dnr == Extensions.DnrOutcome.Allow) dnrAllow = true
+            extOutcome(dnr)?.let { return it }
+            val wr = runCatching {
+                Extensions.interceptWebRequest(req, t.pageUrl, false, t.id, popupFrom, profileName)
+            }.getOrDefault(Extensions.DnrOutcome.None)
+            if (wr == Extensions.DnrOutcome.Allow) dnrAllow = true
+            extOutcome(wr)?.let { return it }
+            if (dnrAllow || Extensions.isAdblockSessionAllowed(t.id, t.pageUrl)) return null
             return Adblock.intercept(req, t.pageUrl)
         }
 

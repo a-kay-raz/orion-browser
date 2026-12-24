@@ -110,7 +110,12 @@ object ExtUi {
                 val c0 = Extensions.config(live.row.id)
                 val next = if (on) {
                     c0.copy(
-                        deniedHosts = c0.deniedHosts - curHost,
+                        // Parent-domain deny covers this host too: lift
+                        // every denied entry that matches, or switch lies.
+                        deniedHosts = c0.deniedHosts.filterNot { d ->
+                            val dd = d.removePrefix("*.")
+                            curHost == dd || curHost.endsWith(".$dd")
+                        },
                         siteHosts = if (c0.siteAccess == "specific") (c0.siteHosts + curHost).distinct() else c0.siteHosts,
                         siteAccess = if (c0.siteAccess == "click") "specific" else c0.siteAccess,
                     )
@@ -121,7 +126,7 @@ object ExtUi {
         }
 
         if (live.kind == "webext") {
-            val popup = live.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+            val popup = Extensions.actionPopup(live)
             val options = live.webExt?.optionsPage?.takeIf(String::isNotBlank)
             val sidePanel = live.webExt?.sidePanelPath?.takeIf(String::isNotBlank)
             val badge = Extensions.actionBadge(live.row.id)
@@ -448,9 +453,9 @@ object ExtUi {
         val siteHost = tab?.takeIf { url.startsWith("http") }?.host?.removePrefix("www.")?.removePrefix("m.")?.takeIf { it.isNotBlank() }
         val titleHost = siteHost ?: "this page"
         val sub = when {
-            popupExts.isNotEmpty() -> "Experimental · ${popupExts.size} popup(s) · ${matching.count { it.row.enabled }} active"
+            popupExts.isNotEmpty() -> "Experimental · ${popupExts.size} popup(s) · ${matching.count { Extensions.running(it) }} active"
             cmds.isNotEmpty() -> "Experimental · ${cmds.size} page command(s)"
-            matching.isNotEmpty() -> "Experimental · ${matching.count { it.row.enabled }} active on $titleHost"
+            matching.isNotEmpty() -> "Experimental · ${matching.count { Extensions.running(it) }} active on $titleHost"
             else -> "Experimental · no scripts match $titleHost"
         }
         val s = Sheet(act, "Extensions", sub)

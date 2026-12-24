@@ -146,7 +146,7 @@ class WebExtPkgTest {
             assertEquals("MAIN", m.contentScripts[0].world)
             assertEquals(listOf("https://*.youtube.com/*"), m.hostPermissions)
             assertEquals(1, m.dnrRulesets.size)
-            assertTrue(acc.warnings.any { it.contains("alarms") })
+            assertTrue(acc.warnings.none { it.contains("alarms") })
 
             assertTrue(WebExtPkg.isWebAccessible("assets/icon.svg", "https://www.youtube.com/watch?v=1", m.webAccessible))
             assertFalse(WebExtPkg.isWebAccessible("assets/icon.svg", "https://evil.example/", m.webAccessible))

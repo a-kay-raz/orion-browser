@@ -353,6 +353,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                         .put("audible", false)
                         .put("mutedInfo", org.json.JSONObject().put("muted", false))
                         .put("favIconUrl", "")
+                        .apply { if (tab.scriptOpened) tab.parentId?.let { put("openerTabId", it) } }
                 )
             }
             arr
@@ -1493,7 +1494,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     fun onExtensionsChanged(reloadExtId: String?, fromSettings: Boolean) {
-        app.ember.browser.ext.Extensions.refresh(tabs, docStartScripts)
+        // Master/Enabled OFF must close a live extension popup too, not
+        // just cut its RPC: its page JS/download listener would live on.
+        peekExtId?.let { id ->
+            val ext = app.ember.browser.ext.Extensions.byIdSnapshot(id)
+            if (ext == null || !app.ember.browser.ext.Extensions.running(ext)) peek?.leave(0)
+        }
+        app.ember.browser.ext.Extensions.refresh(tabs + listOfNotNull(peekTab), docStartScripts)
         tabs.forEach { (it.screen as? app.ember.browser.ui.ExtStoreScreen)?.refreshUi() }
         if (reloadExtId == null || !app.ember.browser.ext.Extensions.affectsOpenTabs(tabs, reloadExtId)) return
         val cur = current
@@ -1776,6 +1783,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         .put("status", if (t.progress >= 100) "complete" else "loading")
         .put("audible", false).put("mutedInfo", JSONObject().put("muted", false))
         .put("favIconUrl", "")
+        .apply { if (t.scriptOpened) t.parentId?.let { put("openerTabId", it) } }
 
     /** chrome.tabs actions from an extension (UI thread). Zoom maps to per-site text zoom. */
     private fun wxTabAction(action: String, tabId: Long, props: JSONObject): Any? {
@@ -2028,7 +2036,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Same site, subdomains included: www.example.com ↔ example.com ↔ m.example.com. */
     private fun sameSite(a: String?, b: String?): Boolean =
-        a != null && b != null && (a == b || a.endsWith(".$b") || b.endsWith(".$a"))
+        a != null && b != null && UserClient.siteKey(a) == UserClient.siteKey(b)
 
     /**
      * The popup gate for one main-frame navigation. Returns true when the navigation
@@ -4652,6 +4660,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private var peek: Peek? = null
     private var peekTab: Tab? = null
+    private var peekExtId: String? = null
 
     /** Hold a link: it opens as a live card over the page (see [Peek]); the page stays as it was. */
     @SuppressLint("SetJavaScriptEnabled")
@@ -4693,10 +4702,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val origin = "https://${ext.row.id}${app.ember.browser.ext.ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
         val shimJs = app.ember.browser.ext.Extensions.buildExtensionPageShim(ext, contextKind = contextKind)
         val w = WebView(this).apply {
-            if (incog && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
-                runCatching {
-                    ProfileStore.getInstance().getOrCreateProfile(INCOGNITO_PROFILE)
-                    WebViewCompat.setProfile(this, INCOGNITO_PROFILE)
+            if (WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                // Isolated Space popup must live in that Space's profile,
+                // not the default one (its own fetch/storage would leak).
+                val profile = current?.let { profileNameFor(it) }
+                if (profile != null) runCatching {
+                    ProfileStore.getInstance().getOrCreateProfile(profile)
+                    WebViewCompat.setProfile(this, profile)
                 }
             }
             settings.javaScriptEnabled = true
@@ -4859,13 +4871,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         p.onDone = {
             app.ember.browser.ext.Extensions.onTabClosed(popupTabId)
             island.takeover = null
-            peek = null
+            peek = null; peekExtId = null
             (w.parent as? ViewGroup)?.removeView(w)
             root.removeView(p)
             runCatching { w.stopLoading(); w.loadUrl("about:blank"); w.destroy() }
             updateIsland()
         }
-        peek = p
+        peek = p; peekExtId = ext.row.id
         root.addView(p, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))
         island.takeover = { p.leave(0); true }
         w.loadUrl("$origin/$pagePath")

@@ -395,6 +395,8 @@ object Extensions {
 
     fun list(): List<LoadedExt> = loadedList
 
+    fun byIdSnapshot(id: String): LoadedExt? = byId[id]
+
     /** Actually running: its own Enabled switch AND the master "Enable extensions"
      *  switch. Every runtime path checks this, never row.enabled alone — the master
      *  switch used to only show/hide the store while extensions kept running. */
@@ -670,11 +672,13 @@ object Extensions {
         return "if($g){\n$js\n}"
     }
 
-    /** Storage + package bytes on disk for the details sheet. */
+    /** Saved-data bytes for the details sheet (package files excluded). */
     fun storageUsageBytes(extId: String): Long {
         var total = runCatching { Db.extStorageBytes(extId) }.getOrDefault(0L)
         runCatching {
-            File(extRoot, extId).walkTopDown().forEach { if (it.isFile) total += it.length() }
+            File(extRoot, extId).listFiles()?.forEach { f ->
+                if (f.isFile) total += f.length()
+            }
         }
         return total
     }
@@ -688,6 +692,12 @@ object Extensions {
         updateWxState(extId) { st ->
             // Runtime state the extension rebuilds; user config + grants stay.
             st.remove("dnrDynamic"); st.remove("dnrEnabled")
+            st.remove("alarms"); st.remove("contextMenus"); st.remove("registeredScripts")
+        }
+        registeredMatchCache.remove(extId)
+        wxAlarmRunnables.keys.filter { it.startsWith("$extId|") }.forEach { k ->
+            wxAlarmRunnables.remove(k)?.let { main.removeCallbacks(it) }
+            wxAlarmTimes.remove(k)
         }
         dnrSessionRules.remove(extId)
         bundleCache.keys.removeIf { it.startsWith("$extId|") }
@@ -934,6 +944,7 @@ object Extensions {
             if (editable) add("editable")
         }
         forEachWebExt(tab) { ext ->
+            if (isPermRevoked(ext, "contextMenus")) return@forEachWebExt
             val items = contextMenuRegistry(ext)
             val byMenuId = HashMap<String, JSONObject>()
             for (i in 0 until items.length()) {
@@ -1007,7 +1018,7 @@ object Extensions {
             wxAlarmRunnables.remove(key)
             wxAlarmTimes.remove(key)
             val ext = byId[extId]
-            if (ext != null && running(ext)) {
+            if (ext != null && running(ext) && !isPermRevoked(ext, "alarms")) {
                 WebExtBgHost.ensureStarted(ext)
                 rpcIo.execute {
                     awaitBgProxy(ext, 2_500L)
@@ -1345,7 +1356,7 @@ object Extensions {
             // Site access is judged on the opener site for a popup: that is
             // where the extension is (or is not) allowed to run.
             if (!siteAllowed(ext, hostOf(popupFrom ?: pageUrl) ?: hostOf(urlStr))) continue
-            if (isPermRevoked(ext, "webRequestBlocking")) continue
+            if (isPermRevoked(ext, "webRequest") || isPermRevoked(ext, "webRequestBlocking")) continue
             val wrSkipUntil = wxWrTimeouts[extId]?.second ?: 0L
             val wrBlockingSkipped = wrSkipUntil > System.currentTimeMillis()
             for (stage in if (wrBlockingSkipped) emptyList()
@@ -2067,12 +2078,16 @@ object Extensions {
             }
 
             "wx.action.openPopup" -> {
-                val details = args.optJSONObject("details") ?: args
+                val details = args.optJSONObject("options") ?: args.optJSONObject("details") ?: args
                 val state = wxActionState[ext.row.id]
                 val tabSlot = if (details.opt("tabId") is Number) state?.optJSONObject(details.optLong("tabId").toString()) else null
-                val path = tabSlot?.optString("popup")?.takeIf(String::isNotEmpty)
-                    ?: state?.optJSONObject("global")?.optString("popup")?.takeIf(String::isNotEmpty)
-                    ?: ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+                // Per-tab setPopup("") means no popup on that tab: do not
+                // fall through to the global/default popup.
+                val path = when {
+                    tabSlot != null && tabSlot.has("popup") -> tabSlot.optString("popup").takeIf(String::isNotEmpty)
+                    else -> state?.optJSONObject("global")?.optString("popup")?.takeIf(String::isNotEmpty)
+                        ?: ext.webExt?.action?.defaultPopup?.takeIf(String::isNotBlank)
+                }
                 val cb = onWxOpenActionPopup
                 if (cb != null) main.post { cb(ext, path) }
                 else if (path != null) main.post { onWxOpenExtPage?.invoke(ext, path) }
@@ -2458,6 +2473,11 @@ object Extensions {
         val now = System.currentTimeMillis()
         try {
             val env = WebExtPkg.toManifestJson(m).apply {
+                // An update arriving without store identity (file import,
+                // download link) must not erase it: AMO update resolution
+                // needs the guid, or it falls back to the old versioned URL.
+                if (m.storeId.isNullOrBlank()) existing?.webExt?.storeId?.let { put("storeId", it) }
+                if (m.identityId.isNullOrBlank()) existing?.webExt?.identityId?.let { put("identityId", it) }
                 put("kind", "webext")
                 put("warnings", JSONArray(accepted.warnings))
             }
@@ -2499,6 +2519,7 @@ object Extensions {
             }
             oldDir.deleteRecursively()
             bundleCache.keys.removeIf { it.startsWith("$id|") }
+            dnrStaticCache.keys.removeIf { it.startsWith("$id|") }
             registeredMatchCache.remove(id)
             configCache.remove(id)
             reloadFromDb()
@@ -2815,6 +2836,7 @@ object Extensions {
 
     /** Fallback evaluation when WebView lacks DOCUMENT_START_SCRIPT. */
     fun onFallbackPageCommit(w: WebView, tab: Tab) {
+        if (tab.noExtensions) return
         if (WebViewFeature.isFeatureSupported(WebViewFeature.DOCUMENT_START_SCRIPT)) return
         if (!WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)) return
         val active = loadedList.filter { running(it) && (!tab.incognito || it.row.incognito) }
@@ -2923,10 +2945,12 @@ object Extensions {
         synchronized(lock) {
             val ext = byId[extId] ?: return
             if (!running(ext)) return
+            // (tabs loop below skips noExtensions tabs)
             val webMsgOk = WebViewFeature.isFeatureSupported(WebViewFeature.WEB_MESSAGE_LISTENER)
             if (!webMsgOk) return
             val useIso = isIsolatedWorldSupported()
             tabs.forEach { t ->
+                if (t.noExtensions) return@forEach
                 if (t.incognito != incognito) return@forEach
                 val w = t.webView ?: return@forEach
                 if (t.incognito && !ext.row.incognito) return@forEach
@@ -3130,13 +3154,18 @@ object Extensions {
         // judgement the inbuilt popup gate makes.
         val destHost = hostOf(urlStr); val openerHost = hostOf(popupFrom)
         val sameSite = destHost != null && openerHost != null &&
-            (destHost == openerHost || destHost.endsWith(".$openerHost") || openerHost.endsWith(".$destHost"))
+            app.ember.browser.UserClient.siteKey(destHost) == app.ember.browser.UserClient.siteKey(openerHost)
         val decision = judge(resType).let {
             // Same-site popup (the site's own login/download tab) and a server
             // redirect hop (the landed site's own move, a domain change) are
             // judged by explicit main_frame rules only, never generic ones —
-            // the same protection the inbuilt popup gate gives them.
-            if (popup && !sameSite && !req.isRedirect && it is WebExtDnr.Decision.None) judge("other") else it
+            // the same protection the inbuilt popup gate gives them. A
+            // main_frame modifyHeaders win decides nothing about blocking
+            // (it is dropped below), so it must not shield the popup from
+            // the generic judgement either.
+            if (popup && !sameSite && !req.isRedirect &&
+                (it is WebExtDnr.Decision.None || it is WebExtDnr.Decision.ModifyHeaders)
+            ) judge("other").let { g -> if (g is WebExtDnr.Decision.None) it else g } else it
         }
         return when (val d = decision) {
             is WebExtDnr.Decision.None -> DnrOutcome.None
@@ -3406,6 +3435,9 @@ object Extensions {
             op.startsWith("wx.search.") -> "search"
             op.startsWith("wx.tts.") -> "tts"
             op.startsWith("wx.userScripts.") -> "userScripts"
+            op.startsWith("wx.tabs.") -> "tabs"
+            op.startsWith("wx.sessions.") -> "sessions"
+            op.startsWith("wx.webNavigation.") -> "webNavigation"
             else -> null
         }
         if (revokedGate != null && (isPermRevoked(ext, revokedGate) ||
@@ -3995,9 +4027,13 @@ object Extensions {
                 val extTarget = urlHost?.takeIf { it.endsWith(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX) }
                     ?.let { byId[it.removeSuffix(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)] }
                 val created = when {
-                    extTarget != null -> {
-                        val path = runCatching { URI(url).path?.trimStart('/') }.getOrNull()
-                            .orEmpty().substringBefore('#')
+                    extTarget != null && running(extTarget) -> {
+                        val uri = runCatching { URI(url) }.getOrNull()
+                        val path = buildString {
+                            append(uri?.path?.trimStart('/').orEmpty())
+                            uri?.rawQuery?.let { append('?').append(it) }
+                            uri?.rawFragment?.let { append('#').append(it) }
+                        }
                         main.post { onWxOpenExtPage?.invoke(extTarget, path) }
                         JSONObject().put("id", -1).put("url", url).put("active", true)
                     }
@@ -4861,8 +4897,16 @@ object Extensions {
         if (filtered.isEmpty()) return null
         val pkgDir = File(File(extRoot, ext.row.id), "pkg")
         val entries = filtered.mapNotNull { (cs, inlineCode) ->
-            val cssBodies = cs.css.mapNotNull { rel -> File(pkgDir, rel).takeIf(File::isFile)?.readText() }
-            val jsBodies = cs.js.mapNotNull { rel -> File(pkgDir, rel).takeIf(File::isFile)?.readText() }
+            // Dynamic registerContentScripts paths are raw extension input:
+            // keep reads inside pkg/ or "../../<other>/wx-state.json" leaks.
+            fun pkgFile(rel: String): File? {
+                val f = File(pkgDir, rel)
+                val root = runCatching { pkgDir.canonicalPath }.getOrNull() ?: return null
+                val path = runCatching { f.canonicalPath }.getOrNull() ?: return null
+                return f.takeIf { it.isFile && (path == root || path.startsWith(root + File.separator)) }
+            }
+            val cssBodies = cs.css.mapNotNull { rel -> pkgFile(rel)?.readText() }
+            val jsBodies = cs.js.mapNotNull { rel -> pkgFile(rel)?.readText() }
             if (cssBodies.isEmpty() && jsBodies.isEmpty() && inlineCode.isNullOrEmpty()) return@mapNotNull null
             WebExtShim.ScriptEntry(
                 matches = cs.matches,
@@ -5057,10 +5101,12 @@ object Extensions {
     }
 
     private fun findExisting(meta: ExtMeta.ParsedMeta, sourceUrl: String?): LoadedExt? {
+        // Kind must match: a userscript named like an installed WebExtension
+        // (namespace "") must not overwrite it and inherit its state.
         if (!sourceUrl.isNullOrBlank()) {
-            loadedList.firstOrNull { it.row.sourceUrl == sourceUrl }?.let { return it }
+            loadedList.firstOrNull { it.kind == meta.kind && it.row.sourceUrl == sourceUrl }?.let { return it }
         }
-        return loadedList.firstOrNull { it.row.name == meta.name && it.namespace == meta.namespace }
+        return loadedList.firstOrNull { it.kind == meta.kind && it.row.name == meta.name && it.namespace == meta.namespace }
     }
 
     private fun findExistingPackage(m: WebExtPkg.Manifest, sourceUrl: String?): LoadedExt? {
