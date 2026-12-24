@@ -213,7 +213,7 @@ object Adblock {
         val c = URL(l.url).openConnection() as HttpURLConnection
         try {
             c.connectTimeout = 15000; c.readTimeout = 30000
-            c.setRequestProperty("User-Agent", "OSIRIS")
+            c.setRequestProperty("User-Agent", "ORION")
             val m = meta.optJSONObject(l.id)
             if (saved.exists() && m != null) {
                 m.optString("etag").takeIf { it.isNotEmpty() }?.let { c.setRequestProperty("If-None-Match", it) }

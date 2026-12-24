@@ -65,7 +65,7 @@ import java.util.concurrent.ConcurrentHashMap
 /**
  * Chromeless standalone host for installed Web Apps (PWAs).
  * - Own Recents task via `documentLaunchMode="intoExisting"` + `taskAffinity=""` + unique data URI.
- * - Reuses OSIRIS WebView hardening, Rust adblock, Extensions, Downloads, MediaService, and Spaces `ProfileStore`.
+ * - Reuses ORION WebView hardening, Rust adblock, Extensions, Downloads, MediaService, and Spaces `ProfileStore`.
  * - Strictly validates incoming shortcut `pwa_id` against saved [Prefs.webAppsJson].
  */
 class WebAppActivity : Activity(), Downloads.Ui {
@@ -191,7 +191,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
         Extensions.registerTabUiHooks(
             tab.id,
             Extensions.UiHooks(
-                onOpenTab = { url, _ -> openInOsiris(url) },
+                onOpenTab = { url, _ -> openInOrion(url) },
                 onDownload = { _, dlUrl, dlName ->
                     val w = mainWeb ?: return@UiHooks
                     val cd = dlName?.replace("\"", "")?.let { "attachment; filename=\"$it\"" }
@@ -242,7 +242,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
             addView(outOfScopeDomain, LinearLayout.LayoutParams(0, -2, 1f))
             addView(chipBtn("App", col) { Haptics.tap(it); mainWeb?.loadUrl(app.startUrl) },
                 LinearLayout.LayoutParams(-2, dp(32)).apply { marginStart = dp(6) })
-            addView(chipBtn("ORION", col) { Haptics.tap(it); openInOsiris(mainWeb?.url ?: app.startUrl) },
+            addView(chipBtn("ORION", col) { Haptics.tap(it); openInOrion(mainWeb?.url ?: app.startUrl) },
                 LinearLayout.LayoutParams(-2, dp(32)).apply { marginStart = dp(6) })
         }
         root.addView(outOfScopeBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -963,7 +963,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, UrlUtil.clean(curUrl)), app.name))
         }
         s.option("Open in ORION", if (space.id != Spaces.DEFAULT_ID) "Opens in ${space.name}" else null, R.drawable.ic_external) {
-            openInOsiris(curUrl)
+            openInOrion(curUrl)
         }
         s.check("Desktop site", tab.desktop) { on ->
             host?.let { Prefs.setDesktopFor(it, on) }
@@ -990,12 +990,12 @@ class WebAppActivity : Activity(), Downloads.Ui {
         s.show()
     }
 
-    private fun openInOsiris(url: String) {
+    private fun openInOrion(url: String) {
         val safe = if (url.startsWith("http://") || url.startsWith("https://")) url else app.startUrl
-        val token = OsirisHandoff.create(safe, space.id)
+        val token = OrionHandoff.create(safe, space.id)
         startActivity(Intent(this, BrowserActivity::class.java).apply {
-            action = OsirisHandoff.ACTION_HANDOFF
-            putExtra(OsirisHandoff.EXTRA_TOKEN, token)
+            action = OrionHandoff.ACTION_HANDOFF
+            putExtra(OrionHandoff.EXTRA_TOKEN, token)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
         })
     }

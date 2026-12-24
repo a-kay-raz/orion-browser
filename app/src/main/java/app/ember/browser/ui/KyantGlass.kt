@@ -25,7 +25,7 @@ import android.widget.ImageView
  * Copyright 2025 Kyant0, Apache License 2.0): the lens refraction AGSL below is
  * verbatim, blur is the same RenderEffect Kyant0's blur() builds, and vibrancy
  * uses Kyant0's colorControls matrix (saturation 1.5). What is NOT Kyant0 is
- * the backdrop capture: Kyant0 records a Compose layer, Osiris has no Compose
+ * the backdrop capture: Kyant0 records a Compose layer, Orion has no Compose
  * (adding it would grow the APK by megabytes), so the page behind a surface is
  * sampled into a small bitmap and shown in a [KyantBackdrop] under the surface
  * tint, with the Kyant0 effect chain as that view's RenderEffect.

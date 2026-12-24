@@ -1,4 +1,4 @@
-# OSIRIS Known Bugs & Polish List
+# ORION Known Bugs & Polish List
 
 Living list of **known non-blocking bugs, quirks, and polish items** tracked alongside [`docs/FEATURES.md`](FEATURES.md).
 

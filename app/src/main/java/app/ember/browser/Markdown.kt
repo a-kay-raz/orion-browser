@@ -2,7 +2,7 @@ package app.ember.browser
 
 /**
  * Pure-Kotlin, zero-dependency, XSS-safe Markdown-to-HTML renderer for opening `.md` / `.markdown`
- * files and links inline inside OSIRIS (matches Black, White, and Paper themes).
+ * files and links inline inside ORION (matches Black, White, and Paper themes).
  */
 object Markdown {
 
@@ -231,7 +231,7 @@ object Markdown {
     private fun unescapeMinimal(s: String) =
         s.replace("&amp;", "&").replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&#39;", "'")
 
-    /** Wrap [source] in a full themed HTML document using OSIRIS's local fonts. */
+    /** Wrap [source] in a full themed HTML document using ORION's local fonts. */
     fun toDocument(
         title: String,
         source: String,

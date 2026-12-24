@@ -1091,7 +1091,7 @@ function _boot(cfg,fn){
   var gSet=_OC(null);for(var gi=0;gi<cfg.g.length;gi++)gSet[cfg.g[gi]]=1;
   var allowMinimal=cfg.g.length===0||!!gSet['none'];
   function hasG(a,b){return !!gSet[a]||(b&&!!gSet[b])}
-  var gmInfo={script:{name:cfg.n,version:cfg.v,namespace:cfg.ns,runAt:cfg.ra},scriptHandler:'OSIRIS',version:'1.0'};
+  var gmInfo={script:{name:cfg.n,version:cfg.v,namespace:cfg.ns,runAt:cfg.ra},scriptHandler:'ORION',version:'1.0'};
   var getVal=hasG('GM_getValue','GM.getValue')?function(k,def){return (k in cache)?cache[k]:def}:undefined;
   var setVal=hasG('GM_setValue','GM.setValue')?function(k,v){
     var ov=cache[k],vj=_JS(v===undefined?null:v);cache[k]=_JP(vj);
@@ -1231,7 +1231,7 @@ function _boot(cfg,fn){
     openInTab:openTab,setClipboard:setClip
   };
   function _invoke(){
-    try{_fnCall(fn,w,gmInfo,getVal,setVal,delVal,listVals,addVcl,remVcl,addStyleFn,regMenu,unregMenu,resTxt,resUrl,xhrFn,openTab,setClip,dlFn,notifFn,logFn,w,gmObj)}catch(e){console.error('[OSIRIS ext]',cfg.n,e)}
+    try{_fnCall(fn,w,gmInfo,getVal,setVal,delVal,listVals,addVcl,remVcl,addStyleFn,regMenu,unregMenu,resTxt,resUrl,xhrFn,openTab,setClip,dlFn,notifFn,logFn,w,gmObj)}catch(e){console.error('[ORION ext]',cfg.n,e)}
   }
   function _start(startUrl){
     var helloP=_call(sec,'hello',{url:startUrl,isTop:w===w.top,wantSnap:cfg.ra!=='document-start'});

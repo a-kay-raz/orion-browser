@@ -78,7 +78,7 @@
                 <data android:scheme="http" />
                 <data android:scheme="https" />
             </intent-filter>
-            <!-- Open PDFs from file managers and other apps inside OSIRIS -->
+            <!-- Open PDFs from file managers and other apps inside ORION -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -89,7 +89,7 @@
                 <data android:scheme="https" />
                 <data android:mimeType="application/pdf" />
             </intent-filter>
-            <!-- Open Markdown files from file managers and other apps inside OSIRIS -->
+            <!-- Open Markdown files from file managers and other apps inside ORION -->
             <intent-filter>
                 <action android:name="android.intent.action.VIEW" />
                 <category android:name="android.intent.category.DEFAULT" />

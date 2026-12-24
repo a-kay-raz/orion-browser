@@ -1,11 +1,11 @@
 ---
-name: osiris-extensions
+name: orion-extensions
 description: Works on this fork's extension runtime — Chrome MV3/MV2 and Firefox (.crx/.xpi) WebExtensions plus userscripts (.user.js) and userstyles (.user.css). Use when touching app/src/main/java/app/ember/browser/ext/, ui/ExtStoreScreen.kt, ui/ExtUi.kt, or extension hooks in BrowserActivity.kt. Don't use for core adblock-rust filtering (use webview-adblock) or general app UI (use kit-ui).
 ---
 
-# OSIRIS Extensions (`ext/`) — fork state
+# ORION Extensions (`ext/`) — fork state
 
-This fork (a-kay-raz/osiris-browser) KEEPS the full WebExtension system even
+This fork (a-kay-raz/orion-browser) KEEPS the full WebExtension system even
 though upstream removed it (owner decision, 2026-12-22). Never remove,
 disable, or reject `.crx`/`.xpi` support, DNR, the background host, extension
 popups, or the AMO/Chrome Web Store tabs. Upstream merges that delete these

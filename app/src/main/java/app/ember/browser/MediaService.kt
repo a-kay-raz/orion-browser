@@ -30,7 +30,7 @@ class MediaService : Service() {
     companion object {
         private const val CHANNEL = "media"
         private const val ID = 7
-        private const val WAKE_LOCK_TAG = "osiris:media"
+        private const val WAKE_LOCK_TAG = "orion:media"
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
 
         /** The browser: plays, pauses and skips in the page ("play", "pause", "nexttrack", "previoustrack"). */
@@ -200,7 +200,7 @@ class MediaService : Service() {
             ).build()
             val open = PendingIntent.getActivity(c, 0, Intent(c, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
             return Notification.Builder(c, CHANNEL)
-                .setSmallIcon(R.drawable.ic_stat_osiris)
+                .setSmallIcon(R.drawable.ic_stat_orion)
                 .setContentTitle(title).setContentText(site)
                 .setLargeIcon(art)
                 .setContentIntent(open)

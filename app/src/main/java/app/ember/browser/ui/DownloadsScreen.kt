@@ -263,7 +263,7 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 else -> "File is gone"
             }); return
         }
-        // PDFs and Markdown open in OSIRIS itself; everything else goes through openFile
+        // PDFs and Markdown open in ORION itself; everything else goes through openFile
         val isPdf = i.mime.equals("application/pdf", ignoreCase = true) || i.name.endsWith(".pdf", ignoreCase = true)
         if (isPdf) {
             (act as? app.ember.browser.BrowserActivity)?.let {

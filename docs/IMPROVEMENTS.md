@@ -1,4 +1,4 @@
-# OSIRIS Improvements
+# ORION Improvements
 
 Living list of **UX, motion, and visual polish improvements** tracked alongside [`docs/FEATURES.md`](FEATURES.md) and [`docs/BUGS.md`](BUGS.md).
 
@@ -21,6 +21,6 @@ Move completed items into [`docs/FEATURES.md`](FEATURES.md) when shipped and rem
 
 ## Recently Shipped (`v1.0.0`)
 - **Jelly & water drag bend + directional blur (`ui/Island.kt`)** — Live `24×6` `Canvas.drawBitmapMesh` warp rendered through a `64dp`-padded hardware `RenderNode` with `RenderEffect.createBlurEffect` (API 31+, blur-free mesh fallback on API 26–30) and AA rounded-capsule mask.
-- **Pull-up-and-hold `+` Create Space orb (`Spaces.kt`, `ui/SpaceFanOverlay.kt`)** — When only the default `OSIRIS` Space exists, pull-up-and-hold blooms a single theme-matched `+` orb (`"New Space"` label) that opens the Create Space sheet on release.
+- **Pull-up-and-hold `+` Create Space orb (`Spaces.kt`, `ui/SpaceFanOverlay.kt`)** — When only the default `ORION` Space exists, pull-up-and-hold blooms a single theme-matched `+` orb (`"New Space"` label) that opens the Create Space sheet on release.
 - **What's New hero summary line wrap (`ui/Changelog.kt`)** — Bumped hero summary `lines = 2 → 3` and moved headline features to the top (`HIGHLIGHTS`).
 - **Live Dark pages toggle (`ui/SettingsScreen.kt`, `BrowserActivity.kt`)** — Applies immediately to open WebViews without switching away or reloading.

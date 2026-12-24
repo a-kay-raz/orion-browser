@@ -5848,7 +5848,7 @@ object Extensions {
             var nextRedirect: String? = null
             for (pinned in candidates) {
                 val conn = openPinnedConnection(u, pinned, connectTimeoutMs = 10_000, readTimeoutMs = 15_000)
-                conn.setRequestProperty("User-Agent", "OSIRIS-Extensions")
+                conn.setRequestProperty("User-Agent", "ORION-Extensions")
                 // Identity: no transparent gzip, so counted bytes are the
                 // package bytes themselves (a gzipped XPI counted decompressed).
                 conn.setRequestProperty("Accept-Encoding", "identity")

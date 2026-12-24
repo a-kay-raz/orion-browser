@@ -1,4 +1,4 @@
-# OSIRIS — philosophy notes (from code @ 99f70e8, main)
+# ORION — philosophy notes (from code @ 99f70e8, main)
 
 Clone: `/home/gourav/osiris-browser` · package still `app.ember.browser` (Ember→Orion→OSIRIS)
 3 MB bet, no accounts/sync: System WebView engine + Rust adblock + userscript/WebExt host,

@@ -4,10 +4,10 @@ Lightweight Android browser: System WebView + Brave's adblock-rust (via JNI). Ko
 Views (no AppCompat/Compose) to keep the APK small (~2.7 MB arm64). minSdk 26, targetSdk 35.
 
 ## Agent skills (universal — any agent)
-Canonical skills live in `.agents/skills/` (`osiris-build`, `webview-adblock`, `kit-ui`) in the open Agent Skills format. Antigravity and Pi read that folder natively; synced copies for Claude Code / Codex / Cursor / Gemini CLI live in `.claude/skills/`, `.codex/skills/`, `.cursor/skills/`, `.gemini/skills/`. Edit only the canonical copy, then run `sh tools/sync-agent-skills.sh` (see `.agents/skills/README.md`). This `AGENTS.md` remains the always-loaded instruction file for agents that read it.
+Canonical skills live in `.agents/skills/` (`orion-build`, `webview-adblock`, `kit-ui`) in the open Agent Skills format. Antigravity and Pi read that folder natively; synced copies for Claude Code / Codex / Cursor / Gemini CLI live in `.claude/skills/`, `.codex/skills/`, `.cursor/skills/`, `.gemini/skills/`. Edit only the canonical copy, then run `sh tools/sync-agent-skills.sh` (see `.agents/skills/README.md`). This `AGENTS.md` remains the always-loaded instruction file for agents that read it.
 
 ## Commit rule — keep `docs/FEATURES.md` up to date
-- **`docs/FEATURES.md` is the living master list of every implemented feature in OSIRIS.**
+- **`docs/FEATURES.md` is the living master list of every implemented feature in ORION.**
 - Whenever committing a new feature, user-facing improvement, or behavior removal, update `docs/FEATURES.md` **in the same commit** so it always reflects the exact current feature set (add new features, refine changed ones, remove dropped ones).
 
 ## Status

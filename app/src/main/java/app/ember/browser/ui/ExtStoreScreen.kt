@@ -50,7 +50,7 @@ import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicInteger
 
 /**
- * Osiris Extension Store: unifies Greasy Fork, UserStyles, OpenUserJS, GitHub, Firefox Add-ons
+ * Orion Extension Store: unifies Greasy Fork, UserStyles, OpenUserJS, GitHub, Firefox Add-ons
  * and Chrome Web Store into clean One UI store cards with instant 6-store search, direct
  * .user.js/.user.css install, and a 1-tap switch to each store's live WebView whenever needed.
  */
@@ -1714,7 +1714,7 @@ class ExtStoreScreen(
                         when {
                             desktopUa -> "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
                             mobileUa -> "Mozilla/5.0 (Linux; Android 15) AppleWebKit/537.36 Chrome/131.0 Mobile Safari/537.36"
-                            else -> "Osiris-Browser/1.0"
+                            else -> "Orion-Browser/1.0"
                         },
                     )
                 }

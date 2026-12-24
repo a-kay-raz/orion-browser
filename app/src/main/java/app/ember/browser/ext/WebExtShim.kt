@@ -519,7 +519,7 @@ object WebExtShim {
     },
     getBrowserInfo(cb) {
       return _withCb(Promise.resolve({
-        name: 'Osiris', vendor: 'Osiris',
+        name: 'Orion', vendor: 'Orion',
         version: String(_MANIFEST.version || ''), buildID: ''
       }), cb);
     },

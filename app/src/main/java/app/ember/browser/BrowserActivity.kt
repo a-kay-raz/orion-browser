@@ -2272,7 +2272,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun ensureWebView(t: Tab, loadUrl: Boolean): WebView {
         t.webView?.let { return it }
         val w = object : WebView(this) {
-            // Keep Chromium's audio pipeline running when the screen locks or OSIRIS is backgrounded
+            // Keep Chromium's audio pipeline running when the screen locks or ORION is backgrounded
             // while this tab is actively playing media with background play enabled.
             override fun onWindowVisibilityChanged(visibility: Int) {
                 if (visibility != View.VISIBLE && Prefs.mediaPopup && mediaPlaying && mediaTab === t) {
@@ -2848,7 +2848,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (INCOGNITO_PROFILE in store.allProfileNames) store.deleteProfile(INCOGNITO_PROFILE)
             incogDeleteRetried = false
         }.onFailure { err ->
-            android.util.Log.w("OSIRIS", "deleteIncognitoProfile failed: ${err.message}")
+            android.util.Log.w("ORION", "deleteIncognitoProfile failed: ${err.message}")
             if (!incogDeleteRetried) {
                 incogDeleteRetried = true
                 main.postDelayed({ deleteIncognitoProfile() }, 1000)
@@ -3100,7 +3100,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val store = ProfileStore.getInstance()
                 if (profileToDelete in store.allProfileNames) store.deleteProfile(profileToDelete)
             }.onFailure { err ->
-                android.util.Log.w("OSIRIS", "Deferred deleteProfile($profileToDelete): ${err.message}")
+                android.util.Log.w("ORION", "Deferred deleteProfile($profileToDelete): ${err.message}")
             }
             main.postDelayed({ sweepOrphanSpaceProfiles() }, 500)
         }
@@ -4563,11 +4563,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return true
         }
         val action = intent.action
-        if (action == OsirisHandoff.ACTION_HANDOFF) {
-            val token = intent.getStringExtra(OsirisHandoff.EXTRA_TOKEN)
+        if (action == OrionHandoff.ACTION_HANDOFF) {
+            val token = intent.getStringExtra(OrionHandoff.EXTRA_TOKEN)
             intent.action = null
-            intent.removeExtra(OsirisHandoff.EXTRA_TOKEN)
-            val handoff = OsirisHandoff.consume(token) ?: return false
+            intent.removeExtra(OrionHandoff.EXTRA_TOKEN)
+            val handoff = OrionHandoff.consume(token) ?: return false
             val (handoffUrl, handoffSpaceId) = handoff
             if (!handoffUrl.startsWith("http://") && !handoffUrl.startsWith("https://")) return false
             val resolvedSpace = Spaces.resolveSpaceId(handoffSpaceId, spaces)

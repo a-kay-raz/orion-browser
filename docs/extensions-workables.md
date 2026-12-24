@@ -1,4 +1,4 @@
-# Osiris Extensions — Workables Checklist
+# Orion Extensions — Workables Checklist
 
 > **Superseded:** WebExtensions (Tier 2) have been removed from `osiris-browser`. Userscripts (`.user.js`) and userstyles (`.user.css`) remain supported. This document is kept for historical context only.
 

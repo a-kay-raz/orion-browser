@@ -136,7 +136,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         row(R.drawable.ic_globe, "Web apps", webAppsSummary()) { openWebApps() }
         row(R.drawable.ic_sparkles, "Gesture guide", "Replay the pill tour") { (act as? BrowserActivity)?.replayGestureGuide() }
 
-        // about: the OSIRIS mark, then one quiet line
+        // about: the ORION mark, then one quiet line
         col.addView(Kit.text(this, "ORION", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(32f) })
         col.addView(Kit.text(this, "${appVersion()} · WebView ${webViewVersion().substringBefore('.')} · What's new", 12f, c.soft).apply {

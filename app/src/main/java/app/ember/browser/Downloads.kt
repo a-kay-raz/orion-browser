@@ -132,7 +132,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     /**
      * Hand the link to another app (ADM, 1DM…). The user's default download app
      * (Settings → Downloads) takes it directly when set and still installed;
-     * otherwise the system chooser (OSIRIS itself excluded, picking it would loop).
+     * otherwise the system chooser (ORION itself excluded, picking it would loop).
      * Referer/UA/filename go as the extras download managers read; cookies never leave the app.
      * No app to take it → fall back to the in-app engine, never lose the download.
      */
@@ -204,7 +204,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         val (intent, found) = picked
         val chooser = Intent.createChooser(intent, "Download with")
         if (Build.VERSION.SDK_INT >= 24) {
-            // keep browsers (and OSIRIS itself) out of the chooser: picking one
+            // keep browsers (and ORION itself) out of the chooser: picking one
             // just reopens the page and the download looks lost
             val all = runCatching { activity.packageManager.queryIntentActivities(intent, 0) }
                 .getOrDefault(emptyList())
@@ -320,7 +320,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
          * Apps that can take a download link, for the default-app picker: union of
          * ACTION_VIEW https handlers for common download types (download managers
          * register these; plain browsers, which only claim web pages, stay out).
-         * Package to label, sorted by label, OSIRIS itself excluded.
+         * Package to label, sorted by label, ORION itself excluded.
          */
         fun downloadApps(c: Context): List<Pair<String, String>> {
             val types = listOf("application/octet-stream", "application/zip",

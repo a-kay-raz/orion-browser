@@ -58,7 +58,7 @@ object WebApps {
         val icons: List<IconCandidate>,
     )
 
-    /** Splash screen color: manifest `background_color`, else `themeColor`, else OSIRIS theme bg. */
+    /** Splash screen color: manifest `background_color`, else `themeColor`, else ORION theme bg. */
     fun resolveSplashColor(app: WebApp, themeBg: Int): Int = when {
         app.backgroundColor != 0 -> app.backgroundColor or 0xFF000000.toInt()
         app.themeColor != 0 -> app.themeColor or 0xFF000000.toInt()

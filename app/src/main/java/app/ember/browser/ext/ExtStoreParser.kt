@@ -3,7 +3,7 @@ package app.ember.browser.ext
 import org.json.JSONArray
 import org.json.JSONObject
 
-/** Pure parsing, formatting, merge, and DOM-extractor helpers for the 4-store Osiris Extension Store. */
+/** Pure parsing, formatting, merge, and DOM-extractor helpers for the 4-store Orion Extension Store. */
 object ExtStoreParser {
 
     enum class StoreKey(val key: String, val label: String, val accentRgb: Int) {

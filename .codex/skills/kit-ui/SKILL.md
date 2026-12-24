@@ -1,9 +1,9 @@
 ---
 name: kit-ui
-description: Builds OSIRIS app UI in the approved One UI 9.5 "live pill" language using plain Android Views and ui/Kit.kt — Island, Wallet tab cards, Peek sheets, themes (Black, White, Paper), switches, and Lucide icons. Use when changing app-facing UI, motion, themes, or home screen. Don't use for web-page content/adblock (use webview-adblock), extension runtime logic (use osiris-extensions), or Compose/AppCompat/Material/web CSS frameworks.
+description: Builds ORION app UI in the approved One UI 9.5 "live pill" language using plain Android Views and ui/Kit.kt — Island, Wallet tab cards, Peek sheets, themes (Black, White, Paper), switches, and Lucide icons. Use when changing app-facing UI, motion, themes, or home screen. Don't use for web-page content/adblock (use webview-adblock), extension runtime logic (use orion-extensions), or Compose/AppCompat/Material/web CSS frameworks.
 ---
 
-# OSIRIS UI (`Kit` / `Island`)
+# ORION UI (`Kit` / `Island`)
 
 ## Visual language (owner-approved, live)
 
@@ -48,11 +48,11 @@ description: Builds OSIRIS app UI in the approved One UI 9.5 "live pill" languag
 3. All `0..1` springs are `×1000`-scaled, interruptible, and frequency-appropriate (no heavy motion on 100+/day actions).
 4. `+` drop lifecycle (`dripWhenPill`, panel swallow, `setHomeKey` re-drip, hold-for-Incognito) still works cleanly.
 5. Bottom strip / pill settle and IME-open freeze remain intact.
-6. Verified **on device** via screenshot (`adb exec-out screencap -p` or `rish` — see `osiris-build` skill); never judge layout from code alone.
+6. Verified **on device** via screenshot (`adb exec-out screencap -p` or `rish` — see `orion-build` skill); never judge layout from code alone.
 
 ## Don't use for
 
 - Page scripts, cosmetic filtering, HTTPS-first, or adblock → `webview-adblock` skill.
-- Extension runtime or userscript/userstyle behavior → `osiris-extensions` skill.
-- Build, signing, or release problems → `osiris-build` skill.
+- Extension runtime or userscript/userstyle behavior → `orion-extensions` skill.
+- Build, signing, or release problems → `orion-build` skill.
 - Generic web CSS/UI advice (Tailwind, shadcn, CSS easing tables) — does not transfer to Android Views / `DynamicAnimation`.

@@ -40,10 +40,10 @@ import kotlin.math.max
 import kotlin.math.roundToInt
 
 /**
- * In-memory, single-use handoff token for "Open in OSIRIS" from [WebAppActivity].
+ * In-memory, single-use handoff token for "Open in ORION" from [WebAppActivity].
  * Avoids trusting raw `space_id` extras on exported [BrowserActivity] intents.
  */
-object OsirisHandoff {
+object OrionHandoff {
     const val ACTION_HANDOFF = "app.ember.browser.action.HANDOFF"
     const val EXTRA_TOKEN = "handoff_token"
     private const val TTL_MS = 30_000L
@@ -155,7 +155,7 @@ object WebViewSetup {
         return CookieManager.getInstance()
     }
 
-    /** Apply standard OSIRIS hardening and browser capabilities to a WebView. */
+    /** Apply standard ORION hardening and browser capabilities to a WebView. */
     fun configureBaseSettings(
         ctx: Context,
         w: WebView,

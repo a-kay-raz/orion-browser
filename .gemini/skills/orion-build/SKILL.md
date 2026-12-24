@@ -1,14 +1,14 @@
 ---
-name: osiris-build
-description: Builds, installs, tests, and debugs the OSIRIS (osiris-browser) Android app on PC/CI or on-phone (Alpine/proot). Use when compiling Rust JNI, running Gradle, configuring release signing, installing an APK, checking crash/logcat output, or troubleshooting build failures. Don't use for app UI design (use kit-ui), WebView/adblock logic (use webview-adblock), or extension runtime work (use osiris-extensions).
+name: orion-build
+description: Builds, installs, tests, and debugs the ORION (orion-browser) Android app on PC/CI or on-phone (Alpine/proot). Use when compiling Rust JNI, running Gradle, configuring release signing, installing an APK, checking crash/logcat output, or troubleshooting build failures. Don't use for app UI design (use kit-ui), WebView/adblock logic (use webview-adblock), or extension runtime work (use orion-extensions).
 ---
 
-# OSIRIS Build (`osiris-browser`)
+# ORION Build (`orion-browser`)
 
-OSIRIS is a lightweight Android browser: plain Kotlin Android Views (no AppCompat/Compose), Android System WebView + `adblock-rust` via JNI. `minSdk 26`, `targetSdk 35`, `~3 MB` arm64 release APK. Gradle `8.9` via wrapper (`./gradlew`); `build.sh` is the maintained launcher and uses the wrapper on PC/CI.
+ORION is a lightweight Android browser: plain Kotlin Android Views (no AppCompat/Compose), Android System WebView + `adblock-rust` via JNI. `minSdk 26`, `targetSdk 35`, `~3 MB` arm64 release APK. Gradle `8.9` via wrapper (`./gradlew`); `build.sh` is the maintained launcher and uses the wrapper on PC/CI.
 
 **Naming map (intentional):**
-- User-facing app & repo: **OSIRIS** (`osiris-browser`)
+- User-facing app & repo: **ORION** (`orion-browser`)
 - Android package ID: `app.ember.browser` (dev builds: `app.ember.browser.dev`, installs side-by-side)
 - Release APK assets & signing keys: `orion-*` (`orion-arm64-v8a.apk`, `orionKeystore`, etc.) — keep for update compatibility
 

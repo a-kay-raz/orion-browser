@@ -180,7 +180,7 @@ object Changelog {
 
         s.option("View releases on GitHub", "Full commit history and older versions", R.drawable.ic_external) {
             runCatching {
-                act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/a-kay-raz/osiris-browser/releases")))
+                act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/a-kay-raz/orion-browser/releases")))
             }
         }
         s.buttons(null, "Let's go") {}
