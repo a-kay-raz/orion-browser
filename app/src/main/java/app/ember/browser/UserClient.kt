@@ -28,7 +28,7 @@ object UserClient {
         val summary: String,
         val isDesktop: Boolean,
     ) {
-        DEFAULT("default", "Osiris (Android Chrome)", "Default", "Clean Android mobile Chrome", false),
+        DEFAULT("default", "Orion (Android Chrome)", "Default", "Clean Android mobile Chrome", false),
         WINDOWS("windows", "Chrome (Windows)", "Windows", "Best for WhatsApp Web & desktop apps", true),
         MACOS("macos", "Safari (macOS)", "macOS", "Desktop Apple Safari", true),
         LINUX("linux", "Chrome (Linux)", "Linux", "Classic Linux desktop Chrome", true),

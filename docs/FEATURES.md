@@ -1,6 +1,6 @@
-# OSIRIS Features
+# ORION Features
 
-Living master list of **everything currently implemented** in OSIRIS (`app.ember.browser`).
+Living master list of **everything currently implemented** in ORION (`app.ember.browser`).
 
 > **Rule (see [`AGENTS.md`](../AGENTS.md)):** Every commit that adds, changes, or removes a user-facing feature must update this file in the same commit.
 

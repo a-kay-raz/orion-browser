@@ -40,8 +40,8 @@ object Passwords {
     fun sheet(a: Activity) {
         val name = providerName(a)
         val s = Sheet(a, "Passwords",
-            if (name != null) "$name fills in and saves your passwords in OSIRIS"
-            else "Turn on a password manager to fill in and save passwords in OSIRIS")
+            if (name != null) "$name fills in and saves your passwords in ORION"
+            else "Turn on a password manager to fill in and save passwords in ORION")
         val pkg = providerPackage(a)
         val launch = pkg?.let { a.packageManager.getLaunchIntentForPackage(it) }
         when {

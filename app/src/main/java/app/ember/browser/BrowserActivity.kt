@@ -849,7 +849,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // One UI pill: the page's title (without the " - Site name" tail), else the site
         val line: CharSequence = when {
             t.isHome -> if (t.incognito) "Incognito" else "Search"
-            t.internal != null -> INTERNAL_PAGES[t.internal] ?: "OSIRIS"
+            t.internal != null -> INTERNAL_PAGES[t.internal] ?: "ORION"
             t.pdfName != null -> t.pdfName!!
             Markdown.isMarkdownName(t.title) -> t.title
             else -> pillTitle(t.title) ?: (t.host?.removePrefix("www.")?.removePrefix("m.") ?: t.url)
@@ -1638,7 +1638,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit) {
         val def = Downloads.appLabel(this, app.ember.browser.data.Prefs.downloadApp)
         Sheet(this, name, "Download this file?")
-            .option("In app", "Fast parallel downloading inside OSIRIS", R.drawable.ic_download) { go(false) }
+            .option("In app", "Fast parallel downloading inside ORION", R.drawable.ic_download) { go(false) }
             .option("External app",
                 if (def != null) "Hand the link to $def" else "Hand the link to a download app (ADM, 1DM…)",
                 R.drawable.ic_external) { go(true) }
@@ -1648,7 +1648,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun askCookieDownload(name: String, go: (external: Boolean) -> Unit) {
         val def = Downloads.appLabel(this, app.ember.browser.data.Prefs.downloadApp)
         Sheet(this, name, "This site uses cookies, which an external app can't use — the file may come back as a login page.")
-            .option("In app", "Fast parallel downloading inside OSIRIS, cookies work", R.drawable.ic_download) { go(false) }
+            .option("In app", "Fast parallel downloading inside ORION, cookies work", R.drawable.ic_download) { go(false) }
             .option("External app anyway",
                 if (def != null) "Hand the link to $def without cookies" else "Hand the link to a download app without cookies",
                 R.drawable.ic_external) { go(true) }
@@ -1671,7 +1671,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // =================================================================== wallet
 
     private fun cardInfo(t: Tab) = if (t.internal != null) CardInfo(
-        t.id, INTERNAL_PAGES[t.internal] ?: "OSIRIS", "OSIRIS", Kit.sky()[1], "O", internalIcon(t.internal!!), t.thumb, false,
+        t.id, INTERNAL_PAGES[t.internal] ?: "ORION", "ORION", Kit.sky()[1], "O", internalIcon(t.internal!!), t.thumb, false,
         pinned = t.pinned,
     ) else CardInfo(
         t.id, if (t.isHome) "New tab" else pillTitle(t.title) ?: (t.host?.removePrefix("www.") ?: t.displayTitle), if (t.isHome) (if (t.incognito) "Nothing is saved" else "Home") else (t.host?.removePrefix("www.") ?: t.url),
@@ -4259,7 +4259,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (httpsFailed(t, view, errUrl)) return
             if (t !== current) return
             val what = sslProblemLine(error)
-            errorPage(view, errUrl, "Not safe", "OSIRIS didn't open it. $what", "Go back")
+            errorPage(view, errUrl, "Not safe", "ORION didn't open it. $what", "Go back")
             island.ask("⚠", "Not secure", "${host ?: errUrl}\n$what\n\nProceed anyway? Your connection won't be private or authenticated.", "Back", "Proceed anyway") { yes ->
                 if (yes) {
                     bypassKey?.let { sslBypassHosts += it }
@@ -4521,7 +4521,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (onFail != null) onFail() else { island.flash("No app can open this link"); onDone?.invoke() }
             return
         }
-        island.ask("↗", if (app == "app") "Open in an app?" else "Open in $app?", "This link wants to leave OSIRIS", "Stay", "Open") { ok ->
+        island.ask("↗", if (app == "app") "Open in an app?" else "Open in $app?", "This link wants to leave ORION", "Stay", "Open") { ok ->
             if (ok) {
                 try { startActivity(i); onDone?.invoke() } catch (e: Exception) { if (onFail != null) onFail() else onDone?.invoke() }
             } else {

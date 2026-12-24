@@ -24,7 +24,7 @@ enum class SearchEngine(
 
 /** Where downloads go: the fast in-app engine, another app (ADM, 1DM…), or ask each time. */
 enum class DownloadMethod(val label: String, val sub: String) {
-    IN_APP("In app", "Fast parallel downloading inside OSIRIS"),
+    IN_APP("In app", "Fast parallel downloading inside ORION"),
     EXTERNAL("External app", "Hand the link to a download app (ADM, 1DM…)"),
     ASK("Ask every time", "Choose in app or external for each download"),
 }

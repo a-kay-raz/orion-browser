@@ -2,7 +2,7 @@
 
 <a href="docs/osiris-mark.svg"> <img src="docs/osiris-mark.svg" alt="OSIRIS" width="128" /> </a>
 
-# OSIRIS
+# ORION
 
 **Fast. Smooth. Snappy. One floating pill. Zero bloat.**
 
@@ -21,7 +21,7 @@ A **~4.8 MB** Android browser built with plain Android Views, Brave's native Rus
 
 ---
 
-## Why OSIRIS Feels Instant
+## Why ORION Feels Instant
 
 Most mobile browsers bundle a 150 MB Chromium fork, Compose/Material overhead, shopping promos, and multi-bar chrome. OSIRIS takes the opposite path:
 

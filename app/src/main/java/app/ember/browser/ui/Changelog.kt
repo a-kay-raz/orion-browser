@@ -75,7 +75,7 @@ object Changelog {
     ) {
         val col = Kit.Colors(act)
         val sky = Kit.sky()
-        val s = Sheet(act, "What's new", "OSIRIS $version · changes since $SINCE")
+        val s = Sheet(act, "What's new", "ORION $version · changes since $SINCE")
 
         // Hero summary banner
         val hero = LinearLayout(act).apply {

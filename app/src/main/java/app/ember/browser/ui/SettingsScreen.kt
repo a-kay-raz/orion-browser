@@ -137,7 +137,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         row(R.drawable.ic_sparkles, "Gesture guide", "Replay the pill tour") { (act as? BrowserActivity)?.replayGestureGuide() }
 
         // about: the OSIRIS mark, then one quiet line
-        col.addView(Kit.text(this, "OSIRIS", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
+        col.addView(Kit.text(this, "ORION", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = dpi(32f) })
         col.addView(Kit.text(this, "${appVersion()} · WebView ${webViewVersion().substringBefore('.')} · What's new", 12f, c.soft).apply {
             gravity = Gravity.CENTER; alpha = 0.78f
@@ -283,7 +283,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     }
 
     private fun confirmRemoveWebApp(wa: app.ember.browser.WebApp) {
-        Sheet(act, "Remove ${wa.name}?", "Deletes this app from OSIRIS and disables its home-screen shortcut.")
+        Sheet(act, "Remove ${wa.name}?", "Deletes this app from ORION and disables its home-screen shortcut.")
             .buttons("Cancel", "Remove") { deleteWebApp(wa) }
             .show()
     }
@@ -471,7 +471,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     /** The looks: the swatch shows the pill on its page. */
     private fun pickTheme() {
-        val s = Sheet(act, "Theme", "The pill, your tabs and every OSIRIS page follow it")
+        val s = Sheet(act, "Theme", "The pill, your tabs and every ORION page follow it")
         Theme.values().forEach { t ->
             val sw = when (t) {
                 Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt()
@@ -490,7 +490,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun pickDownloadMethod() {
         val s = Sheet(act, "Downloads",
-            "Where files download. Blob and data files always stay in app, and incognito downloads never leave OSIRIS.")
+            "Where files download. Blob and data files always stay in app, and incognito downloads never leave ORION.")
         DownloadMethod.values().forEach { m ->
             s.option(m.label, m.sub,
                 if (m == DownloadMethod.EXTERNAL) R.drawable.ic_external else R.drawable.ic_download,
@@ -589,7 +589,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             if (rm != null && rm.isRoleAvailable(RoleManager.ROLE_BROWSER) && !rm.isRoleHeld(RoleManager.ROLE_BROWSER)) {
                 startActivityForResult(rm.createRequestRoleIntent(RoleManager.ROLE_BROWSER), 1); return
             }
-            if (rm != null && rm.isRoleHeld(RoleManager.ROLE_BROWSER)) { toast("OSIRIS is already your default browser"); return }
+            if (rm != null && rm.isRoleHeld(RoleManager.ROLE_BROWSER)) { toast("ORION is already your default browser"); return }
         }
         runCatching { startActivity(Intent(Settings.ACTION_MANAGE_DEFAULT_APPS_SETTINGS)) }
     }

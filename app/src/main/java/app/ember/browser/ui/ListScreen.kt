@@ -448,7 +448,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         if (mode == "bookmarks") {
             s.option("Export", "Save as an HTML file Chrome and Firefox can import", R.drawable.ic_external) {
                 startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)
-                    .setType("text/html").putExtra(Intent.EXTRA_TITLE, "osiris-bookmarks.html"), REQ_EXPORT)
+                    .setType("text/html").putExtra(Intent.EXTRA_TITLE, "orion-bookmarks.html"), REQ_EXPORT)
             }
             s.option("Import", "From an HTML bookmarks file", R.drawable.ic_download) {
                 startActivityForResult(Intent(Intent.ACTION_OPEN_DOCUMENT).addCategory(Intent.CATEGORY_OPENABLE)

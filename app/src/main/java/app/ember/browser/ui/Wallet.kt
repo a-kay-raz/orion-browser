@@ -1116,7 +1116,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
             orientation = LinearLayout.VERTICAL; gravity = Gravity.BOTTOM
             addView(big)
             addView(TextView(context).apply {
-                text = if (c.home || c.incognito) "OSIRIS" else c.host; textSize = 12f; setTextColor((ink and 0x00FFFFFF) or 0x99000000.toInt()); typeface = Kit.MEDIUM
+                text = if (c.home || c.incognito) "ORION" else c.host; textSize = 12f; setTextColor((ink and 0x00FFFFFF) or 0x99000000.toInt()); typeface = Kit.MEDIUM
                 setSingleLine(); ellipsize = TextUtils.TruncateAt.END
             }, LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(6f) })
         }

@@ -452,7 +452,7 @@ object WebViewSetup {
     /** Disable a removed web app's home-screen shortcut so any leftover icon greys out cleanly. */
     fun disableShortcut(ctx: Context, appId: String) {
         val sm = ctx.getSystemService(ShortcutManager::class.java) ?: return
-        runCatching { sm.disableShortcuts(listOf(WebApps.shortcutId(appId)), "Removed from OSIRIS") }
+        runCatching { sm.disableShortcuts(listOf(WebApps.shortcutId(appId)), "Removed from ORION") }
     }
 
     fun makeRandomId(): String =

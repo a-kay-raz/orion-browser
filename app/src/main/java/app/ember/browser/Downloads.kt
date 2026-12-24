@@ -295,7 +295,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             if (isApk && Build.VERSION.SDK_INT >= 26 &&
                 !activity.packageManager.canRequestPackageInstalls()) {
                 pendingInstall = Triple(uri, name, mime)
-                say("Allow OSIRIS to install apps")
+                say("Allow ORION to install apps")
                 runCatching {
                     activity.startActivity(Intent(Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                         Uri.parse("package:" + activity.packageName))

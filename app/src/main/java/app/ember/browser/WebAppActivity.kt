@@ -242,7 +242,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
             addView(outOfScopeDomain, LinearLayout.LayoutParams(0, -2, 1f))
             addView(chipBtn("App", col) { Haptics.tap(it); mainWeb?.loadUrl(app.startUrl) },
                 LinearLayout.LayoutParams(-2, dp(32)).apply { marginStart = dp(6) })
-            addView(chipBtn("OSIRIS", col) { Haptics.tap(it); openInOsiris(mainWeb?.url ?: app.startUrl) },
+            addView(chipBtn("ORION", col) { Haptics.tap(it); openInOsiris(mainWeb?.url ?: app.startUrl) },
                 LinearLayout.LayoutParams(-2, dp(32)).apply { marginStart = dp(6) })
         }
         root.addView(outOfScopeBar, FrameLayout.LayoutParams(-1, -2, Gravity.TOP))
@@ -962,7 +962,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
         s.option("Share", null, R.drawable.ic_share) {
             startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, UrlUtil.clean(curUrl)), app.name))
         }
-        s.option("Open in OSIRIS", if (space.id != Spaces.DEFAULT_ID) "Opens in ${space.name}" else null, R.drawable.ic_external) {
+        s.option("Open in ORION", if (space.id != Spaces.DEFAULT_ID) "Opens in ${space.name}" else null, R.drawable.ic_external) {
             openInOsiris(curUrl)
         }
         s.check("Desktop site", tab.desktop) { on ->
@@ -977,7 +977,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
                 mainWeb?.reload()
             }
         }
-        s.option("Remove app", "Delete from OSIRIS", R.drawable.ic_trash, iconTint = 0xFFFF453A.toInt()) {
+        s.option("Remove app", "Delete from ORION", R.drawable.ic_trash, iconTint = 0xFFFF453A.toInt()) {
             Sheet(this, "Remove ${app.name}?", "Removes this app and disables its home-screen shortcut.")
                 .buttons("Cancel", "Remove") {
                     val remaining = WebApps.decodeJson(Prefs.webAppsJson).filter { it.id != app.id }
@@ -1009,7 +1009,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
     override fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit) {
         val def = Downloads.appLabel(this, Prefs.downloadApp)
         Sheet(this, name, "Download this file?")
-            .option("In app", "Fast parallel downloading inside OSIRIS", R.drawable.ic_download) { go(false) }
+            .option("In app", "Fast parallel downloading inside ORION", R.drawable.ic_download) { go(false) }
             .option("External app",
                 if (def != null) "Hand the link to $def" else "Hand the link to a download app (ADM, 1DM…)",
                 R.drawable.ic_external) { go(true) }
@@ -1019,7 +1019,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
     override fun askCookieDownload(name: String, go: (external: Boolean) -> Unit) {
         val def = Downloads.appLabel(this, Prefs.downloadApp)
         Sheet(this, name, "This site uses cookies, which an external app can't use — the file may come back as a login page.")
-            .option("In app", "Fast parallel downloading inside OSIRIS, cookies work", R.drawable.ic_download) { go(false) }
+            .option("In app", "Fast parallel downloading inside ORION, cookies work", R.drawable.ic_download) { go(false) }
             .option("External app anyway",
                 if (def != null) "Hand the link to $def without cookies" else "Hand the link to a download app without cookies",
                 R.drawable.ic_external) { go(true) }
