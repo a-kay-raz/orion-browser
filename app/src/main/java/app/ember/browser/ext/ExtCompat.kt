@@ -129,8 +129,9 @@ object ExtCompat {
         "webRequest" to setOf(
             "onBeforeRequest", "onBeforeSendHeaders", "onSendHeaders", "onHeadersReceived",
             "onAuthRequired", "onResponseStarted", "onBeforeRedirect", "onCompleted",
-            "onErrorOccurred", "handlerBehaviorChanged",
+            "onErrorOccurred", "handlerBehaviorChanged", "ResourceType", "filterResponseData",
         ),
+        "publicSuffix" to setOf("getDomain", "isPublicSuffix", "getPublicSuffix"),
         "declarativeNetRequest" to setOf(
             "updateDynamicRules", "getDynamicRules", "updateSessionRules", "getSessionRules",
             "updateEnabledRulesets", "getEnabledRulesets", "getAvailableStaticRuleCount",
@@ -164,6 +165,10 @@ object ExtCompat {
     val PARTIAL_APIS: Set<String> = setOf(
         "webRequest.onBeforeRequest", "webRequest.onBeforeSendHeaders",
         "webRequest.onHeadersReceived", "webRequest.onAuthRequired",
+        // Buffered fetch-proxy path only (GET/HEAD, size-capped), not a true stream.
+        "webRequest.filterResponseData",
+        // Compact embedded suffix list, not the full Public Suffix List.
+        "publicSuffix.getDomain", "publicSuffix.isPublicSuffix", "publicSuffix.getPublicSuffix",
         "identity.getAuthToken", "identity.launchWebAuthFlow", "identity.getProfileUserInfo",
         "offscreen.createDocument", "offscreen.closeDocument", "offscreen.hasDocument",
         "userScripts.register", "userScripts.unregister", "userScripts.update",

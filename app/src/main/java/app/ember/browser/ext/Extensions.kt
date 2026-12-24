@@ -1426,6 +1426,8 @@ object Extensions {
             if (isPermRevoked(ext, "webRequest") || isPermRevoked(ext, "webRequestBlocking")) continue
             val wrSkipUntil = wxWrTimeouts[extId]?.second ?: 0L
             val wrBlockingSkipped = wrSkipUntil > System.currentTimeMillis()
+            var wantStreamFilter = false
+            var streamRespHeaderOps: List<Triple<String, String?, Boolean>> = emptyList()
             for (stage in if (wrBlockingSkipped) emptyList()
                 else listOf("onBeforeRequest", "onBeforeSendHeaders", "onHeadersReceived")) {
                 val regs = stages[stage] ?: continue
@@ -1441,6 +1443,7 @@ object Extensions {
                 }.distinct()
                 val details = webRequestDetails(req, popupFrom ?: pageUrl, tabId, stage, extra, requestId = requestId)
                 val result = evalWebRequestBlocking(ext, stage, details) ?: continue
+                if (result.optBoolean("__streamFilter", false)) wantStreamFilter = true
                 if (result.optBoolean("cancel", false) && (!req.isForMainFrame || popup)) {
                     return if (popup) DnrOutcome.Blocked else DnrOutcome.Response(blockedResp(resType))
                 }
@@ -1472,20 +1475,25 @@ object Extensions {
                     modifiedHeaders = applyHeaderOps(modifiedHeaders ?: req.requestHeaders.orEmpty(), ops)
                 }
                 val respHdrs = result.optJSONArray("responseHeaders")
-                if (respHdrs != null && !req.isForMainFrame) {
+                if (respHdrs != null && (!req.isForMainFrame || wantStreamFilter)) {
                     val ops = (0 until respHdrs.length()).mapNotNull { i ->
                         val h = respHdrs.optJSONObject(i) ?: return@mapNotNull null
                         val name = h.optString("name").takeIf(String::isNotEmpty) ?: return@mapNotNull null
                         Triple(name, h.optString("value"), false)
                     }
-                    fetchProxyResponse(
-                        urlStr, req.method ?: "GET",
-                        modifiedHeaders ?: req.requestHeaders.orEmpty(), ops, incognito, profileName,
-                    )?.let { return DnrOutcome.Response(it) }
+                    if (wantStreamFilter) {
+                        streamRespHeaderOps = ops
+                    } else {
+                        fetchProxyResponse(
+                            urlStr, req.method ?: "GET",
+                            modifiedHeaders ?: req.requestHeaders.orEmpty(), ops, incognito, profileName,
+                        )?.let { return DnrOutcome.Response(it) }
+                    }
                 }
             }
             // Observing stages: fire-and-forget (approx: before the network fetch
             // completes, WebView gives no per-stage hook for subresources).
+            fun fireObserving() {
             for (stage in listOf("onSendHeaders", "onCompleted")) {
                 val regs = stages[stage] ?: continue
                 val matching = (0 until regs.length()).mapNotNull { regs.optJSONObject(it) }
@@ -1503,12 +1511,169 @@ object Extensions {
                 )
                 evalWebRequestAsync(ext, stage, details)
             }
+            }
+            if (wantStreamFilter) {
+                serveStreamFilter(
+                    ext, requestId, urlStr, req.method ?: "GET",
+                    modifiedHeaders ?: req.requestHeaders.orEmpty(),
+                    streamRespHeaderOps, incognito, profileName,
+                )?.let {
+                    fireObserving()
+                    return DnrOutcome.Response(it)
+                }
+            }
+            fireObserving()
         }
         if (modifiedHeaders != null && !req.isForMainFrame) {
             fetchProxyResponse(urlStr, req.method ?: "GET", modifiedHeaders, incognito = incognito, profileName = profileName)
                 ?.let { return DnrOutcome.Response(it) }
         }
         return DnrOutcome.None
+    }
+
+    /** One StreamFilter round-trip into the bg host; null when it does not answer. */
+    private fun evalStreamState(ext: LoadedExt, js: String, deadline: Long): JSONObject? {
+        val text = evalBgSync(ext, js, deadline) ?: return null
+        return runCatching { JSONObject(text) }.getOrNull()
+    }
+
+    /**
+     * Firefox `webRequest.filterResponseData`: WebView never exposes its
+     * response stream, so the host fetches the response itself (the same
+     * fetch-proxy path header rewriting uses, GET/HEAD only) and pipes the
+     * body through the extension's StreamFilter in chunks. Whatever the
+     * extension writes is the body the page gets; disconnect (or a dead
+     * background) lets the remaining original bytes through, close truncates.
+     * When the proxy cannot fetch at all (POST, private IP, oversize), the
+     * filter gets onerror and the original request proceeds unfiltered —
+     * never a fake success. Buffered, so bodies over the cap are served
+     * original with onerror instead of being filtered.
+     */
+    private fun serveStreamFilter(
+        ext: LoadedExt,
+        requestId: String,
+        url: String,
+        method: String,
+        reqHeaders: Map<String, String>,
+        respHeaderOps: List<Triple<String, String?, Boolean>>,
+        incognito: Boolean,
+        profileName: String?,
+    ): WebResourceResponse? {
+        val idJson = JSONObject.quote(requestId)
+        fun streamError(message: String) {
+            evalStreamState(
+                ext, "__osirisStreamError($idJson, ${JSONObject.quote(message)})",
+                System.currentTimeMillis() + 700L,
+            )
+        }
+        val proxied = fetchProxyResponse(url, method, reqHeaders, respHeaderOps, incognito, profileName)
+        if (proxied == null) {
+            streamError("Response could not be fetched for filtering on this browser")
+            return null
+        }
+        val cap = 16 * 1024 * 1024
+        val body = java.io.ByteArrayOutputStream()
+        val buf = ByteArray(64 * 1024)
+        var oversize = false
+        runCatching {
+            val input = proxied.data
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                body.write(buf, 0, n)
+                if (body.size() > cap) { oversize = true; break }
+            }
+        }
+        fun originalResponse(stream: java.io.InputStream) = WebResourceResponse(
+            proxied.mimeType, proxied.encoding, proxied.statusCode,
+            proxied.reasonPhrase, proxied.responseHeaders, stream,
+        )
+        if (oversize) {
+            streamError("Response too large to filter on this browser")
+            return originalResponse(
+                java.io.SequenceInputStream(ByteArrayInputStream(body.toByteArray()), proxied.data),
+            )
+        }
+        val bytes = body.toByteArray()
+        val deadline = System.currentTimeMillis() + 8_000L
+        val out = java.io.ByteArrayOutputStream()
+        var closed = false
+        var disconnected = false
+        var suspended = false
+        fun collect(state: JSONObject?) {
+            if (state == null) return
+            val writes = state.optJSONArray("writes")
+            if (writes != null) {
+                for (i in 0 until writes.length()) {
+                    runCatching {
+                        out.write(android.util.Base64.decode(writes.optString(i), android.util.Base64.DEFAULT))
+                    }
+                }
+            }
+            closed = state.optBoolean("closed", false)
+            disconnected = state.optBoolean("disconnected", false)
+            suspended = state.optBoolean("suspended", false)
+        }
+        val started = evalStreamState(ext, "__osirisStreamStart($idJson)", deadline)
+        if (started == null) {
+            streamError("Extension background did not answer")
+            return originalResponse(ByteArrayInputStream(bytes))
+        }
+        collect(started)
+        var offset = 0
+        val chunkSize = 128 * 1024
+        while (offset < bytes.size && !closed && !disconnected) {
+            if (suspended) {
+                // Give the extension a bounded chance to resume; a filter
+                // left suspended must not hang the page load.
+                val waitUntil = minOf(deadline, System.currentTimeMillis() + 3_000L)
+                while (suspended && !closed && !disconnected &&
+                    System.currentTimeMillis() < waitUntil
+                ) {
+                    Thread.sleep(50L)
+                    collect(evalStreamState(ext, "__osirisStreamState($idJson)", waitUntil))
+                }
+                if (suspended && !closed && !disconnected) {
+                    streamError("StreamFilter left suspended")
+                    out.write(bytes, offset, bytes.size - offset)
+                    offset = bytes.size
+                    break
+                }
+                continue
+            }
+            val end = minOf(bytes.size, offset + chunkSize)
+            val b64 = android.util.Base64.encodeToString(
+                bytes.copyOfRange(offset, end), android.util.Base64.NO_WRAP,
+            )
+            val state = evalStreamState(
+                ext, "__osirisStreamChunk($idJson, ${JSONObject.quote(b64)})", deadline,
+            )
+            if (state == null) {
+                // Background died mid-stream: remaining original bytes go
+                // through rather than truncating the page.
+                out.write(bytes, offset, bytes.size - offset)
+                offset = bytes.size
+                break
+            }
+            collect(state)
+            offset = end
+            if (disconnected && offset < bytes.size) {
+                out.write(bytes, offset, bytes.size - offset)
+                offset = bytes.size
+            }
+        }
+        if (!closed && !disconnected && offset >= bytes.size) {
+            collect(evalStreamState(ext, "__osirisStreamStop($idJson)", deadline))
+            // Async onstop handlers write after the eval returns; wait a
+            // bounded moment for close/disconnect before serving.
+            val waitUntil = minOf(deadline, System.currentTimeMillis() + 1_500L)
+            while (!closed && !disconnected && System.currentTimeMillis() < waitUntil) {
+                Thread.sleep(50L)
+                collect(evalStreamState(ext, "__osirisStreamState($idJson)", waitUntil))
+            }
+        }
+        evalStreamState(ext, "__osirisStreamDone($idJson)", System.currentTimeMillis() + 700L)
+        return originalResponse(ByteArrayInputStream(out.toByteArray()))
     }
 
     fun notifyWebRequestError(url: String?, tabId: Long, incognito: Boolean, error: String?) {

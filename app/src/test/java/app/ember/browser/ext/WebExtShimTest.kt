@@ -158,6 +158,27 @@ class WebExtShimTest {
         assertTrue(bundle.contains("globalThis.XMLHttpRequest = _ProxyXHR;"))
     }
 
+    @Test fun shimHasWebRequestResourceTypeFilterAndPublicSuffix() {
+        val shim = WebExtShim.buildApiShim(
+            bridgeName = "__osirisWxPage",
+            extId = "ubo1",
+            secret = "secU",
+            manifestJson = """{"manifest_version":2,"name":"uBO"}""",
+            locales = emptyMap(),
+            contextKind = "background",
+            includeFetchProxy = true,
+        )
+        assertTrue(shim.contains("ResourceType: {"))
+        assertTrue(shim.contains("MAIN_FRAME: 'main_frame'"))
+        assertTrue(shim.contains("XMLHTTPREQUEST: 'xmlhttprequest'"))
+        assertTrue(shim.contains("filterResponseData(requestId)"))
+        assertTrue(shim.contains("__osirisStreamChunk"))
+        assertTrue(shim.contains("publicSuffix: _publicSuffix"))
+        assertTrue(shim.contains("getDomain(domain, options, cb)"))
+        assertTrue(shim.contains("isPublicSuffix(domain, options, cb)"))
+        assertTrue(shim.contains("getPublicSuffix(domain, options, cb)"))
+    }
+
     private fun assertEqualsRegex(expected: String, actual: String) {
         assertTrue("Expected $expected but got $actual", expected == actual)
     }

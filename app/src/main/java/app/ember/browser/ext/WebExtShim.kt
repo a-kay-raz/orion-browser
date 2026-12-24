@@ -1220,22 +1220,31 @@ object WebExtShim {
     const entries = _wrStages[stage] || [];
     const out = {};
     const promises = [];
-    for (const e of entries) {
-      if (!_wrMatches(e.filter, details)) continue;
-      let r;
-      try { r = e.fn(details); } catch (_) { continue; }
-      if (r && typeof r.then === 'function') {
-        promises.push(Promise.resolve(r).then(v => _wrMerge(out, v), () => {}));
-      } else {
-        _wrMerge(out, r);
+    const ctx = { stage, requestId: String(details.requestId || ''), out };
+    const prevCtx = _wrCurrentCtx;
+    _wrCurrentCtx = ctx;
+    try {
+      for (const e of entries) {
+        if (!_wrMatches(e.filter, details)) continue;
+        let r;
+        try { r = e.fn(details); } catch (_) { continue; }
+        if (r && typeof r.then === 'function') {
+          promises.push(Promise.resolve(r).then(v => _wrMerge(out, v), () => {}));
+        } else {
+          _wrMerge(out, r);
+        }
       }
+    } finally {
+      _wrCurrentCtx = prevCtx;
     }
     if (!promises.length) {
       try { return JSON.stringify(out); } catch (_) { return '{}'; }
     }
     const token = 'wr' + (++_wrSeq);
     _wrPending[token] = null;
+    _wrPendingCtx.set(ctx.requestId, ctx);
     Promise.all(promises).then(() => {
+      _wrPendingCtx.delete(ctx.requestId);
       try { _wrPending[token] = JSON.stringify(out); } catch (_) { _wrPending[token] = '{}'; }
     });
     return JSON.stringify({ __pending: token });
@@ -1247,8 +1256,249 @@ object WebExtShim {
     delete _wrPending[token];
     return v;
   };
+  // Firefox webRequest.filterResponseData: WebView cannot hand its response
+  // stream to JS, so when a listener asks for a filter the host fetches the
+  // response itself (fetch-proxy path) and pipes the body through here in
+  // chunks; whatever the extension writes is served as the response body.
+  const _streamFilters = new Map();
+  const _wrPendingCtx = new Map();
+  let _wrCurrentCtx = null;
+  function _sfB64ToBytes(b64) {
+    const bin = atob(b64);
+    const bytes = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) bytes[i] = bin.charCodeAt(i);
+    return bytes;
+  }
+  function _sfBytesToB64(bytes) {
+    let bin = '';
+    const chunk = 0x8000;
+    for (let i = 0; i < bytes.length; i += chunk) {
+      bin += String.fromCharCode.apply(null, bytes.subarray(i, i + chunk));
+    }
+    return btoa(bin);
+  }
+  function _makeStreamFilter() {
+    const f = {
+      status: 'uninitialized',
+      error: '',
+      onstart: null,
+      ondata: null,
+      onstop: null,
+      onerror: null,
+      _writes: [],
+      _closed: false,
+      _disconnected: false,
+      _suspended: false,
+      write(data) {
+        if (f._closed || f._disconnected) throw new Error('StreamFilter is closed');
+        let bytes;
+        if (data instanceof ArrayBuffer) bytes = new Uint8Array(data);
+        else if (ArrayBuffer.isView(data)) {
+          bytes = new Uint8Array(data.buffer, data.byteOffset, data.byteLength);
+        } else {
+          throw new Error('StreamFilter.write requires an ArrayBuffer');
+        }
+        f._writes.push(_sfBytesToB64(bytes));
+      },
+      close() {
+        if (!f._closed) { f._closed = true; f.status = 'closed'; }
+      },
+      disconnect() {
+        if (!f._closed && !f._disconnected) {
+          f._disconnected = true;
+          f.status = 'disconnected';
+        }
+      },
+      suspend() {
+        if (f.status === 'transferringdata') {
+          f._suspended = true;
+          f.status = 'suspended';
+        }
+      },
+      resume() {
+        if (f._suspended) { f._suspended = false; f.status = 'transferringdata'; }
+      }
+    };
+    return f;
+  }
+  function _filterResponseData(requestId) {
+    const id = String(requestId);
+    const ctx = (_wrCurrentCtx && _wrCurrentCtx.requestId === id)
+      ? _wrCurrentCtx : _wrPendingCtx.get(id);
+    if (!ctx || ctx.stage !== 'onBeforeRequest') {
+      throw new Error('filterResponseData must be called from an onBeforeRequest listener');
+    }
+    let f = _streamFilters.get(id);
+    if (!f) {
+      f = _makeStreamFilter();
+      _streamFilters.set(id, f);
+    }
+    ctx.out.__streamFilter = true;
+    return f;
+  }
+  function _sfState(f) {
+    if (!f) {
+      return JSON.stringify({
+        writes: [], closed: true, disconnected: true, suspended: false,
+        status: 'disconnected'
+      });
+    }
+    const writes = f._writes;
+    f._writes = [];
+    return JSON.stringify({
+      writes, closed: f._closed, disconnected: f._disconnected,
+      suspended: f._suspended, status: f.status
+    });
+  }
+  globalThis.__osirisStreamStart = function(id) {
+    const f = _streamFilters.get(String(id));
+    if (f && f.status === 'uninitialized') {
+      f.status = 'transferringdata';
+      if (typeof f.onstart === 'function') { try { f.onstart({}); } catch (_) {} }
+    }
+    return _sfState(f);
+  };
+  globalThis.__osirisStreamChunk = function(id, b64) {
+    const f = _streamFilters.get(String(id));
+    if (f && !f._closed && !f._disconnected && typeof f.ondata === 'function') {
+      const bytes = _sfB64ToBytes(b64);
+      try { f.ondata({ data: bytes.buffer }); } catch (_) {}
+    }
+    return _sfState(f);
+  };
+  globalThis.__osirisStreamStop = function(id) {
+    const f = _streamFilters.get(String(id));
+    if (f && !f._closed && !f._disconnected) {
+      f.status = 'finishedtransferringdata';
+      if (typeof f.onstop === 'function') { try { f.onstop({}); } catch (_) {} }
+    }
+    return _sfState(f);
+  };
+  globalThis.__osirisStreamError = function(id, message) {
+    const f = _streamFilters.get(String(id));
+    if (f) {
+      f.status = 'failed';
+      f.error = String(message || 'Stream filter failed');
+      if (typeof f.onerror === 'function') { try { f.onerror({}); } catch (_) {} }
+      _streamFilters.delete(String(id));
+    }
+    return _sfState(f);
+  };
+  globalThis.__osirisStreamState = function(id) {
+    return _sfState(_streamFilters.get(String(id)));
+  };
+  globalThis.__osirisStreamDone = function(id) {
+    _streamFilters.delete(String(id));
+    return '{}';
+  };
+
+  // Firefox browser.publicSuffix over a compact embedded suffix list (common
+  // multi-part ICANN suffixes + well-known private suffixes, not the full
+  // PSL). Unknown TLDs follow the PSL default rule: last label is the suffix.
+  const _pslIcann = new Set((
+    'co.uk org.uk me.uk net.uk ac.uk gov.uk nhs.uk police.uk mod.uk sch.uk ' +
+    'co.in org.in net.in gov.in ac.in edu.in res.in mil.in firm.in ind.in gen.in nic.in ' +
+    'com.au net.au org.au edu.au gov.au asn.au id.au ' +
+    'co.nz org.nz net.nz ac.nz govt.nz school.nz ' +
+    'co.jp ne.jp or.jp go.jp ac.jp ad.jp ed.jp gr.jp lg.jp ' +
+    'com.br net.br org.br gov.br mil.br edu.br ' +
+    'com.cn net.cn org.cn gov.cn edu.cn ac.cn ' +
+    'com.tw org.tw net.tw gov.tw edu.tw com.hk org.hk net.hk gov.hk edu.hk ' +
+    'com.sg org.sg net.sg gov.sg edu.sg co.kr or.kr ne.kr go.kr ac.kr ' +
+    'co.za org.za net.za gov.za ac.za com.mx org.mx gob.mx edu.mx ' +
+    'com.ar org.ar gob.ar net.ar com.tr org.tr net.tr gov.tr edu.tr ' +
+    'co.il org.il net.il gov.il ac.il co.id or.id ac.id go.id sch.id ' +
+    'com.ua org.ua net.ua gov.ua edu.ua com.pl org.pl net.pl gov.pl edu.pl ' +
+    'com.vn org.vn net.vn gov.vn edu.vn co.th ac.th go.th or.th net.th ' +
+    'com.my org.my net.my gov.my edu.my com.ph org.ph net.ph gov.ph edu.ph ' +
+    'com.pk org.pk net.pk gov.pk edu.pk com.bd org.bd net.bd gov.bd ac.bd ' +
+    'com.lk org.lk gov.lk ac.lk com.np org.np gov.np edu.np ' +
+    'com.eg org.eg gov.eg edu.eg com.ng org.ng gov.ng edu.ng ' +
+    'co.ke or.ke go.ke ac.ke com.gh org.gh gov.gh edu.gh ' +
+    'com.pe org.pe gob.pe edu.pe gob.cl gov.cl com.co org.co gov.co edu.co ' +
+    'com.ve org.ve gob.ve com.uy org.uy gub.uy com.py org.py gov.py ' +
+    'com.bo org.bo gob.bo com.ec org.ec gob.ec com.gt org.gt gob.gt ' +
+    'com.do org.do gob.do com.cu org.cu gov.cu com.jm org.jm gov.jm ' +
+    'com.tt org.tt gov.tt com.bs org.bs gov.bs com.bz org.bz gov.bz ' +
+    'com.fj org.fj gov.fj com.pg org.pg gov.pg com.sb org.sb gov.sb ' +
+    'com.vu org.vu gov.vu com.to org.to gov.to com.ws org.ws gov.ws ' +
+    'com.ki org.ki gov.ki com.mv org.mv gov.mv com.mu org.mu gov.mu ' +
+    'com.mt org.mt gov.mt com.cy org.cy gov.cy ac.cy'
+  ).split(' '));
+  const _pslPrivate = new Set((
+    'github.io gitlab.io bitbucket.io sourceforge.io readthedocs.io gitbook.io ' +
+    'netlify.app vercel.app pages.dev workers.dev web.app firebaseapp.com appspot.com ' +
+    'herokuapp.com blogspot.com wordpress.com substack.com tumblr.com squarespace.com ' +
+    'wixsite.com weebly.com s3.amazonaws.com cloudfront.net azurewebsites.net cloudapp.net ' +
+    'glitch.me replit.dev repl.co deno.dev fly.dev railway.app onrender.com surge.sh ' +
+    'notion.site framer.website webflow.io ghost.io codeberg.page neocities.org itch.io ' +
+    'ngrok.io ngrok-free.app trycloudflare.com'
+  ).split(' '));
+  function _pslHost(domain) {
+    let h = String(domain || '').trim().toLowerCase();
+    h = h.replace(/^[a-z][a-z0-9+.-]*:\/\//, '');
+    h = h.split('/')[0].split('?')[0].split('#')[0];
+    h = h.substring(h.lastIndexOf('@') + 1);
+    if (h.startsWith('[')) return '';
+    h = h.split(':')[0].replace(new RegExp('[.]+' + _D), '');
+    if (!h || h === 'localhost' || new RegExp('^[0-9.]+' + _D).test(h)) return '';
+    const parts = h.split('.');
+    if (parts.some(part => !part || /\s|_/.test(part))) return '';
+    return h;
+  }
+  function _pslSuffix(domain, options) {
+    const host = _pslHost(domain);
+    if (!host) return null;
+    const opts = options || {};
+    const allowIcann = opts.allowIcann !== false;
+    const allowPrivate = opts.allowPrivate !== false;
+    const parts = host.split('.');
+    for (let n = Math.min(3, parts.length); n >= 2; n--) {
+      const cand = parts.slice(parts.length - n).join('.');
+      if ((allowPrivate && _pslPrivate.has(cand)) ||
+          (allowIcann && _pslIcann.has(cand))) return cand;
+    }
+    return parts[parts.length - 1];
+  }
+  const _publicSuffix = {
+    getPublicSuffix(domain, options, cb) {
+      if (typeof options === 'function') { cb = options; options = null; }
+      return _withCb(Promise.resolve(_pslSuffix(domain, options)), cb);
+    },
+    isPublicSuffix(domain, options, cb) {
+      if (typeof options === 'function') { cb = options; options = null; }
+      const host = _pslHost(domain);
+      return _withCb(
+        Promise.resolve(!!host && host === _pslSuffix(domain, options)), cb);
+    },
+    getDomain(domain, options, cb) {
+      if (typeof options === 'function') { cb = options; options = null; }
+      const host = _pslHost(domain);
+      const suffix = _pslSuffix(domain, options);
+      let out = null;
+      if (host && suffix && host !== suffix) {
+        const rest = host.substring(0, host.length - suffix.length - 1);
+        const label = rest.split('.').pop();
+        if (label) out = label + '.' + suffix;
+      }
+      return _withCb(Promise.resolve(out), cb);
+    }
+  };
+
   const _webRequest = {
     MAX_HANDLER_BEHAVIOR_CHANGED_CALLS_PER_10_MINUTES: 20,
+    // Chrome + Firefox ResourceType values (Firefox adds imageset,
+    // object_subrequest, beacon, web_manifest, xslt, dtd, speculative).
+    ResourceType: {
+      MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame', STYLESHEET: 'stylesheet',
+      SCRIPT: 'script', IMAGE: 'image', IMAGESET: 'imageset', FONT: 'font',
+      OBJECT: 'object', OBJECT_SUBREQUEST: 'object_subrequest',
+      XMLHTTPREQUEST: 'xmlhttprequest', PING: 'ping', BEACON: 'beacon',
+      CSP_REPORT: 'csp_report', MEDIA: 'media', WEBSOCKET: 'websocket',
+      WEB_MANIFEST: 'web_manifest', XSLT: 'xslt', DTD: 'dtd',
+      SPECULATIVE: 'speculative', OTHER: 'other'
+    },
+    filterResponseData(requestId) { return _filterResponseData(requestId); },
     handlerBehaviorChanged(cb) { return _withCb(Promise.resolve(), cb); },
     onBeforeRequest: _wrEvent('onBeforeRequest'),
     onBeforeSendHeaders: _wrEvent('onBeforeSendHeaders'),
@@ -2135,6 +2385,7 @@ object WebExtShim {
     notifications: _notifications,
     webNavigation: _webNavigation,
     webRequest: _webRequest,
+    publicSuffix: _publicSuffix,
     declarativeNetRequest: _dnr,
     scripting: _scripting,
     i18n: _i18n,

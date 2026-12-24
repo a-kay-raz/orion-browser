@@ -77,6 +77,7 @@ Living master list of **everything currently implemented** in ORION (`app.ember.
 
 ## Extensions (Experimental, Tier 1 Only)
 - **Pin to toolbar** — a pinned extension shows its icon (with badge) in a round button beside the pill; tap opens its popup (or fires `action.onClicked`); at most three show, the rest sit behind a `+N` overflow list. Master switch off / disabled / not allowed in Incognito hides the icon.
+- **MV2 webRequest extras** — `webRequest.ResourceType` enum, Firefox `browser.publicSuffix` (`getDomain`/`isPublicSuffix`/`getPublicSuffix` over a compact embedded suffix list), and `webRequest.filterResponseData` StreamFilter (host fetches via the fetch-proxy path and pipes the body through the extension in chunks; GET/HEAD and size-capped, onerror + unfiltered original otherwise).
 - **User-script messaging** — scripts registered via `chrome.userScripts` (USER_SCRIPT world) message the background through `runtime.onUserScriptMessage` / `runtime.onUserScriptConnect` with sender tab/url and sendResponse/Promise replies; ordinary content scripts keep using `runtime.onMessage` / `runtime.onConnect`.
 - **Userscripts (`.user.js`) & Userstyles (`.user.css`)** (`ext/`, `ui/ExtUi.kt`, `ui/ExtStoreScreen.kt`) — opt-in gate in Settings; store browser (with lifecycle-safe async callbacks), URL/file import, `@connect` consent prompts, null-prototype RPC payloads/maps, strict JSON storage validation (`isValidJsonValue()`), Incognito storage separation, and Stylus compilation. *(Tier 2 WebExtensions were removed.)*
 
