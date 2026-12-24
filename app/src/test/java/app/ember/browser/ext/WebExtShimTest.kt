@@ -124,7 +124,10 @@ class WebExtShimTest {
             contextKind = "background",
             includeFetchProxy = true,
         )
-        assertTrue(bg.contains("const _onMessage = _makeEvent(true,"))
+        assertTrue(bg.contains("const _onMessage = _makeMessageEvent();"))
+        assertTrue(bg.contains("_runtime.onUserScriptMessage = _onUserScriptMessage;"))
+        assertTrue(bg.contains("_runtime.onUserScriptConnect = _onUserScriptConnect;"))
+        assertTrue(bg.contains("m.userScript ? _onUserScriptMessage : _onMessage"))
         assertTrue(bg.contains("const _onAlarm = _makeEvent(true);"))
         assertTrue(bg.contains("const _actionClicked = _makeEvent(true);"))
         assertTrue(bg.contains("globalThis.XMLHttpRequest = _ProxyXHR;"))

@@ -3865,6 +3865,7 @@ object Extensions {
                             existingLp?.isTop ?: isMainFrame,
                         )
                         val push = JSONObject().put("sec", ext.secret).put("push", "wx.runtime.message")
+                            .put("userScript", args.optBoolean("userScript"))
                             .put("msgId", msgId).put("sender", senderObj)
                             .put("msg", args.opt("msg") ?: JSONObject.NULL).toString()
                         main.post { targets.forEach { p -> runCatching { p.postMessage(push) } } }
@@ -3956,6 +3957,7 @@ object Extensions {
                                     existingLp?.isTop ?: isMainFrame,
                                 )
                                 val push = JSONObject().put("sec", ext.secret).put("push", "wx.port.connect")
+                                    .put("userScript", args.optBoolean("userScript"))
                                     .put("portId", portId).put("name", name).put("sender", senderObj).toString()
                                 val queued = ArrayList<String>()
                                 while (true) queued += entry.pendingToPeers.poll() ?: break
@@ -4943,14 +4945,17 @@ object Extensions {
                     excludeGlobs = sList("excludeGlobs"),
                     cssOrigin = sc.optString("cssOrigin", "author"),
                     persistAcrossSessions = sc.optBoolean("persistAcrossSessions", true),
-                ) to sc.optString("inlineCode").takeIf(String::isNotEmpty)
+                ) to (sc.optString("inlineCode").takeIf(String::isNotEmpty) to
+                    (sc.optString("source") == "userScripts" &&
+                        !sc.optString("userWorld", "USER_SCRIPT").equals("MAIN", true)))
             }
         }
-        val filtered = (m.contentScripts.map { it to null } + registered)
+        val filtered = (m.contentScripts.map { it to (null as String? to false) } + registered)
             .filter { (cs, _) -> cs.world.equals(worldFilter, ignoreCase = true) && cs.matches.isNotEmpty() }
         if (filtered.isEmpty()) return null
         val pkgDir = File(File(extRoot, ext.row.id), "pkg")
-        val entries = filtered.mapNotNull { (cs, inlineCode) ->
+        val entries = filtered.mapNotNull { (cs, inlineAndUser) ->
+            val (inlineCode, isUserScript) = inlineAndUser
             // Dynamic registerContentScripts paths are raw extension input:
             // keep reads inside pkg/ or "../../<other>/wx-state.json" leaks.
             fun pkgFile(rel: String): File? {
@@ -4975,6 +4980,7 @@ object Extensions {
                 excludeGlobs = cs.excludeGlobs,
                 inlineCode = listOfNotNull(inlineCode),
                 cssOrigin = cs.cssOrigin,
+                userScript = isUserScript,
             )
         }
         if (entries.isEmpty()) return null

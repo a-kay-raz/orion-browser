@@ -47,6 +47,9 @@ object WebExtShim {
         val excludeGlobs: List<String> = emptyList(),
         val inlineCode: List<String> = emptyList(),
         val cssOrigin: String = "author",
+        // Registered via chrome.userScripts (USER_SCRIPT world): its
+        // runtime messaging routes to onUserScriptMessage/onUserScriptConnect.
+        val userScript: Boolean = false,
     )
 
     /** Escape a string as a JS string literal (without surrounding quotes). */
@@ -418,7 +421,8 @@ object WebExtShim {
     try { return typeof window !== 'undefined' && window === window.top; } catch (_) { return false; }
   }
 
-  const _onMessage = _makeEvent(true,
+  function _makeMessageEvent() {
+    return _makeEvent(true,
     (msg, sender, sendResponse, msgId, state) => {
       // No listener arrived inside the buffer window: tell the host so the
       // sender gets Chrome's "Could not establish connection" instead of null.
@@ -447,7 +451,42 @@ object WebExtShim {
       }
       return asyncFlag;
     });
+  }
+  const _onMessage = _makeMessageEvent();
+  const _onUserScriptMessage = _makeMessageEvent();
   const _onConnect = _makeEvent(true);
+  const _onUserScriptConnect = _makeEvent(true);
+
+  // User-script-world messaging is tagged so the host routes it to
+  // runtime.onUserScriptMessage/onUserScriptConnect, never onMessage.
+  function _runtimeSendMessage(userScript, args) {
+    let msg, cb;
+    if (typeof args[0] === 'string') {
+      if (args[0] !== _ID) {
+        cb = args.find(a => typeof a === 'function');
+        return _withCb(
+          Promise.reject(new Error('Messaging other extensions is not supported on this browser')), cb);
+      }
+      msg = args[1];
+      cb = args.slice(2).find(a => typeof a === 'function');
+    } else {
+      msg = args[0];
+      cb = args.slice(1).find(a => typeof a === 'function');
+    }
+    return _withCb(_rpc('wx.runtime.sendMessage', { msg, userScript: !!userScript }), cb);
+  }
+  function _runtimeConnect(userScript, args) {
+    let info = {};
+    if (typeof args[0] === 'string') {
+      if (args[0] !== _ID) {
+        throw new Error('Messaging other extensions is not supported on this browser');
+      }
+      info = args[1] || {};
+    } else {
+      info = args[0] || {};
+    }
+    return _connectPort(info.name || '', userScript ? { userScript: true } : {});
+  }
   const _onStorageChanged = _makeEvent();
   const _storageAreaEvents = {
     local: _makeEvent(), sync: _makeEvent(), session: _makeEvent(), managed: _makeEvent()
@@ -536,34 +575,8 @@ object WebExtShim {
       throw new Error('runtime.connectNative (native messaging) is not supported on this browser');
     },
     getPackageDirectoryEntry(cb) { return _withCb(_notSup('runtime.getPackageDirectoryEntry'), cb); },
-    sendMessage(...args) {
-      let msg, cb;
-      if (typeof args[0] === 'string') {
-        if (args[0] !== _ID) {
-          cb = args.find(a => typeof a === 'function');
-          return _withCb(
-            Promise.reject(new Error('Messaging other extensions is not supported on this browser')), cb);
-        }
-        msg = args[1];
-        cb = args.slice(2).find(a => typeof a === 'function');
-      } else {
-        msg = args[0];
-        cb = args.slice(1).find(a => typeof a === 'function');
-      }
-      return _withCb(_rpc('wx.runtime.sendMessage', { msg }), cb);
-    },
-    connect(...args) {
-      let info = {};
-      if (typeof args[0] === 'string') {
-        if (args[0] !== _ID) {
-          throw new Error('Messaging other extensions is not supported on this browser');
-        }
-        info = args[1] || {};
-      } else {
-        info = args[0] || {};
-      }
-      return _connectPort(info.name || '', {});
-    },
+    sendMessage(...args) { return _runtimeSendMessage(false, args); },
+    connect(...args) { return _runtimeConnect(false, args); },
     onMessage: _onMessage,
     onConnect: _onConnect,
     onMessageExternal: _makeEvent(),
@@ -576,6 +589,12 @@ object WebExtShim {
     onBrowserUpdateAvailable: _makeEvent(),
     onRestartRequired: _makeEvent()
   };
+  // Chrome exposes these in the background / extension pages only; a
+  // content script touching them is a genuine missing API.
+  if (_CTX !== 'content') {
+    _runtime.onUserScriptMessage = _onUserScriptMessage;
+    _runtime.onUserScriptConnect = _onUserScriptConnect;
+  }
 
   function _makeStorageArea(area) {
     const managed = area === 'managed';
@@ -2205,12 +2224,13 @@ object WebExtShim {
           state.replied = true;
           _rpc('wx.runtime.reply', { msgId, resp }).catch(() => {});
         };
-        _onMessage._fire(m.msg, m.sender || { id: _ID }, sendResponse, msgId, state);
+        (m.userScript ? _onUserScriptMessage : _onMessage)
+          ._fire(m.msg, m.sender || { id: _ID }, sendResponse, msgId, state);
         break;
       }
       case 'wx.port.connect': {
         const port = _makePort(m.portId, m.name, m.sender);
-        _onConnect._fire(port);
+        (m.userScript ? _onUserScriptConnect : _onConnect)._fire(port);
         break;
       }
       case 'wx.port.message': {
@@ -2453,6 +2473,24 @@ object WebExtShim {
   }) : _api;
   globalThis.chrome = _wrappedApi;
   globalThis.browser = _wrappedApi;
+  if (_CTX === 'content') {
+    // USER_SCRIPT-world scripts run in this same bundle but must message
+    // through onUserScriptMessage/onUserScriptConnect: the bundle hands
+    // them this chrome whose runtime messaging is tagged userScript.
+    const _userRuntime = Object.create(_runtime);
+    _userRuntime.sendMessage = function(...args) { return _runtimeSendMessage(true, args); };
+    _userRuntime.connect = function(...args) { return _runtimeConnect(true, args); };
+    const _userExtension = Object.create(_extension);
+    _userExtension.sendRequest = function(...args) { return _runtimeSendMessage(true, args); };
+    _userExtension.connect = function(...args) { return _runtimeConnect(true, args); };
+    const _userChrome = Object.create(_wrappedApi);
+    _userChrome.runtime = _userRuntime;
+    _userChrome.extension = _userExtension;
+    try {
+      Object.defineProperty(globalThis, '__osirisUserChrome',
+        { value: _userChrome, configurable: true });
+    } catch(_) { globalThis.__osirisUserChrome = _userChrome; }
+  }
   ${if (contextKind != "content") """
   if (typeof globalThis.addEventListener === 'function') {
     const _errSeen = new Set();
@@ -3106,12 +3144,21 @@ object WebExtShim {
             val allJs = e.jsBodies + e.inlineCode
             if (allJs.isNotEmpty()) {
                 sb.append("    _runAt('").append(e.runAt).append("', () => {\n")
+                // User-script-world entries get the tagged chrome as a
+                // parameter so bare chrome/browser (incl. async closures)
+                // message via onUserScriptMessage, not onMessage.
+                val wrapUser = e.userScript && includeApiShim
+                if (wrapUser) sb.append("      (function(chrome, browser) {\n")
                 // One file throwing must not kill the entry's later files;
                 // they still share this scope like Chrome's shared global.
                 for (js in allJs) {
                     sb.append("      try {\n")
                     sb.append(js)
                     sb.append("\n      } catch(_e) { console.error('[osiris-wx]', _e); }\n")
+                }
+                if (wrapUser) {
+                    sb.append("      }).call(globalThis, globalThis.__osirisUserChrome,")
+                    sb.append(" globalThis.__osirisUserChrome);\n")
                 }
                 sb.append("    });\n")
             }
