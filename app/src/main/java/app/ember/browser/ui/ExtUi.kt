@@ -473,7 +473,7 @@ object ExtUi {
             val title = Extensions.actionTitle(ext.row.id, ext.webExt?.action?.defaultTitle ?: ext.row.name, tab?.id ?: -1L)
             val subText = when {
                 !ext.webExt?.action?.defaultPopup.isNullOrBlank() -> "Open extension popup"
-                !ext.webExt?.optionsPage.isNullOrBlank() -> "Open extension options"
+                ext.webExt?.action == null && !ext.webExt?.optionsPage.isNullOrBlank() -> "Open extension options"
                 else -> "Run extension"
             }
             s.option("$title$badge", subText, R.drawable.ic_extensions) {

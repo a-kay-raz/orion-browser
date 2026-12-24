@@ -109,6 +109,8 @@ object Extensions {
     var onWxCaptureTab: ((tabId: Long, format: String, quality: Int) -> String?)? = null
     /** chrome.action.openPopup (path null = manifest default popup). */
     var onWxOpenActionPopup: ((ext: LoadedExt, path: String?) -> Unit)? = null
+    /** chrome.sidePanel.close: close the open panel peek for this extension. */
+    var onWxCloseSidePanel: ((ext: LoadedExt) -> Unit)? = null
     /** chrome.search.query. */
     var onWxSearchQuery: ((text: String, disposition: String) -> Unit)? = null
     /** Evaluate JS in a tab and report the raw evaluateJavascript result. */
@@ -243,6 +245,8 @@ object Extensions {
     /** Recent DNR matches for getMatchedRules: extId -> JSON entries, newest last. */
     private val dnrMatched = ConcurrentHashMap<String, MutableList<JSONObject>>()
     private val bgStartupFired = ConcurrentHashMap.newKeySet<String>()
+    /** Extensions with an onInstalled delivery in flight (not yet written to wx-state). */
+    private val wxInstalledPending = ConcurrentHashMap.newKeySet<String>()
     private val wxStateLock = Any()
     private val processSecrets = ConcurrentHashMap<String, String>()
     private val attached = HashMap<WebView, AttachedState>()
@@ -364,6 +368,25 @@ object Extensions {
     fun actionPopup(ext: LoadedExt, tabId: Long = -1L): String? =
         (actionSlotValue(ext.row.id, tabId, "popup") ?: ext.webExt?.action?.defaultPopup)
             ?.takeIf(String::isNotBlank)
+
+    /** Effective side panel path (setOptions path wins over manifest). */
+    fun sidePanelPath(ext: LoadedExt): String? =
+        readWxState(ext.row.id).optJSONObject("sidePanel")
+            ?.optJSONObject("options")?.optString("path")?.takeIf(String::isNotBlank)
+            ?: ext.webExt?.sidePanelPath?.takeIf(String::isNotBlank)
+
+    fun openPanelOnActionClick(ext: LoadedExt): Boolean =
+        readWxState(ext.row.id).optJSONObject("sidePanel")
+            ?.optJSONObject("behavior")?.optBoolean("openPanelOnActionClick", false) == true
+
+    /** sidePanel.onOpened/onClosed push to the extension's own contexts. */
+    fun notifySidePanel(ext: LoadedExt, opened: Boolean, path: String?) {
+        pushToExtContexts(
+            ext, JSONObject()
+                .put("push", if (opened) "wx.sidePanel.opened" else "wx.sidePanel.closed")
+                .put("info", JSONObject().put("path", path ?: "").put("windowId", 1)),
+        )
+    }
     private val compilingStylus = ConcurrentHashMap.newKeySet<String>()
     /** Built content bundles: attach() runs on the main thread per tab and on
      *  every scripting register refresh; rebuilding shim+script files from
@@ -475,6 +498,9 @@ object Extensions {
                 // Disabled: no alarm may wake it; background sync above stops the host.
                 wxAlarmRunnables.keys.filter { it.startsWith("${ext.row.id}|") }.forEach { k ->
                     wxAlarmRunnables.remove(k)?.let { main.removeCallbacks(it) }
+                    // Times must go too: a stale time made rescheduleAlarms
+                    // skip re-arming after disable -> enable (alarm died).
+                    wxAlarmTimes.remove(k)
                 }
             }
         }
@@ -510,17 +536,33 @@ object Extensions {
             .map { it.id }
     }
 
+    /** updateStaticRules disabled ids per ruleset, persisted in wx-state. */
+    private fun dnrDisabledIds(ext: LoadedExt): Map<String, Set<Int>> {
+        val obj = readWxState(ext.row.id).optJSONObject("dnrDisabled") ?: return emptyMap()
+        val out = HashMap<String, Set<Int>>()
+        val keys = obj.keys()
+        while (keys.hasNext()) {
+            val rsId = keys.next()
+            val arr = obj.optJSONArray(rsId) ?: continue
+            out[rsId] = (0 until arr.length()).map { arr.optInt(it) }.filter { it > 0 }.toSet()
+        }
+        return out
+    }
+
     private fun dnrStaticRules(ext: LoadedExt): List<WebExtDnr.Rule> {
         val rs = ext.webExt?.dnrRulesets.orEmpty()
         if (rs.isEmpty()) return emptyList()
         val enabled = dnrEnabledIds(ext).toSet()
-        val key = ext.row.id + "|" + ext.row.version + "|" + enabled.sorted().joinToString(",")
+        val disabled = dnrDisabledIds(ext)
+        val key = ext.row.id + "|" + ext.row.version + "|" + enabled.sorted().joinToString(",") +
+            "|" + disabled.entries.sortedBy { it.key }
+                .joinToString(";") { e -> e.key + ":" + e.value.sorted().joinToString(",") }
         dnrStaticCache.keys.removeIf { it.startsWith(ext.row.id + "|") && it != key }
         return dnrStaticCache.getOrPut(key) {
             WebExtDnr.loadRulesForExtension(
                 ext.row.id, File(File(extRoot, ext.row.id), "pkg"),
                 rs.map { it.copy(enabled = it.id in enabled) },
-            )
+            ).filter { r -> r.id !in disabled[r.rulesetId].orEmpty() }
         }
     }
 
@@ -684,6 +726,7 @@ object Extensions {
     }
 
     fun saveConfig(extId: String, cfg: ExtConfig) {
+        val prevPinned = config(extId).pinned
         configCache[extId] = cfg
         updateWxState(extId) { st ->
             st.put("config", JSONObject()
@@ -697,6 +740,14 @@ object Extensions {
         }
         bundleCache.keys.removeIf { it.startsWith("$extId|") }
         refreshDnrRules()
+        if (prevPinned != cfg.pinned) {
+            byId[extId]?.takeIf { it.kind == "webext" }?.let { ext ->
+                pushToExtContexts(
+                    ext, JSONObject().put("push", "wx.action.userSettingsChanged")
+                        .put("settings", JSONObject().put("isOnToolbar", cfg.pinned)),
+                )
+            }
+        }
     }
 
     private fun hostIn(host: String, list: List<String>): Boolean =
@@ -758,7 +809,7 @@ object Extensions {
         wxSessionStorage.remove(extId to true)
         updateWxState(extId) { st ->
             // Runtime state the extension rebuilds; user config + grants stay.
-            st.remove("dnrDynamic"); st.remove("dnrEnabled")
+            st.remove("dnrDynamic"); st.remove("dnrEnabled"); st.remove("dnrDisabled")
             st.remove("alarms"); st.remove("contextMenus"); st.remove("registeredScripts")
         }
         registeredMatchCache.remove(extId)
@@ -1136,7 +1187,8 @@ object Extensions {
             val info = alarms.optJSONObject(name) ?: continue
             val whenMs = info.optLong("scheduledTime", 0L)
             if (whenMs <= 0L) continue
-            if (wxAlarmTimes["${ext.row.id}|$name"] == whenMs) continue
+            val key = "${ext.row.id}|$name"
+            if (wxAlarmTimes[key] == whenMs && wxAlarmRunnables.containsKey(key)) continue
             scheduleAlarm(ext.row.id, name, whenMs, info.optDouble("periodInMinutes", 0.0))
         }
     }
@@ -1727,6 +1779,37 @@ object Extensions {
         .put("id", e.id.toString()).put("parentId", "1").put("index", index)
         .put("title", e.title).put("url", e.url).put("dateAdded", e.time)
 
+    /** Stored badge colour (JSON array text, #hex, rgb()/rgba()) as Chrome's [r,g,b,a]. */
+    private fun badgeColorArray(stored: Any?): JSONArray {
+        if (stored is JSONArray) return stored
+        val s = (stored as? String)?.trim().orEmpty()
+        if (s.isEmpty()) return JSONArray(listOf(0, 0, 0, 0))
+        if (s.startsWith("#")) {
+            val hex = s.removePrefix("#")
+            fun part(i: Int, len: Int): Int =
+                hex.substring(i, minOf(i + len, hex.length)).toIntOrNull(16)
+                    ?.let { if (len == 1) it * 17 else it } ?: 0
+            return when (hex.length) {
+                3, 4 -> JSONArray(listOf(part(0, 1), part(1, 1), part(2, 1),
+                    if (hex.length == 4) part(3, 1) else 255))
+                6, 8 -> JSONArray(listOf(part(0, 2), part(2, 2), part(4, 2),
+                    if (hex.length == 8) part(6, 2) else 255))
+                else -> JSONArray(listOf(0, 0, 0, 0))
+            }
+        }
+        val nums = Regex("-?\\d+(?:\\.\\d+)?").findAll(s).map { it.value.toDoubleOrNull() ?: 0.0 }.toList()
+        if (nums.size < 3) return JSONArray(listOf(0, 0, 0, 0))
+        val a = when {
+            nums.size < 4 -> 255
+            nums[3] <= 1.0 -> (nums[3] * 255).toInt()
+            else -> nums[3].toInt()
+        }
+        return JSONArray(listOf(
+            nums[0].toInt().coerceIn(0, 255), nums[1].toInt().coerceIn(0, 255),
+            nums[2].toInt().coerceIn(0, 255), a.coerceIn(0, 255),
+        ))
+    }
+
     private fun handleWxExtraOp(
         ext: LoadedExt,
         op: String,
@@ -1742,7 +1825,11 @@ object Extensions {
         when (op) {
             "wx.tabs.action" -> {
                 val action = args.optString("action")
-                val tid = args.optLong("tabId", tabId)
+                // Omitted/null tabId = sender tab, or -1 (active tab) from
+                // background/popup. An explicit id stays explicit: invalid
+                // must error below, never act on the current tab.
+                val tid = if (args.opt("tabId") is Number) args.optLong("tabId")
+                    else if (tabId > 0L) tabId else -1L
                 val props = args.optJSONObject("props") ?: JSONObject()
                 if (action == "detectLanguage") {
                     val eval = onWxEvalInTab
@@ -1755,6 +1842,13 @@ object Extensions {
                 val host = hostOf(url)
                 if (action == "update" && host != null && host.endsWith(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)) {
                     val target = byId[host.removeSuffix(ExtMeta.EXT_VIRTUAL_HOST_SUFFIX)]
+                    val tabKnown = tid == -1L || onWxTabsQuery?.invoke(false, true)
+                        ?.let { arr -> (0 until arr.length()).any { arr.optJSONObject(it)?.optLong("id") == tid } }
+                        ?: true
+                    if (target != null && !tabKnown) {
+                        err("No tab with id: $tid")
+                        return true
+                    }
                     if (target != null) {
                         val path = runCatching {
                             val u = URI(url)
@@ -1768,11 +1862,15 @@ object Extensions {
                     }
                 }
                 val cb = onWxTabAction
-                if (cb == null) err("Tabs unavailable") else ok(cb(action, tid, props))
+                if (cb == null) err("Tabs unavailable") else {
+                    val result = cb(action, tid, props)
+                    if (result == null) err("No tab with id: $tid") else ok(result)
+                }
             }
 
             "wx.tabs.capture" -> {
-                val tid = args.optLong("tabId", tabId)
+                val tid = if (args.opt("tabId") is Number) args.optLong("tabId")
+                    else if (tabId > 0L) tabId else -1L
                 val format = args.optString("format", "jpeg")
                 val quality = args.optInt("quality", 80)
                 val dataUrl = onWxCaptureTab?.invoke(tid, format, quality)
@@ -2085,6 +2183,7 @@ object Extensions {
             "wx.history.deleteAll" -> rpcIo.execute { Db.clearHistory(); ok(true) }
 
             "wx.bookmarks.getTree", "wx.bookmarks.getChildren", "wx.bookmarks.get",
+            "wx.bookmarks.getSubTree",
             "wx.bookmarks.search", "wx.bookmarks.getRecent" -> rpcIo.execute {
                 val all = Db.bookmarks()
                 val nodes = all.mapIndexed { i, e -> bookmarkJson(e, i) }
@@ -2097,6 +2196,17 @@ object Extensions {
                         JSONObject().put("id", "0").put("title", "")
                             .put("children", JSONArray().put(bar()).put(other())),
                     ))
+                    "wx.bookmarks.getSubTree" -> {
+                        val id = args.optString("id")
+                        val node = when (id) {
+                            "0" -> JSONObject().put("id", "0").put("title", "")
+                                .put("children", JSONArray().put(bar()).put(other()))
+                            "1" -> bar()
+                            "2" -> other()
+                            else -> nodes.firstOrNull { it.optString("id") == id }
+                        }
+                        if (node == null) err("Can't find bookmark for id.") else ok(JSONArray().put(node))
+                    }
                     "wx.bookmarks.getChildren" -> ok(when (args.optString("id")) {
                         "0" -> JSONArray().put(bar()).put(other())
                         "1" -> JSONArray(nodes)
@@ -2272,7 +2382,12 @@ object Extensions {
                     "title", "setTitle" -> details.optString("title").take(80)
                     "popup", "setPopup" -> details.optString("popup")
                     "icon", "setIcon" -> details.optString("path").ifEmpty {
-                        details.optJSONObject("path")?.toString() ?: ""
+                        // Dict path {16:.., 32:..}: largest size wins.
+                        val dict = details.optJSONObject("path")
+                        dict?.keys()?.asSequence()
+                            ?.mapNotNull { k -> k.toIntOrNull()?.let { it to dict.optString(k) } }
+                            ?.filter { it.second.isNotEmpty() }
+                            ?.maxByOrNull { it.first }?.second ?: ""
                     }
                     "enabled", "enable", "disable" ->
                         if (kind == "disable") false else details.optBoolean("enabled", true)
@@ -2305,6 +2420,15 @@ object Extensions {
                 val tabSlot = if (details.opt("tabId") is Number) state?.optJSONObject(details.optLong("tabId").toString()) else null
                 val globalSlot = state?.optJSONObject("global")
                 val stored = tabSlot?.opt(kind) ?: globalSlot?.opt(kind)
+                if (kind == "badgeColor" || kind == "badgeBackgroundColor") {
+                    // Chrome returns [r,g,b,a]; stored form is the raw
+                    // setBadgeBackgroundColor color (array/hex/rgb string).
+                    ok(badgeColorArray(stored ?: tabSlot?.opt("badgeColor")
+                        ?: tabSlot?.opt("badgeBackgroundColor")
+                        ?: globalSlot?.opt("badgeColor")
+                        ?: globalSlot?.opt("badgeBackgroundColor")))
+                    return@handleWxExtraOp true
+                }
                 ok(stored ?: when (kind) {
                     "badgeText" -> wxActionBadges[ext.row.id].orEmpty()
                     "title" -> actionTitle(ext.row.id, ext.row.name)
@@ -2314,6 +2438,37 @@ object Extensions {
                     "badgeColor" -> JSONArray(listOf(0, 0, 0, 0))
                     else -> ""
                 })
+            }
+
+            "wx.action.getUserSettings" -> {
+                ok(JSONObject().put("isOnToolbar", config(ext.row.id).pinned))
+            }
+
+            "wx.runtime.getContexts" -> {
+                // Real open extension contexts from live proxies (content
+                // scripts are not extension contexts); nothing hardcoded.
+                val typeMap = mapOf(
+                    "background" to "BACKGROUND", "popup" to "POPUP",
+                    "options" to "TAB", "offscreen" to "OFFSCREEN_DOCUMENT",
+                    "sidepanel" to "SIDE_PANEL",
+                )
+                val seen = HashSet<String>()
+                val out = JSONArray()
+                for (lp in proxies[ext.row.id]?.values.orEmpty()) {
+                    val type = typeMap[lp.ctx] ?: continue
+                    if (!seen.add(lp.ctx + "|" + lp.tabId + "|" + lp.pageUrl)) continue
+                    out.put(JSONObject()
+                        .put("contextId", lp.frameKey)
+                        .put("contextType", type)
+                        .put("documentId", lp.frameKey)
+                        .put("documentOrigin", lp.sourceOrigin)
+                        .put("documentUrl", lp.pageUrl)
+                        .put("frameId", if (lp.isTop) 0 else 1)
+                        .put("incognito", lp.incognito)
+                        .put("tabId", if (lp.tabId > 0L) lp.tabId else -1)
+                        .put("windowId", 1))
+                }
+                ok(out)
             }
 
             "wx.action.openPopup" -> {
@@ -2381,6 +2536,11 @@ object Extensions {
                     ?: JSONObject().put("openPanelOnActionClick", false),
             )
 
+            "wx.sidePanel.close" -> {
+                main.post { onWxCloseSidePanel?.invoke(ext) }
+                ok(true)
+            }
+
             "wx.offscreen.create" -> {
                 val options = args.optJSONObject("options") ?: args
                 val rawUrl = options.optString("url")
@@ -2403,9 +2563,14 @@ object Extensions {
                 val scripts = args.optJSONArray("scripts") ?: JSONArray()
                 updateWxState(ext.row.id) { st ->
                     val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
+                    // Keyed by registry+id: a userScripts id must never
+                    // overwrite a scripting entry with the same id.
                     val byIdMap = LinkedHashMap<String, JSONObject>()
                     for (i in 0 until cur.length()) {
-                        cur.optJSONObject(i)?.let { byIdMap[it.optString("id")] = it }
+                        cur.optJSONObject(i)?.let {
+                            val src = if (it.optString("source") == "userScripts") "userScripts" else "scripting"
+                            byIdMap[src + "|" + it.optString("id")] = it
+                        }
                     }
                     for (i in 0 until scripts.length()) {
                         val sc = scripts.optJSONObject(i) ?: continue
@@ -2439,12 +2604,13 @@ object Extensions {
                             .put("matchOriginAsFallback", sc.optBoolean("matchOriginAsFallback", false))
                             .put("persistAcrossSessions", sc.optBoolean("persistAcrossSessions", true))
                             .put("source", "userScripts")
-                        if (op == "wx.userScripts.update" && id in byIdMap) {
-                            val merged = JSONObject(byIdMap.getValue(id).toString())
+                        val mapKey = "userScripts|$id"
+                        if (op == "wx.userScripts.update" && mapKey in byIdMap) {
+                            val merged = JSONObject(byIdMap.getValue(mapKey).toString())
                             val keys = entry.keys()
                             while (keys.hasNext()) { val k = keys.next(); merged.put(k, entry.get(k)) }
-                            byIdMap[id] = merged
-                        } else byIdMap[id] = entry
+                            byIdMap[mapKey] = merged
+                        } else byIdMap[mapKey] = entry
                     }
                     st.put("registeredScripts", JSONArray(byIdMap.values.toList()))
                 }
@@ -2901,6 +3067,7 @@ object Extensions {
         }
         WebExtBgHost.closeOffscreen(id)
         bgStartupFired.remove(id)
+        wxInstalledPending.remove(id)
         menus.values.forEach { list -> synchronized(list) { list.removeAll { it.extId == id } } }
         File(extRoot, id).deleteRecursively()
         reloadFromDb()
@@ -3743,28 +3910,47 @@ object Extensions {
                         // Module background scripts register listeners async after the shim's
                         // hello, so deliver lifecycle events with a short delay.
                         val prevVersion = readWxState(ext.row.id).optString("installedVersion", "")
-                        val fireInstalled = prevVersion != ext.row.version
+                        // installedVersion is written only AFTER delivery:
+                        // writing it here lost onInstalled forever when the
+                        // background died inside the delay below.
+                        val fireInstalled = prevVersion != ext.row.version &&
+                            wxInstalledPending.add(ext.row.id)
                         val fireStartup = bgStartupFired.add(ext.row.id)
-                        if (fireInstalled) {
-                            updateWxState(ext.row.id) { it.put("installedVersion", ext.row.version) }
-                        }
                         if (fireInstalled || fireStartup) {
                             val target = replyProxy
                             main.postDelayed({
+                                val alive = proxies[ext.row.id]?.values
+                                    ?.any { it.proxy === target } == true
+                                if (!alive) {
+                                    // Background died before delivery: keep
+                                    // both events for the next hello.
+                                    if (fireInstalled) wxInstalledPending.remove(ext.row.id)
+                                    if (fireStartup) bgStartupFired.remove(ext.row.id)
+                                    return@postDelayed
+                                }
+                                // Chrome order: onInstalled, then onStartup.
+                                if (fireInstalled) {
+                                    val delivered = runCatching {
+                                        target.postMessage(
+                                            JSONObject().put("sec", ext.secret)
+                                                .put("push", "wx.runtime.installed")
+                                                .put("details", JSONObject()
+                                                    .put("reason", if (prevVersion.isEmpty()) "install" else "update")
+                                                    .put("previousVersion", prevVersion))
+                                                .toString(),
+                                        )
+                                    }.isSuccess
+                                    wxInstalledPending.remove(ext.row.id)
+                                    if (delivered) {
+                                        updateWxState(ext.row.id) {
+                                            it.put("installedVersion", ext.row.version)
+                                        }
+                                    }
+                                }
                                 if (fireStartup) runCatching {
                                     target.postMessage(
                                         JSONObject().put("sec", ext.secret)
                                             .put("push", "wx.runtime.startup").toString(),
-                                    )
-                                }
-                                if (fireInstalled) runCatching {
-                                    target.postMessage(
-                                        JSONObject().put("sec", ext.secret)
-                                            .put("push", "wx.runtime.installed")
-                                            .put("details", JSONObject()
-                                                .put("reason", if (prevVersion.isEmpty()) "install" else "update")
-                                                .put("previousVersion", prevVersion))
-                                            .toString(),
                                     )
                                 }
                             }, 2_500L)
@@ -4478,6 +4664,35 @@ object Extensions {
                 }
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
+            "wx.dnr.getDisabledRuleIds" -> if (ext.kind == "webext") {
+                val rsId = args.optString("rulesetId")
+                replyOkAny(replyProxy, callId,
+                    JSONArray(dnrDisabledIds(ext)[rsId].orEmpty().sorted()))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
+            "wx.dnr.updateStaticRules" -> if (ext.kind == "webext") {
+                rpcIo.execute {
+                    val rsId = args.optString("rulesetId")
+                    if (ext.webExt?.dnrRulesets.orEmpty().none { it.id == rsId }) {
+                        replyErr(replyProxy, callId, "Invalid ruleset id: $rsId")
+                        return@execute
+                    }
+                    fun idList(k: String) = args.optJSONArray(k)?.let { a ->
+                        (0 until a.length()).map { a.optInt(it) }.filter { it > 0 }
+                    }.orEmpty()
+                    val next = (dnrDisabledIds(ext)[rsId].orEmpty() + idList("disableRuleIds")) -
+                        idList("enableRuleIds").toSet()
+                    updateWxState(ext.row.id) { st ->
+                        val obj = st.optJSONObject("dnrDisabled") ?: JSONObject()
+                        if (next.isEmpty()) obj.remove(rsId)
+                        else obj.put(rsId, JSONArray(next.sorted()))
+                        st.put("dnrDisabled", obj)
+                    }
+                    refreshDnrRules()
+                    replyOk(replyProxy, callId, JSONObject().put("ok", true))
+                }
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
             "wx.dnr.getAvailableStaticRuleCount" -> if (ext.kind == "webext") {
                 rpcIo.execute {
                     val used = dnrStaticRules(ext).size
@@ -4529,21 +4744,28 @@ object Extensions {
                         val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
                         val byIdMap = LinkedHashMap<String, JSONObject>()
                         for (i in 0 until cur.length()) {
-                            cur.optJSONObject(i)?.let { byIdMap[it.optString("id")] = it }
+                            cur.optJSONObject(i)?.let {
+                                val src = if (it.optString("source") == "userScripts") "userScripts" else "scripting"
+                                byIdMap[src + "|" + it.optString("id")] = it
+                            }
                         }
                         for (i in 0 until scripts.length()) {
                             val sc = scripts.optJSONObject(i) ?: continue
                             val id = sc.optString("id").takeIf(String::isNotEmpty) ?: continue
-                            if (op == "wx.scripting.update" && id in byIdMap) {
-                                val merged = JSONObject(byIdMap.getValue(id).toString())
+                            // A scripting entry can never claim the
+                            // userScripts registry via a spoofed source.
+                            if (sc.optString("source") == "userScripts") sc.remove("source")
+                            val mapKey = "scripting|$id"
+                            if (op == "wx.scripting.update" && mapKey in byIdMap) {
+                                val merged = JSONObject(byIdMap.getValue(mapKey).toString())
                                 val keys = sc.keys()
                                 while (keys.hasNext()) {
                                     val k = keys.next()
                                     merged.put(k, sc.get(k))
                                 }
-                                byIdMap[id] = merged
+                                byIdMap[mapKey] = merged
                             } else {
-                                byIdMap[id] = sc
+                                byIdMap[mapKey] = sc
                             }
                         }
                         val after = JSONArray(byIdMap.values.toList())
@@ -4563,6 +4785,7 @@ object Extensions {
                 val out = JSONArray()
                 for (i in 0 until all.length()) {
                     val sc = all.optJSONObject(i) ?: continue
+                    if (sc.optString("source") == "userScripts") continue
                     if (ids == null || sc.optString("id") in ids) out.put(sc)
                 }
                 replyOkAny(replyProxy, callId, out)
@@ -4574,17 +4797,14 @@ object Extensions {
                         (0 until a.length()).map { a.optString(it) }.toSet()
                     }
                     updateWxState(ext.row.id) { st ->
-                        if (ids == null) {
-                            st.put("registeredScripts", JSONArray())
-                        } else {
-                            val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
-                            val kept = JSONArray()
-                            for (i in 0 until cur.length()) {
-                                val sc = cur.optJSONObject(i) ?: continue
-                                if (sc.optString("id") !in ids) kept.put(sc)
-                            }
-                            st.put("registeredScripts", kept)
+                        val cur = st.optJSONArray("registeredScripts") ?: JSONArray()
+                        val kept = JSONArray()
+                        for (i in 0 until cur.length()) {
+                            val sc = cur.optJSONObject(i) ?: continue
+                            val isUser = sc.optString("source") == "userScripts"
+                            if (isUser || (ids != null && sc.optString("id") !in ids)) kept.put(sc)
                         }
+                        st.put("registeredScripts", kept)
                     }
                     scheduleDocStartRefresh(ext.row.id, incognito)
                     replyOk(replyProxy, callId, JSONObject().put("ok", true))

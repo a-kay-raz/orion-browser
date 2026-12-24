@@ -16,6 +16,9 @@ import java.util.zip.ZipInputStream
  */
 object WebExtPkg {
 
+    /** Chrome version this browser claims (UA fallback); minimum_chrome_version above it warns at install. */
+    const val CLAIMED_CHROME_VERSION = "131.0.0.0"
+
     // Sized for real large extensions (uBlock Origin / AdGuard class: filter-list
     // assets unpack well past 25 MB, DNR rulesets/wasm pass 8 MB in one file, and
     // _locales push file counts past 1,000), while still bounding zip-bomb disk
@@ -275,6 +278,17 @@ object WebExtPkg {
         }
     }
 
+    /** Component-wise Chrome version compare ("120" < "120.0.1" < "131"); non-numeric parts count as 0. */
+    internal fun compareChromeVersions(a: String, b: String): Int {
+        val pa = a.split('.').map { it.trim().toIntOrNull() ?: 0 }
+        val pb = b.split('.').map { it.trim().toIntOrNull() ?: 0 }
+        for (i in 0 until maxOf(pa.size, pb.size)) {
+            val d = (pa.getOrNull(i) ?: 0) - (pb.getOrNull(i) ?: 0)
+            if (d != 0) return d
+        }
+        return 0
+    }
+
     /** Parse `manifest.json` + `_locales` inside [pkgDir] and run the Tier 2 compatibility gate. */
     fun parseAndValidate(pkgDir: File, storeId: String? = null): ParseResult {
         val mf = File(pkgDir, "manifest.json")
@@ -300,6 +314,12 @@ object WebExtPkg {
         // No install gate beyond a missing/invalid manifest: unsupported or partial
         // APIs install and degrade, surfaced as warnings only.
         val warnings = ArrayList<String>()
+
+        val minChrome = str(root["minimum_chrome_version"])?.takeIf(String::isNotBlank)
+        if (minChrome != null && compareChromeVersions(minChrome, CLAIMED_CHROME_VERSION) > 0) {
+            warnings += "Requires Chrome $minChrome or newer (this browser claims " +
+                "$CLAIMED_CHROME_VERSION); some features may not work"
+        }
 
         for ((k, msg) in PARTIAL_MANIFEST_KEYS) {
             if (root[k] != null) warnings += msg
@@ -373,6 +393,26 @@ object WebExtPkg {
                 Background(serviceWorker = sw, scripts = scripts, page = page, isModule = isModule, persistent = persistent)
             } else null
         } else null
+
+        // A referenced background file that is not in the package can never
+        // run: reject at preview instead of installing a zombie extension
+        // that looks running but has no background. (Chrome rejects too.)
+        if (bgMap != null) {
+            val referenced = listOfNotNull(
+                str(bgMap["service_worker"])?.takeIf(String::isNotBlank),
+                str(bgMap["page"])?.takeIf(String::isNotBlank),
+            ) + strList(bgMap["scripts"]).filter(String::isNotBlank)
+            val missing = referenced.filter { rel ->
+                val clean = cleanRelPath(rel)
+                clean == null || !File(pkgDir, clean).isFile
+            }
+            if (missing.isNotEmpty()) {
+                return ParseResult.Rejected(
+                    name,
+                    missing.map { "Manifest references missing background file: $it" },
+                )
+            }
+        }
 
         // Action / browser_action / page_action
         val actMap = (root["action"] ?: root["browser_action"] ?: root["page_action"]) as? Map<*, *>

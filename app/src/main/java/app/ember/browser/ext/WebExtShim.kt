@@ -18,7 +18,8 @@ package app.ember.browser.ext
  *  - wx.alarms.create {name, info}/clear {name}/clearAll/get {name}/getAll
  *  - wx.permissions.remove {perms}
  *  - wx.action.set {kind, details}, wx.action.get {kind, details}, wx.action.openPopup {options}
- *  - wx.runtime.reload, wx.sidePanel.open/setOptions/getOptions/setPanelBehavior
+ *  - wx.runtime.reload/getContexts, wx.sidePanel.open/close/setOptions/getOptions/setPanelBehavior/getPanelBehavior
+ *  - wx.action.getUserSettings, wx.dnr.updateStaticRules/getDisabledRuleIds
  *  - wx.offscreen.create {options}/has/close
  *  - wx.userScripts.register {scripts}/get {filter}/unregister {filter}/update {scripts}/
  *    configureWorld {properties}
@@ -538,24 +539,30 @@ object WebExtShim {
         tabId: -1,
         windowId: 1
       };
-      let list = [ctx];
-      if (filter && typeof filter === 'object') {
-        if (Array.isArray(filter.contextTypes) && filter.contextTypes.length &&
-            !filter.contextTypes.includes(ctx.contextType)) list = [];
-        if (Array.isArray(filter.contextIds) && filter.contextIds.length &&
-            !filter.contextIds.includes(ctx.contextId)) list = [];
-        if (Array.isArray(filter.documentUrls) && filter.documentUrls.length &&
-            !filter.documentUrls.includes(ctx.documentUrl)) list = [];
-        if (Array.isArray(filter.documentOrigins) && filter.documentOrigins.length &&
-            !filter.documentOrigins.includes(ctx.documentOrigin)) list = [];
-        if (Array.isArray(filter.tabIds) && filter.tabIds.length &&
-            !filter.tabIds.includes(ctx.tabId)) list = [];
-        if (Array.isArray(filter.windowIds) && filter.windowIds.length &&
-            !filter.windowIds.includes(ctx.windowId)) list = [];
-        if (Array.isArray(filter.frameIds) && filter.frameIds.length &&
-            !filter.frameIds.includes(ctx.frameId)) list = [];
-      }
-      return _withCb(Promise.resolve(list), cb);
+      const applyFilter = (list) => {
+        if (!filter || typeof filter !== 'object') return list;
+        return list.filter(c =>
+          (!Array.isArray(filter.contextTypes) || !filter.contextTypes.length ||
+            filter.contextTypes.includes(c.contextType)) &&
+          (!Array.isArray(filter.contextIds) || !filter.contextIds.length ||
+            filter.contextIds.includes(c.contextId)) &&
+          (!Array.isArray(filter.documentUrls) || !filter.documentUrls.length ||
+            filter.documentUrls.includes(c.documentUrl)) &&
+          (!Array.isArray(filter.documentOrigins) || !filter.documentOrigins.length ||
+            filter.documentOrigins.includes(c.documentOrigin)) &&
+          (!Array.isArray(filter.tabIds) || !filter.tabIds.length ||
+            filter.tabIds.includes(c.tabId)) &&
+          (!Array.isArray(filter.windowIds) || !filter.windowIds.length ||
+            filter.windowIds.includes(c.windowId)) &&
+          (!Array.isArray(filter.frameIds) || !filter.frameIds.length ||
+            filter.frameIds.includes(c.frameId)));
+      };
+      // Host lists the contexts actually open (bg/popup/options/
+      // offscreen/side panel); own ctx is only an RPC-failure fallback.
+      const p = _rpc('wx.runtime.getContexts', {})
+        .then(list => applyFilter(Array.isArray(list) ? list : [ctx]))
+        .catch(() => applyFilter([ctx]));
+      return _withCb(p, cb);
     },
     getFrameId(target) {
       if (!target) return -1;
@@ -1545,6 +1552,13 @@ object WebExtShim {
     getAvailableStaticRuleCount(cb) {
       return _withCb(_rpc('wx.dnr.getAvailableStaticRuleCount', {}), cb);
     },
+    updateStaticRules(opts, cb) {
+      return _withCb(_rpc('wx.dnr.updateStaticRules', opts || {}).then(() => undefined), cb);
+    },
+    getDisabledRuleIds(opts, cb) {
+      if (typeof opts === 'function') { cb = opts; opts = {}; }
+      return _withCb(_rpc('wx.dnr.getDisabledRuleIds', opts || {}), cb);
+    },
     getMatchedRules(filter, cb) {
       if (typeof filter === 'function') { cb = filter; filter = null; }
       return _withCb(_rpc('wx.dnr.getMatchedRules', filter || {}), cb);
@@ -1637,6 +1651,7 @@ object WebExtShim {
   // action/browserAction/pageAction are one underlying button here; one
   // shared buffered event keeps a wake-click from replaying stale later.
   const _actionClicked = _makeEvent(true);
+  const _actionUserSettingsChanged = _makeEvent();
   function _makeAction() {
     const set = (kind, details, cb) =>
       _withCb(_rpc('wx.action.set', { kind, details: details || {} }).then(() => undefined), cb);
@@ -1667,9 +1682,21 @@ object WebExtShim {
       },
       setPopup(details, cb) { return set('popup', details, cb); },
       getPopup(details, cb) {
+        if (typeof details === 'function') { cb = details; details = {}; }
         const pop = manifestAction.default_popup || '';
-        return get('popup', details, cb, pop ? _getURL(pop) : '');
+        const p = _rpc('wx.action.get', { kind: 'popup', details: details || {} })
+          .then(v => {
+            const path = (v === undefined || v === null) ? pop : String(v);
+            // Chrome returns the full extension URL, not the relative path.
+            return path ? (/^[a-z][a-z0-9+.-]*:/i.test(path) ? path : _getURL(path)) : '';
+          })
+          .catch(() => pop ? _getURL(pop) : '');
+        return _withCb(p, cb);
       },
+      getUserSettings(cb) {
+        return _withCb(_rpc('wx.action.getUserSettings', {}), cb);
+      },
+      onUserSettingsChanged: _actionUserSettingsChanged,
       enable(tabId, cb) {
         if (typeof tabId === 'function') { cb = tabId; tabId = null; }
         return set('enabled', { tabId: tabId === undefined ? null : tabId, enabled: true }, cb);
@@ -1828,6 +1855,7 @@ object WebExtShim {
   const _bookmarks = {
     getTree(cb) { return _withCb(_rpc('wx.bookmarks.getTree', {}), cb); },
     getChildren(id, cb) { return _withCb(_rpc('wx.bookmarks.getChildren', { id }), cb); },
+    getSubTree(id, cb) { return _withCb(_rpc('wx.bookmarks.getSubTree', { id }), cb); },
     get(idOrIds, cb) {
       const ids = Array.isArray(idOrIds) ? idOrIds : [idOrIds];
       return _withCb(_rpc('wx.bookmarks.get', { ids }), cb);
@@ -1972,6 +2000,10 @@ object WebExtShim {
     open(options, cb) {
       return _withCb(_rpc('wx.sidePanel.open', { options: options || {} }).then(() => undefined), cb);
     },
+    close(options, cb) {
+      if (typeof options === 'function') { cb = options; options = {}; }
+      return _withCb(_rpc('wx.sidePanel.close', { options: options || {} }).then(() => undefined), cb);
+    },
     setOptions(options, cb) {
       return _withCb(
         _rpc('wx.sidePanel.setOptions', { options: options || {} }).then(() => undefined), cb);
@@ -1986,8 +2018,11 @@ object WebExtShim {
           .then(() => undefined), cb);
     },
     getPanelBehavior(cb) {
-      return _withCb(Promise.resolve({ openPanelOnActionClick: false }), cb);
-    }
+      return _withCb(_rpc('wx.sidePanel.getPanelBehavior', {})
+        .catch(() => ({ openPanelOnActionClick: false })), cb);
+    },
+    onOpened: _makeEvent(),
+    onClosed: _makeEvent()
   };
 
   const _offscreen = {
@@ -2637,6 +2672,15 @@ object WebExtShim {
       case 'wx.action.clicked':
         _action.onClicked._fire(m.tab || d);
         break;
+      case 'wx.action.userSettingsChanged':
+        _actionUserSettingsChanged._fire(m.settings || d);
+        break;
+      case 'wx.sidePanel.opened':
+        _sidePanel.onOpened._fire(m.info || d);
+        break;
+      case 'wx.sidePanel.closed':
+        _sidePanel.onClosed._fire(m.info || d);
+        break;
       case 'wx.dnr.matched':
         _dnr.onRuleMatchedDebug._fire(m.info || d);
         break;
@@ -2725,18 +2769,20 @@ object WebExtShim {
   globalThis.chrome = _wrappedApi;
   globalThis.browser = _wrappedApi;
   if (_CTX === 'content') {
-    // USER_SCRIPT-world scripts run in this same bundle but must message
-    // through onUserScriptMessage/onUserScriptConnect: the bundle hands
-    // them this chrome whose runtime messaging is tagged userScript.
-    const _userRuntime = Object.create(_runtime);
-    _userRuntime.sendMessage = function(...args) { return _runtimeSendMessage(true, args); };
-    _userRuntime.connect = function(...args) { return _runtimeConnect(true, args); };
-    const _userExtension = Object.create(_extension);
-    _userExtension.sendRequest = function(...args) { return _runtimeSendMessage(true, args); };
-    _userExtension.connect = function(...args) { return _runtimeConnect(true, args); };
-    const _userChrome = Object.create(_wrappedApi);
-    _userChrome.runtime = _userRuntime;
-    _userChrome.extension = _userExtension;
+    // USER_SCRIPT world (Chrome): only runtime messaging exists —
+    // sendMessage/connect/getURL/id. Every other namespace is undefined;
+    // inheriting the full API here handed user scripts (and, via the
+    // global, the page) tabs/storage/cookies/etc.
+    const _userChrome = {
+      runtime: {
+        id: _ID,
+        getURL: _getURL,
+        sendMessage: function(...args) { return _runtimeSendMessage(true, args); },
+        connect: function(...args) { return _runtimeConnect(true, args); }
+      }
+    };
+    // Hand-off only: the entries bundle captures and deletes this in the
+    // same synchronous evaluation, so page scripts never see it.
     try {
       Object.defineProperty(globalThis, '__osirisUserChrome',
         { value: _userChrome, configurable: true });
@@ -3321,6 +3367,10 @@ object WebExtShim {
             ).append('\n')
         }
         sb.append("(function(){\n")
+        if (includeApiShim) {
+            sb.append("  const _userChrome = globalThis.__osirisUserChrome;\n")
+            sb.append("  try { delete globalThis.__osirisUserChrome; } catch(_) {}\n")
+        }
         sb.append("  const _url = (typeof location !== 'undefined' && location.href) ? location.href : '';\n")
         sb.append("  const _isTop = (function(){ try { return window === window.top; } catch(_) { return false; } })();\n")
         // Effective match URL: about:blank/srcdoc frames inherit the top/referrer URL when
@@ -3408,8 +3458,7 @@ object WebExtShim {
                     sb.append("\n      } catch(_e) { console.error('[osiris-wx]', _e); }\n")
                 }
                 if (wrapUser) {
-                    sb.append("      }).call(globalThis, globalThis.__osirisUserChrome,")
-                    sb.append(" globalThis.__osirisUserChrome);\n")
+                    sb.append("      }).call(globalThis, _userChrome, _userChrome);\n")
                 }
                 sb.append("    });\n")
             }

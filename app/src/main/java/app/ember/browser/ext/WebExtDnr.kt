@@ -273,9 +273,9 @@ object WebExtDnr {
         var checked = 0
         index.forEachCandidate(reqHost, initHost) { r ->
             if (!extAllowed(r.extId)) return@forEachCandidate true
-            if ((++checked and 0xFF) == 0 && System.nanoTime() > deadline) return@forEachCandidate false
+            if ((++checked and 0xF) == 0 && System.nanoTime() > deadline) return@forEachCandidate false
             if (r.requiredLiteral != null && r.requiredLiteral !in urlLower) return@forEachCandidate true
-            if (matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId)) {
+            if (matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId, deadline)) {
                 matched += r
             }
             true
@@ -316,7 +316,9 @@ object WebExtDnr {
                     val target = when {
                         win.redirectTransform != null -> applyTransform(requestUrl, win.redirectTransform)
                         !win.redirectRegexSubstitution.isNullOrBlank() && win.urlRegex != null -> {
-                            val m = win.urlRegex.find(requestUrl)
+                            val m = runCatching {
+                                win.urlRegex.find(TimedCharSequence(requestUrl, deadline))
+                            }.getOrNull()
                             if (m == null) null else win.redirectRegexSubstitution.replace(Regex("\\\\(\\d)")) { g ->
                                 m.groupValues.getOrNull(g.groupValues[1].toInt()) ?: ""
                             }
@@ -405,6 +407,7 @@ object WebExtDnr {
         isThirdParty: Boolean,
         method: String? = null,
         tabId: Int = -1,
+        deadline: Long = System.nanoTime() + 25_000_000L,
     ): Boolean {
         val m = method?.lowercase(Locale.US)
         if (r.requestMethods.isNotEmpty() && (m == null || m !in r.requestMethods)) return false
@@ -424,7 +427,13 @@ object WebExtDnr {
             return false
         }
         if (r.urlRegex != null) {
-            val hit = runCatching { r.urlRegex.containsMatchIn(TimedCharSequence(requestUrl, 25L, true)) }.getOrDefault(false)
+            // Per-rule cap AND the evaluate() deadline, whichever ends
+            // first: 255 pathological regexes must not each burn 25 ms
+            // before the deadline is noticed.
+            val ruleDeadline = minOf(deadline, System.nanoTime() + 25_000_000L)
+            val hit = runCatching {
+                r.urlRegex.containsMatchIn(TimedCharSequence(requestUrl, ruleDeadline))
+            }.getOrDefault(false)
             if (!hit) return false
         }
         return true
@@ -508,13 +517,16 @@ object WebExtDnr {
         private var accesses = 0
         override fun get(index: Int): Char {
             // nanoTime() per char made every regex match crawl; sample instead.
-            if ((++accesses and 0x3F) == 0 && System.nanoTime() > deadline) {
+            if ((++accesses and 0xF) == 0 && System.nanoTime() > deadline) {
                 throw IllegalStateException("Regex timeout")
             }
             return inner[index]
         }
         override fun subSequence(startIndex: Int, endIndex: Int): CharSequence =
             TimedCharSequence(inner.subSequence(startIndex, endIndex), deadline)
+        // MatchResult.groupValues stringifies subSequences: without this
+        // the redirect substitution would embed an Object identity string.
+        override fun toString(): String = inner.toString()
     }
 
     private fun hasNestedQuantifier(pattern: String): Boolean {

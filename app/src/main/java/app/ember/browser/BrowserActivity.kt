@@ -437,11 +437,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         app.ember.browser.ext.Extensions.onWxOpenActionPopup = { ext, path ->
             runOnUiThread {
-                val open = Runnable { openExtPopup(ext, path) }
+                val open = Runnable { openExtPopup(ext, path, explicitPopup = true) }
                 if (peek != null) {
                     peek?.leave(0)
                     main.postDelayed(open, 400)
                 } else open.run()
+            }
+        }
+        app.ember.browser.ext.Extensions.onWxCloseSidePanel = { ext ->
+            runOnUiThread {
+                if (peekExtId == ext.row.id && peekExtContext == "sidepanel") peek?.leave(0)
             }
         }
         app.ember.browser.ext.Extensions.onWxSearchQuery = { text, disposition ->
@@ -1450,7 +1455,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 onImportClick = { runCatching { @Suppress("DEPRECATION") startActivityForResult(app.ember.browser.ui.ExtUi.buildImportIntent(), REQ_EXT_IMPORT) } },
                 onOpenStore = { site -> openExtStore(siteHost = site) },
                 onChanged = { extId -> onExtensionsChanged(extId, fromSettings = false) },
-                onOpenPopup = { ext -> openExtPopup(ext) },
+                onOpenPopup = { ext ->
+                    // Menu tap on an action extension is an action click;
+                    // options-only extensions keep opening their options.
+                    openExtPopup(ext, actionTap = ext.webExt?.action != null)
+                },
             )
 
         }
@@ -1526,7 +1535,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun islandPinnedExtTap(id: String) {
         val ext = app.ember.browser.ext.Extensions.byIdSnapshot(id) ?: return
         if (!app.ember.browser.ext.Extensions.running(ext)) { refreshPinnedToolbar(); return }
-        if (ext.kind == "webext") openExtPopup(ext)
+        if (ext.kind == "webext") openExtPopup(ext, actionTap = true)
         else app.ember.browser.ui.ExtUi.openDetailSheet(this, ext, tabs, current?.host) { extId ->
             onExtensionsChanged(extId, fromSettings = false)
         }
@@ -1841,7 +1850,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** chrome.tabs actions from an extension (UI thread). Zoom maps to per-site text zoom. */
     private fun wxTabAction(action: String, tabId: Long, props: JSONObject): Any? {
-        val t = tabs.firstOrNull { it.id == tabId } ?: current ?: return null
+        // tabId -1 = caller omitted it (Chrome: active tab); an explicit
+        // invalid id must error, never fall through to the current tab.
+        val t = (if (tabId == -1L) current else tabs.firstOrNull { it.id == tabId }) ?: return null
         return when (action) {
             "update" -> {
                 props.optString("url").takeIf {
@@ -1873,7 +1884,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "highlight" -> {
                 val ids = props.optJSONArray("tabs")
                 val firstId = if (ids != null && ids.length() > 0) ids.optLong(0) else tabId
-                val target = tabs.firstOrNull { it.id == firstId } ?: t
+                val target = tabs.firstOrNull { it.id == firstId } ?: return null
                 select(target)
                 wxTabJson(target)
             }
@@ -1894,7 +1905,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** chrome.tabs.captureVisibleTab: draw the tab's WebView, capped at 1280px wide. */
     private fun wxCaptureTab(tabId: Long, format: String, quality: Int): String? {
-        val t = tabs.firstOrNull { it.id == tabId } ?: current ?: return null
+        val t = (if (tabId == -1L) current else tabs.firstOrNull { it.id == tabId }) ?: return null
         val w = t.webView ?: return null
         if (w.width == 0 || w.height == 0) return null
         return runCatching {
@@ -4715,10 +4726,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var peek: Peek? = null
     private var peekTab: Tab? = null
     private var peekExtId: String? = null
+    private var peekExtContext: String? = null
 
     /** Hold a link: it opens as a live card over the page (see [Peek]); the page stays as it was. */
     @SuppressLint("SetJavaScriptEnabled")
-    private fun openExtPopup(ext: app.ember.browser.ext.Extensions.LoadedExt, pageOverride: String? = null) {
+    private fun openExtPopup(
+        ext: app.ember.browser.ext.Extensions.LoadedExt,
+        pageOverride: String? = null,
+        actionTap: Boolean = false,
+        explicitPopup: Boolean = false,
+    ) {
         if (peek != null || !app.ember.browser.ext.Extensions.running(ext)) return
         val incog = current?.incognito == true
         if (incog && !ext.row.incognito) {
@@ -4729,18 +4746,29 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // grants this host for the session before anything runs.
         app.ember.browser.ext.Extensions.grantClickAccess(ext, current?.host)
         val effectivePopup = app.ember.browser.ext.Extensions.actionPopup(ext, current?.id ?: -1L)
+        val panelPath = app.ember.browser.ext.Extensions.sidePanelPath(ext)
+        // Chrome: openPanelOnActionClick wins over popup/onClicked on tap.
+        val openPanel = actionTap && panelPath != null &&
+            app.ember.browser.ext.Extensions.openPanelOnActionClick(ext)
         val popupPath = when {
+            openPanel -> null
             pageOverride == null -> effectivePopup
             pageOverride == effectivePopup -> pageOverride
             else -> null
         }
-        val pagePath = pageOverride?.takeIf(String::isNotBlank)
-            ?: popupPath
-            ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
-        val contextKind = when (pagePath) {
-            popupPath -> "popup"
-            ext.webExt?.optionsPage -> "options"
-            ext.webExt?.sidePanelPath -> "sidepanel"
+        if (explicitPopup && popupPath == null) return // openPopup with no popup: no-op, not options
+        val pagePath = when {
+            openPanel -> panelPath
+            // Action tap with an empty popup fires onClicked below; an
+            // options page existing must not turn the tap into options.
+            actionTap -> popupPath
+            else -> pageOverride?.takeIf(String::isNotBlank)
+                ?: popupPath
+                ?: ext.webExt?.optionsPage?.takeIf(String::isNotBlank)
+        }
+        val contextKind = when {
+            pagePath != null && pagePath == popupPath -> "popup"
+            pagePath != null && pagePath == panelPath -> "sidepanel"
             else -> "options"
         }
         if (pagePath == null) {
@@ -4924,18 +4952,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         p.setSite(null, app.ember.browser.ext.Extensions.actionTitle(ext.row.id, ext.row.name))
         p.onDone = {
             app.ember.browser.ext.Extensions.onTabClosed(popupTabId)
+            if (contextKind == "sidepanel") {
+                app.ember.browser.ext.Extensions.notifySidePanel(ext, opened = false, path = pagePath)
+            }
             island.takeover = null
-            peek = null; peekExtId = null
+            peek = null; peekExtId = null; peekExtContext = null
             (w.parent as? ViewGroup)?.removeView(w)
             root.removeView(p)
             runCatching { w.stopLoading(); w.loadUrl("about:blank"); w.destroy() }
             updateIsland()
         }
-        peek = p; peekExtId = ext.row.id
+        peek = p; peekExtId = ext.row.id; peekExtContext = contextKind
         root.addView(p, root.indexOfChild(island), FrameLayout.LayoutParams(-1, -1))
         island.takeover = { p.leave(0); true }
         w.loadUrl("$origin/$pagePath")
         p.show()
+        if (contextKind == "sidepanel") {
+            app.ember.browser.ext.Extensions.notifySidePanel(ext, opened = true, path = pagePath)
+        }
         if (popupPath != null) {
             // The page fills in async (storage, tab state), so keep fitting while it is up:
             // the card follows the popup's own size as sections appear or collapse.
