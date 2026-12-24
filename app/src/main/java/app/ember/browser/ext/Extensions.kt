@@ -114,6 +114,8 @@ object Extensions {
     /** Evaluate JS in a tab and report the raw evaluateJavascript result. */
     var onWxEvalInTab: ((tabId: Long, js: String, cb: (String?) -> Unit) -> Unit)? = null
     var onAutoUpdated: ((extId: String) -> Unit)? = null
+    /** chrome.action state (badge/title/popup/icon/enabled) changed: toolbar refresh. */
+    var onActionStateChanged: (() -> Unit)? = null
     /** Optional resolver returning the WebView `ProfileStore` profile name for a tab (null = default). */
     var profileNameResolver: ((Tab) -> String?)? = null
 
@@ -313,6 +315,50 @@ object Extensions {
     fun actionTitle(extId: String, fallback: String, tabId: Long = -1L): String =
         actionSlotValue(extId, tabId, "title")?.takeIf(String::isNotBlank)
             ?: wxActionTitles[extId]?.takeIf(String::isNotBlank) ?: fallback
+
+    /** chrome.action enable/disable state (per-tab wins); default enabled. */
+    fun actionEnabled(extId: String, tabId: Long = -1L): Boolean =
+        actionSlotValue(extId, tabId, "enabled")?.let { it != "false" } ?: true
+
+    /** Badge background colour set via setBadgeBackgroundColor; 0 = default. */
+    fun actionBadgeColor(extId: String, tabId: Long = -1L): Int {
+        val raw = actionSlotValue(extId, tabId, "badgeBackgroundColor")
+            ?: actionSlotValue(extId, tabId, "badgeColor") ?: return 0
+        val nums = Regex("-?\\d+").findAll(raw).map { it.value.toIntOrNull() ?: 0 }.toList()
+        if (nums.size < 3) return 0
+        val a = if (nums.size > 3) nums[3].coerceIn(0, 255) else 255
+        if (a == 0) return 0
+        return android.graphics.Color.argb(a, nums[0].coerceIn(0, 255), nums[1].coerceIn(0, 255), nums[2].coerceIn(0, 255))
+    }
+
+    private val actionIconCache = ConcurrentHashMap<String, android.graphics.Bitmap>()
+
+    /** Toolbar icon bitmap from the package (setIcon path wins, else manifest
+     *  action/default icon). Null when missing/undecodable (e.g. SVG): the
+     *  caller draws the generic extension glyph instead. */
+    fun actionIconBitmap(ext: LoadedExt, tabId: Long = -1L): android.graphics.Bitmap? {
+        val rel = actionSlotValue(ext.row.id, tabId, "icon")?.takeIf { it.isNotBlank() && !it.startsWith("{") }
+            ?: ext.webExt?.action?.defaultIcon ?: ext.webExt?.iconPath ?: return null
+        val clean = rel.substringBefore('#').substringBefore('?').trimStart('/').replace('\\', '/')
+        if (clean.isEmpty() || clean.split('/').any { it == ".." }) return null
+        val pkgDir = runCatching { File(File(extRoot, ext.row.id), "pkg").canonicalFile }.getOrNull() ?: return null
+        val f = runCatching { File(pkgDir, clean).canonicalFile }.getOrNull() ?: return null
+        if (!f.path.startsWith(pkgDir.path + File.separator) || !f.isFile) return null
+        val key = ext.row.id + "|" + clean + "|" + f.lastModified() + "|" + f.length()
+        actionIconCache[key]?.let { return it }
+        val bmp = runCatching {
+            val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            android.graphics.BitmapFactory.decodeFile(f.path, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            var sample = 1
+            while (bounds.outWidth / (sample * 2) >= 96 && bounds.outHeight / (sample * 2) >= 96) sample *= 2
+            android.graphics.BitmapFactory.decodeFile(f.path,
+                android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
+        }.getOrNull() ?: return null
+        if (actionIconCache.size > 32) actionIconCache.clear()
+        actionIconCache[key] = bmp
+        return bmp
+    }
 
     /** Effective action popup path (per-tab setPopup wins; "" = no popup). */
     fun actionPopup(ext: LoadedExt, tabId: Long = -1L): String? =
@@ -2048,13 +2094,20 @@ object Extensions {
                     "badgeTextColor" -> details.opt("color")?.toString() ?: ""
                     else -> details.opt("value")?.toString() ?: ""
                 }
-                slot.put(kind.removePrefix("set").replaceFirstChar { it.lowercase() }, value ?: "")
+                // enable/disable are the same slot as setEnabled, or the
+                // toolbar (and getEnabled) would never see a disable.
+                val slotKey = when (kind) {
+                    "enabled", "enable", "disable" -> "enabled"
+                    else -> kind.removePrefix("set").replaceFirstChar { it.lowercase() }
+                }
+                slot.put(slotKey, value ?: "")
                 if (key == "global") {
                     when (kind) {
                         "badgeText", "setBadgeText" -> wxActionBadges[ext.row.id] = value.toString()
                         "title", "setTitle" -> wxActionTitles[ext.row.id] = value.toString()
                     }
                 }
+                onActionStateChanged?.invoke()
                 ok(true)
             }
 
@@ -4077,6 +4130,7 @@ object Extensions {
 
             "wx.action.setBadgeText" -> if (ext.kind == "webext") {
                 wxActionBadges[ext.row.id] = args.optString("text", "").take(6)
+                onActionStateChanged?.invoke()
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 

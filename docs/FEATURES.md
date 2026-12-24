@@ -76,6 +76,7 @@ Living master list of **everything currently implemented** in OSIRIS (`app.ember
 - **Minimal Home screen** (`assets/home.html`) — 3 switchable clock styles + date, optional favourite site tiles (up to 6), and opt-in swipeable widgets (`Ads crushed`, `Moon tonight`, `Sticky note`, `Jump back in`, `Read later`).
 
 ## Extensions (Experimental, Tier 1 Only)
+- **Pin to toolbar** — a pinned extension shows its icon (with badge) in a round button beside the pill; tap opens its popup (or fires `action.onClicked`); at most three show, the rest sit behind a `+N` overflow list. Master switch off / disabled / not allowed in Incognito hides the icon.
 - **Userscripts (`.user.js`) & Userstyles (`.user.css`)** (`ext/`, `ui/ExtUi.kt`, `ui/ExtStoreScreen.kt`) — opt-in gate in Settings; store browser (with lifecycle-safe async callbacks), URL/file import, `@connect` consent prompts, null-prototype RPC payloads/maps, strict JSON storage validation (`isValidJsonValue()`), Incognito storage separation, and Stylus compilation. *(Tier 2 WebExtensions were removed.)*
 
 ## Appearance, Settings & Updates

@@ -86,7 +86,7 @@ object ExtUi {
             Extensions.setIncognito(live.row.id, on)
             onChanged(live.row.id)
         }
-        s.check("Pin to top", cfg.pinned) { on ->
+        s.check("Pin to toolbar", cfg.pinned) { on ->
             Extensions.saveConfig(live.row.id, Extensions.config(live.row.id).copy(pinned = on))
             onChanged(live.row.id)
         }

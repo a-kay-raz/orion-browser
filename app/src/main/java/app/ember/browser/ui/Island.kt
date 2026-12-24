@@ -93,7 +93,21 @@ interface IslandHost {
     fun islandSpaceFanStart(fingerRawX: Float, fingerRawY: Float): Boolean = false
     fun islandSpaceFanMove(rawX: Float, rawY: Float) {}
     fun islandSpaceFanEnd(rawX: Float, rawY: Float, cancelled: Boolean) {}
+    /** Pinned-to-toolbar extension icon tapped beside the pill. */
+    fun islandPinnedExtTap(id: String) {}
+    /** The "+N" overflow button beside the pill: list the rest. */
+    fun islandPinnedExtOverflow() {}
 }
+
+/** One pinned extension on the toolbar row beside the pill. */
+data class PinnedExtItem(
+    val id: String,
+    val title: String,
+    val icon: Bitmap?,
+    val badge: String,
+    val badgeColor: Int,
+    val enabled: Boolean,
+)
 
 /**
  * The Ember Island: one slim capsule at the bottom that morphs into whatever is needed
@@ -324,6 +338,96 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         return intArrayOf(p[0] + plus.width / 2, p[1] + plus.height / 2)
     }
     private val plusIcon = ImageView(ctx).apply { setImageResource(R.drawable.ic_plus) }
+    // Pinned extensions: round twins of the + on the pill's left. At most
+    // three show; the rest sit behind a "+N" overflow button so the pill
+    // itself never gets squeezed.
+    private val pinRow = LinearLayout(ctx)
+    private var pinItems: List<PinnedExtItem> = emptyList()
+    private var pinSig = ""
+    private val pinButtons = ArrayList<FrameLayout>()
+    private val pinBackdrops = ArrayList<KyantBackdrop>()
+
+    private fun pinVisibleCount() = minOf(3, pinItems.size) + if (pinItems.size > 3) 1 else 0
+    private fun pinWidth() = if (pinItems.isEmpty()) 0f else pinVisibleCount() * dp(PILL_H + 6f)
+
+    /** Host pushes the pinned list (already filtered: running + incognito-allowed).
+     *  Rebuilds only when something actually changed — no flicker on refresh. */
+    fun setPinnedExts(items: List<PinnedExtItem>) {
+        val sig = items.joinToString("|") { "${it.id}:${it.badge}:${it.badgeColor}:${it.enabled}:${it.icon?.hashCode()}" }
+        if (sig == pinSig) { updatePinRow(); return }
+        pinSig = sig; pinItems = items
+        pinRow.removeAllViews(); pinButtons.clear(); pinBackdrops.clear()
+        for (item in items.take(3)) pinRow.addView(pinButton(item))
+        if (items.size > 3) pinRow.addView(pinOverflowButton(items.size - 3))
+        updatePinRow()
+        if (!face.big) resize()
+        scheduleBackdrop(60)
+    }
+
+    private fun pinButton(item: PinnedExtItem): FrameLayout {
+        val b = FrameLayout(context)
+        b.background = pillBg(context).apply { cornerRadius = dp(PILL_H / 2) }
+        b.elevation = dp(7f); b.clipRound(dp(PILL_H / 2))
+        val bd = KyantBackdrop(context); pinBackdrops += bd
+        b.addView(bd, FrameLayout.LayoutParams(-1, -1))
+        val img = ImageView(context)
+        if (item.icon != null) img.setImageBitmap(item.icon)
+        else {
+            img.setImageResource(R.drawable.ic_extensions)
+            img.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
+        }
+        img.scaleType = ImageView.ScaleType.FIT_CENTER
+        b.addView(img, FrameLayout.LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
+        if (item.badge.isNotBlank()) {
+            val badge = TextView(context).apply {
+                text = item.badge.take(4); textSize = 8.5f; gravity = Gravity.CENTER
+                typeface = Kit.BOLD; includeFontPadding = false; setSingleLine()
+                setTextColor(Color.WHITE)
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(7f)
+                    setColor(if (item.badgeColor != 0) item.badgeColor else 0xFFE5534B.toInt())
+                    setStroke(dpi(1f).coerceAtLeast(1), Palette.SOLID)
+                }
+                setPadding(dpi(3f), dpi(1f), dpi(3f), dpi(1f))
+            }
+            b.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+                topMargin = dpi(1f); marginEnd = dpi(1f)
+            })
+        }
+        b.contentDescription = item.title
+        b.alpha = if (item.enabled) 1f else 0.35f
+        b.setOnTouchListener(pressSpring)
+        b.setOnClickListener { if (item.enabled) { Haptics.tap(it); host.islandPinnedExtTap(item.id) } }
+        b.layoutParams = LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginEnd = dpi(6f) }
+        pinButtons += b
+        return b
+    }
+
+    private fun pinOverflowButton(extra: Int): FrameLayout {
+        val b = FrameLayout(context)
+        b.background = pillBg(context).apply { cornerRadius = dp(PILL_H / 2) }
+        b.elevation = dp(7f); b.clipRound(dp(PILL_H / 2))
+        val bd = KyantBackdrop(context); pinBackdrops += bd
+        b.addView(bd, FrameLayout.LayoutParams(-1, -1))
+        val label = TextView(context).apply {
+            text = "+$extra"; textSize = 12f; gravity = Gravity.CENTER
+            typeface = Kit.BOLD; includeFontPadding = false; setTextColor(Palette.INK)
+        }
+        b.addView(label, FrameLayout.LayoutParams(-2, -2, Gravity.CENTER))
+        b.contentDescription = "More pinned extensions"
+        b.setOnTouchListener(pressSpring)
+        b.setOnClickListener { Haptics.tap(it); host.islandPinnedExtOverflow() }
+        b.layoutParams = LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginEnd = dpi(6f) }
+        pinButtons += b
+        return b
+    }
+
+    /** Pins ride with the + faces only; panels/mini keep the full row. */
+    private fun updatePinRow() {
+        val show = plusOn(face) && pinItems.isNotEmpty()
+        val want = if (show) VISIBLE else GONE
+        if (pinRow.visibility != want) pinRow.visibility = want
+    }
 
     private val W = Spring.prop<Card>("w", { it.curW }, { v, x -> v.curW = x; v.applySize() })
     private val H = Spring.prop<Card>("h", { it.curH }, { v, x -> v.curH = x; v.applySize() })
@@ -441,6 +545,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         clipChildren = false; clipToPadding = false
 
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
+        pinRow.orientation = HORIZONTAL; pinRow.gravity = Gravity.CENTER_VERTICAL
+        pinRow.visibility = GONE
+        addView(pinRow, LayoutParams(-2, dpi(PILL_H)))
         card.addView(cardBackdrop, FrameLayout.LayoutParams(-1, -1))
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
         bubble.contentDescription = "Downloads"
@@ -717,7 +824,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun target(f: Face): Pair<Float, Float> {
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        val small = min(sw - dp(70f), dp(300f)) - if (plusOn(f)) dp(PILL_H + plusGap) else 0f
+        val small = min(sw - dp(70f), dp(300f)) - if (plusOn(f)) dp(PILL_H + plusGap) + pinWidth() else 0f
         val big = min(sw - dp(24f), dp(440f))
         return when (f) {
             Face.IDLE -> idleWidth(small) to dp(PILL_H)
@@ -791,6 +898,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         updateBrackets()
         updateBubble()
         updatePlus()
+        updatePinRow()
         tintCard()
         // Menu/dialog face: backdrop strength eases down to the frozen
         // blur-theme level instead of popping, and the blur goes hard the
@@ -1778,8 +1886,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         walk(this)  // card, bubble, plus and the address field all live under the island
         cardBackdrop.applyClarity(); bubbleBackdrop.applyClarity(); plusBackdrop.applyClarity()
+        pinBackdrops.forEach { it.applyClarity(); it.targetAlpha = backdropAlpha() }
         cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = backdropAlpha(); plusBackdrop.targetAlpha = backdropAlpha()
-        card.invalidate(); bubble.invalidate(); plus.invalidate()
+        card.invalidate(); bubble.invalidate(); plus.invalidate(); pinRow.invalidate()
     }
 
     override fun onAttachedToWindow() {
@@ -1799,7 +1908,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         main.removeCallbacks(fanDwell); main.removeCallbacks(fanDetentCheck)
         removeCallbacks(neckFollow); neckFollowTicks = 0
         siteColorAnim?.cancel()
-        cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
+        cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); pinBackdrops.forEach { it.clear() }
         backdropActive = false
         collapseGuard = false
         pendingCmd = null
@@ -1820,7 +1929,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun sampleBackdrop() {
         if (!Palette.glass || !KyantGlass.supported || incognito || !isShown) {
             if (backdropActive) {
-                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
+                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); pinBackdrops.forEach { it.clear() }
                 backdropActive = false
             }
             return
@@ -1831,7 +1940,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         host.islandBackdrop(this) { sample ->
             backdropBusy = false
             if (!Palette.glass || incognito || !isShown) {
-                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear()
+                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); pinBackdrops.forEach { it.clear() }
                 backdropActive = false
                 KyantGlass.release(sample)
                 return@islandBackdrop
@@ -1841,6 +1950,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val pr = dp(PILL_H / 2)
             bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
             plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+            pinBackdrops.forEach { it.radii = floatArrayOf(pr, pr, pr, pr); it.targetAlpha = backdropAlpha() }
             // Strength first, so a first frame fades to the right alpha.
             // Hidden bubble/plus keep their last frame: clearing them made
             // the backdrop pop back in when they reappeared.
@@ -1848,6 +1958,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             backdropActive = cardBackdrop.setSample(sample, card)
             if (bubble.isShown) bubbleBackdrop.setSample(sample, bubble)
             if (plus.isShown && plus.alpha > 0.5f) plusBackdrop.setSample(sample, plus)
+            if (pinRow.isShown) pinButtons.forEachIndexed { i, b -> pinBackdrops.getOrNull(i)?.setSample(sample, b) }
             KyantGlass.release(sample)
             if (backdropDirty) {
                 backdropDirty = false

@@ -380,6 +380,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
         app.ember.browser.ext.Extensions.onAutoUpdated = { extId -> onExtensionsChanged(extId, fromSettings = false) }
+        app.ember.browser.ext.Extensions.onActionStateChanged = { runOnUiThread { refreshPinnedToolbar() } }
         app.ember.browser.ext.Extensions.onWxOpenExtPage = { ext, path ->
             runOnUiThread {
                 val open = Runnable { openExtPopup(ext, path) }
@@ -679,6 +680,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onWxTabsQuery = null
         app.ember.browser.ext.Extensions.onWxTabCreate = null
         app.ember.browser.ext.Extensions.onWxOpenExtPage = null
+        app.ember.browser.ext.Extensions.onActionStateChanged = null
         app.ember.browser.ext.Extensions.onWxExecuteInTab = null
         app.ember.browser.ext.Extensions.onWxEvalInTab = null
         app.ember.browser.ext.Extensions.onWxTabAction = null
@@ -885,6 +887,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         } else island.setNeighbours(null, null)
         island.currentUrl = UrlUtil.display(t.url)
         island.setProgress(t.progress)
+        refreshPinnedToolbar()
         updateMediaIsland()
         if (peekTab != null) updatePeek()
     }
@@ -1493,7 +1496,58 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
     }
 
+    /** Pinned-to-toolbar icons beside the pill. Only running extensions show:
+     *  master switch OFF, a disabled extension, or an incognito tab the
+     *  extension is not allowed in hides its icon instead of lying. */
+    private fun pinnedExts(): List<app.ember.browser.ext.Extensions.LoadedExt> {
+        val incog = current?.incognito == true
+        return app.ember.browser.ext.Extensions.list().filter { ext ->
+            app.ember.browser.ext.Extensions.config(ext.row.id).pinned &&
+                app.ember.browser.ext.Extensions.running(ext) &&
+                (!incog || ext.row.incognito)
+        }
+    }
+
+    private fun refreshPinnedToolbar() {
+        if (!::island.isInitialized) return
+        val tabId = current?.id ?: -1L
+        island.setPinnedExts(pinnedExts().map { ext ->
+            app.ember.browser.ui.PinnedExtItem(
+                id = ext.row.id,
+                title = app.ember.browser.ext.Extensions.actionTitle(ext.row.id, ext.row.name, tabId),
+                icon = app.ember.browser.ext.Extensions.actionIconBitmap(ext, tabId),
+                badge = app.ember.browser.ext.Extensions.actionBadge(ext.row.id, tabId),
+                badgeColor = app.ember.browser.ext.Extensions.actionBadgeColor(ext.row.id, tabId),
+                enabled = app.ember.browser.ext.Extensions.actionEnabled(ext.row.id, tabId),
+            )
+        })
+    }
+
+    override fun islandPinnedExtTap(id: String) {
+        val ext = app.ember.browser.ext.Extensions.byIdSnapshot(id) ?: return
+        if (!app.ember.browser.ext.Extensions.running(ext)) { refreshPinnedToolbar(); return }
+        if (ext.kind == "webext") openExtPopup(ext)
+        else app.ember.browser.ui.ExtUi.openDetailSheet(this, ext, tabs, current?.host) { extId ->
+            onExtensionsChanged(extId, fromSettings = false)
+        }
+    }
+
+    override fun islandPinnedExtOverflow() {
+        val tabId = current?.id ?: -1L
+        val sheet = Sheet(this, "Pinned extensions", null)
+        for (ext in pinnedExts()) {
+            val badge = app.ember.browser.ext.Extensions.actionBadge(ext.row.id, tabId)
+                .takeIf(String::isNotBlank)?.let { " [$it]" } ?: ""
+            val title = app.ember.browser.ext.Extensions.actionTitle(ext.row.id, ext.row.name, tabId)
+            sheet.option("$title$badge", ext.row.name.takeIf { it != title }, R.drawable.ic_extensions) {
+                islandPinnedExtTap(ext.row.id)
+            }
+        }
+        sheet.show()
+    }
+
     fun onExtensionsChanged(reloadExtId: String?, fromSettings: Boolean) {
+        refreshPinnedToolbar()
         // Master/Enabled OFF must close a live extension popup too, not
         // just cut its RPC: its page JS/download listener would live on.
         peekExtId?.let { id ->
