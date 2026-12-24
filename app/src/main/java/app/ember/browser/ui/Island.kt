@@ -367,8 +367,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun pinButton(item: PinnedExtItem): FrameLayout {
         val b = FrameLayout(context)
         b.background = pillBg(context).apply { cornerRadius = dp(PILL_H / 2) }
-        b.elevation = dp(7f); b.clipRound(dp(PILL_H / 2))
+        b.elevation = dp(7f)
+        // Clip only the backdrop to the circle, never the whole button: the
+        // badge sits in the top-end corner, where a circular clip on the
+        // button itself sheared the counting number off (uBlock's badge).
         val bd = KyantBackdrop(context); pinBackdrops += bd
+        bd.clipRound(dp(PILL_H / 2))
         b.addView(bd, FrameLayout.LayoutParams(-1, -1))
         val img = ImageView(context)
         if (item.icon != null) img.setImageBitmap(item.icon)
@@ -377,21 +381,25 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             img.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
         }
         img.scaleType = ImageView.ScaleType.FIT_CENTER
-        b.addView(img, FrameLayout.LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
+        // Smaller logo (16dp, was 20) so logo and badge both read whole;
+        // with a badge it also steps down-start, clear of the counting pill.
+        if (item.badge.isNotBlank()) { img.translationX = -dp(2.5f); img.translationY = dp(2.5f) }
+        b.addView(img, FrameLayout.LayoutParams(dpi(16f), dpi(16f), Gravity.CENTER))
         if (item.badge.isNotBlank()) {
             val badge = TextView(context).apply {
-                text = item.badge.take(4); textSize = 8.5f; gravity = Gravity.CENTER
+                text = item.badge.take(4); textSize = 8f; gravity = Gravity.CENTER
                 typeface = Kit.BOLD; includeFontPadding = false; setSingleLine()
                 setTextColor(Color.WHITE)
                 background = GradientDrawable().apply {
-                    cornerRadius = dp(7f)
+                    cornerRadius = dp(6f)
                     setColor(if (item.badgeColor != 0) item.badgeColor else 0xFFE5534B.toInt())
                     setStroke(dpi(1f).coerceAtLeast(1), Palette.SOLID)
                 }
-                setPadding(dpi(3f), dpi(1f), dpi(3f), dpi(1f))
+                setPadding(dpi(2.5f), dpi(0.5f), dpi(2.5f), dpi(0.5f))
+                minWidth = dpi(13f)
             }
             b.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-                topMargin = dpi(1f); marginEnd = dpi(1f)
+                topMargin = dpi(2f); marginEnd = dpi(2f)
             })
         }
         b.contentDescription = item.title
