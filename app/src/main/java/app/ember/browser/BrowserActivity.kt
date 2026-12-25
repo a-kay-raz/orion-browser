@@ -1277,11 +1277,20 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val rectH = island.height + head
         var y = islLoc[1] - dLoc[1] - rectH
         if (y < 0) y = islLoc[1] - dLoc[1] + island.height  // no room above: strip below
-        val rect = Rect(0, y, decor.width, y + rectH)
+        // Only the island's own extent (plus sideways growth headroom for
+        // the pill expanding back from reading-mini), not the full decor
+        // width: at scroll cadence the extra columns were PixelCopy +
+        // downscale work for pixels no surface ever crops. A crop that
+        // still outgrows the strip clamps (see Sample.region) and the
+        // settle capture lands exact.
+        val headX = dp(48)
+        val x0 = (islLoc[0] - dLoc[0] - headX).coerceAtLeast(0)
+        val x1 = (islLoc[0] - dLoc[0] + island.width + headX).coerceAtMost(decor.width)
+        val rect = Rect(x0, y, x1, y + rectH)
         if (!rect.intersect(0, 0, decor.width, decor.height) ||
             rect.height() < island.height) { cb(null); return }
         app.ember.browser.ui.KyantGlass.captureWindow(
-            window, rect, 0.5f, dLoc[0], islLoc[1] - head, main, cb)
+            window, rect, 0.5f, dLoc[0] + rect.left, islLoc[1] - head, main, cb)
     }
 
     override fun islandOpenActions() {

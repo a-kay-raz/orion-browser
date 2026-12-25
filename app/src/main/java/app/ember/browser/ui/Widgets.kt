@@ -187,6 +187,15 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
     }
     private val refl = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG or android.graphics.Paint.DITHER_FLAG)
     private val rf = android.graphics.RectF()
+    // Cached draw geometry: draw() runs on every pill frame (springs, loading
+    // wash, scroll bleed), so rebuilding the Path, radii array and gradient
+    // shader per frame was pure allocation churn. Rebuilt only when the
+    // bounds, corner radii or clarity actually change.
+    private val path = Path()
+    private var cachedBounds = android.graphics.Rect()
+    private var cachedRadii: FloatArray? = null
+    private var cachedCorner = -1f
+    private var cachedClarity = -1
 
     private var radiiMax = 0f
     private var radii: FloatArray? = null
@@ -203,23 +212,35 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
         // Follow the fill's corners exactly: per-corner radii when set (a bottom sheet is
         // round on top, square at the flush bottom), uniform radius otherwise.
         rf.set(bounds); rf.inset(rimPx / 2, rimPx / 2)
-        val path = Path().apply {
-            val radii = this@Glass.radii
-            if (radii != null) addRoundRect(rf,
-                FloatArray(8) { (radii[it] - rimPx / 2).coerceAtLeast(0f) }, Path.Direction.CW)
+        val radiiNow = radii
+        val radiiChanged = when {
+            radiiNow == null -> cachedRadii != null
+            cachedRadii == null -> true
+            else -> !radiiNow.contentEquals(cachedRadii!!)
+        }
+        if (bounds != cachedBounds || radiiChanged || cornerRadius != cachedCorner) {
+            cachedBounds.set(bounds); cachedCorner = cornerRadius
+            cachedRadii = radiiNow?.copyOf()
+            path.reset()
+            if (radiiNow != null) path.addRoundRect(rf,
+                FloatArray(8) { (radiiNow[it] - rimPx / 2).coerceAtLeast(0f) }, Path.Direction.CW)
             else {
                 val r = (maxOf(cornerRadius, radiiMax) - rimPx / 2).coerceAtLeast(0f)
-                addRoundRect(rf, r, r, Path.Direction.CW)
+                path.addRoundRect(rf, r, r, Path.Direction.CW)
             }
+            cachedClarity = -1  // gradient geometry follows the bounds
         }
         // Black-blur depth: a soft black gradient from the top, gone by
         // mid-height — smoked glass, no milky frost wash and no shine band.
         // Strength follows the clarity slider in a safe band (alpha 10..40 of
         // 255, 25 at the default 50), never sampled.
-        val top = (10 + 30 * clarity.coerceIn(0, 100) / 100f).toInt()
-        refl.shader = android.graphics.LinearGradient(0f, rf.top, 0f, rf.top + rf.height() * 0.55f,
-            intArrayOf(Color.argb(top, 0, 0, 0), Color.argb(top / 3, 0, 0, 0), 0),
-            floatArrayOf(0f, 0.45f, 1f), android.graphics.Shader.TileMode.CLAMP)
+        if (clarity != cachedClarity) {
+            cachedClarity = clarity
+            val top = (10 + 30 * clarity.coerceIn(0, 100) / 100f).toInt()
+            refl.shader = android.graphics.LinearGradient(0f, rf.top, 0f, rf.top + rf.height() * 0.55f,
+                intArrayOf(Color.argb(top, 0, 0, 0), Color.argb(top / 3, 0, 0, 0), 0),
+                floatArrayOf(0f, 0.45f, 1f), android.graphics.Shader.TileMode.CLAMP)
+        }
         c.save(); c.clipPath(path); c.drawRect(rf, refl); c.restore()
         edge.color = Palette.EDGE
         c.drawPath(path, edge)

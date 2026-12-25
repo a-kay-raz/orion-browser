@@ -2030,12 +2030,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 KyantGlass.release(sample)
                 return@islandBackdrop
             }
+            // Radii arrays only when the radius moved: this runs per
+            // captured frame while scrolling.
             val r = card.bg.cornerRadius
-            cardBackdrop.radii = floatArrayOf(r, r, r, r)
+            if (cardBackdrop.radii[0] != r) cardBackdrop.radii = floatArrayOf(r, r, r, r)
             val pr = dp(PILL_H / 2)
-            bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
-            plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
-            pinBackdrops.forEach { it.radii = floatArrayOf(pr, pr, pr, pr); it.targetAlpha = pillBackdropAlpha() }
+            if (bubbleBackdrop.radii[0] != pr) bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+            if (plusBackdrop.radii[0] != pr) plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+            pinBackdrops.forEach {
+                if (it.radii[0] != pr) it.radii = floatArrayOf(pr, pr, pr, pr)
+                it.targetAlpha = pillBackdropAlpha()
+            }
             // Strength first, so a first frame fades to the right alpha.
             // Hidden bubble/plus keep their last frame: clearing them made
             // the backdrop pop back in when they reappeared.

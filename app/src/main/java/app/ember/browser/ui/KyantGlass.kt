@@ -83,14 +83,18 @@ object KyantGlass {
          *  froze until the settle capture, while scrolling down (shrink)
          *  always stayed inside and updated live. A clamped crop stretches
          *  a touch mid-morph; the settle frame lands exact. */
+        // Reused across the sequential per-surface crops of one capture
+        // (main thread, each crop drawn before the next region is asked).
+        private val loc = IntArray(2)
+        private val r = Rect()
         fun region(v: View): Rect? {
             if (v.width == 0 || v.height == 0) return null
-            val loc = IntArray(2); v.getLocationOnScreen(loc)
+            v.getLocationOnScreen(loc)
             val x = ((loc[0] - originX) * scale).toInt()
             val y = ((loc[1] - originY) * scale).toInt()
             val w = (v.width * scale).toInt().coerceAtLeast(1)
             val h = (v.height * scale).toInt().coerceAtLeast(1)
-            val r = Rect(x, y, x + w, y + h)
+            r.set(x, y, x + w, y + h)
             if (!r.intersect(0, 0, bmp.width, bmp.height) || r.width() <= 0 || r.height() <= 0) return null
             return r
         }
@@ -102,6 +106,18 @@ object KyantGlass {
     // single spare of each is enough; a re-entrant call just allocates its own.
     private var spareFull: Bitmap? = null
     private var spareSmall: Bitmap? = null
+    // The downscale + blank check run on a background thread (see
+    // captureWindow), the pool hand-back on the main thread: guard both.
+    private val poolLock = Any()
+    private val scalePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    // PixelCopy callback thread: scaling the strip and scanning it for
+    // blankness on the main thread every 50ms was competing with the very
+    // scroll the bleed is trying to stay live with.
+    private val captureHandler: Handler by lazy {
+        val t = android.os.HandlerThread("orion-glass-capture")
+        t.start()
+        Handler(t.looper)
+    }
 
     private fun obtain(spare: Bitmap?, w: Int, h: Int): Bitmap? {
         if (spare != null && !spare.isRecycled && spare.width == w && spare.height == h) return spare
@@ -112,7 +128,9 @@ object KyantGlass {
     /** Hand a finished sample's bitmap back for the next capture. */
     fun release(sample: Sample?) {
         val b = sample?.bmp ?: return
-        if (spareSmall == null || spareSmall!!.isRecycled) spareSmall = b else b.recycle()
+        synchronized(poolLock) {
+            if (spareSmall == null || spareSmall!!.isRecycled) spareSmall = b else b.recycle()
+        }
     }
 
     /**
@@ -128,27 +146,39 @@ object KyantGlass {
     fun captureWindow(window: Window, rect: Rect, scale: Float,
                       originX: Int, originY: Int, handler: Handler, cb: (Sample?) -> Unit) {
         if (!supported || !samplingAllowed || rect.width() <= 0 || rect.height() <= 0) { cb(null); return }
-        val pooledFull = spareFull != null
-        val full = obtain(spareFull, rect.width(), rect.height()) ?: run { cb(null); return }
-        if (pooledFull) spareFull = null
-        fun giveBackFull() { if (spareFull == null) spareFull = full else full.recycle() }
+        val full = synchronized(poolLock) {
+            val b = obtain(spareFull, rect.width(), rect.height())
+            if (b != null) spareFull = null
+            b
+        } ?: run { cb(null); return }
+        fun giveBackFull() = synchronized(poolLock) {
+            if (spareFull == null) spareFull = full else full.recycle()
+        }
+        // PixelCopy lands on the capture thread; only the finished sample
+        // is posted back to the caller's (main) handler for the view work.
         val ok = runCatching {
             PixelCopy.request(window, rect, full, { result ->
-                if (result != PixelCopy.SUCCESS) { giveBackFull(); cb(null); return@request }
+                if (result != PixelCopy.SUCCESS) { giveBackFull(); handler.post { cb(null) }; return@request }
                 val sw = (rect.width() * scale).toInt().coerceAtLeast(1)
                 val sh = (rect.height() * scale).toInt().coerceAtLeast(1)
-                val pooledSmall = spareSmall != null
-                val small = obtain(spareSmall, sw, sh)
-                if (small == null) { giveBackFull(); cb(null); return@request }
-                if (pooledSmall) spareSmall = null
+                val small = synchronized(poolLock) {
+                    val b = obtain(spareSmall, sw, sh)
+                    if (b != null) spareSmall = null
+                    b
+                }
+                if (small == null) { giveBackFull(); handler.post { cb(null) }; return@request }
                 val c = Canvas(small)
                 c.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                 c.scale(scale, scale)
-                c.drawBitmap(full, 0f, 0f, Paint(Paint.FILTER_BITMAP_FLAG))
+                c.drawBitmap(full, 0f, 0f, scalePaint)
                 giveBackFull()
-                if (isBlank(small)) { if (spareSmall == null) spareSmall = small else small.recycle(); cb(null) }
-                else cb(Sample(small, scale, originX, originY))
-            }, handler)
+                if (isBlank(small)) {
+                    synchronized(poolLock) {
+                        if (spareSmall == null) spareSmall = small else small.recycle()
+                    }
+                    handler.post { cb(null) }
+                } else handler.post { cb(Sample(small, scale, originX, originY)) }
+            }, captureHandler)
         }.isSuccess
         if (!ok) { giveBackFull(); cb(null) }
     }
@@ -179,17 +209,26 @@ object KyantGlass {
     // never milky frost. The pill family ([pill]) runs half the dim
     // (brightness 0.85/0.90/0.95) and a touch more saturation so the
     // bleeding page text keeps its shape and colour over the black tint.
+    // Cached per (clarity, pill): the menu page-blur animator rebuilds its
+    // RenderEffect every frame of the 90/180ms ramp, and a fresh colour
+    // matrix each frame was needless allocation.
+    private var vibKey = -1
+    private var vibFilter: ColorMatrixColorFilter? = null
     private fun vibrancyFilter(clarity: Int, pill: Boolean = false): ColorMatrixColorFilter {
+        val key = clarity.coerceIn(0, 100) * 2 + if (pill) 1 else 0
+        vibFilter?.let { if (key == vibKey) return it }
         val saturation = if (pill) 1.25f else 1.15f
         val dim = 1f - dimAmount(clarity) * if (pill) 0.5f else 1f
         val invSat = 1f - saturation
         val r = 0.213f * invSat; val g = 0.715f * invSat; val b = 0.072f * invSat
         val s = saturation
-        return ColorMatrixColorFilter(floatArrayOf(
+        val f = ColorMatrixColorFilter(floatArrayOf(
             (r + s) * dim, g * dim, b * dim, 0f, 0f,
             r * dim, (g + s) * dim, b * dim, 0f, 0f,
             r * dim, g * dim, (b + s) * dim, 0f, 0f,
             0f, 0f, 0f, 1f, 0f))
+        vibKey = key; vibFilter = f
+        return f
     }
 
     /** Page blur behind an open panel, Glass only: the same black-blur
@@ -305,7 +344,17 @@ half4 main(float2 coord) {
 class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     /** Corner radii TL, TR, BR, BL in px (Kyant0 cornerRadii order). */
     var radii = FloatArray(4)
-        set(v) { if (!v.contentEquals(field)) { field = v; applyEffect(); invalidate() } }
+        set(v) {
+            if (!v.contentEquals(field)) {
+                field = v
+                clipRadii[0] = v[0]; clipRadii[1] = v[0]; clipRadii[2] = v[1]; clipRadii[3] = v[1]
+                clipRadii[4] = v[2]; clipRadii[5] = v[2]; clipRadii[6] = v[3]; clipRadii[7] = v[3]
+                applyEffect(); invalidate()
+            }
+        }
+    private val clipRadii = FloatArray(8)
+    private val drawCanvas = Canvas()
+    private val dstRect = Rect()
     private var sample: Bitmap? = null
     // Double buffer: the next frame is drawn into [spare] while [sample] is
     // still on screen, then swapped in one step — the displayed bitmap is
@@ -319,7 +368,12 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     // morphing) keep the old effect and rebuild once the size settles —
     // swapping the RenderEffect mid-morph flashed one unblurred frame.
     private var effect: android.graphics.RenderEffect? = null
-    private var effectKey = ""
+    // What the current effect was built for, compared field by field:
+    // building a string key (with a radii join) on every captured frame
+    // was allocation churn in the scroll path.
+    private var effectW = -1
+    private var effectH = -1
+    private var effectRadii = FloatArray(4) { -1f }
     private var effectClarity = -1
     private var effectHard = false
     /** Expanded menu face: hard blur, page text behind never forms. */
@@ -360,7 +414,10 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
                 Bitmap.createBitmap(region.width(), region.height(), Bitmap.Config.ARGB_8888)
             }.getOrNull() ?: run { spare = null; return active }
         }
-        Canvas(bmp).drawBitmap(s.bmp, region, Rect(0, 0, bmp.width, bmp.height), null)
+        dstRect.set(0, 0, bmp.width, bmp.height)
+        drawCanvas.setBitmap(bmp)
+        drawCanvas.drawBitmap(s.bmp, region, dstRect, null)
+        drawCanvas.setBitmap(null)
         // Swap only once the new frame is fully drawn.
         val wasActive = active
         spare = sample
@@ -414,8 +471,10 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
     @SuppressLint("NewApi")
     private fun applyEffect() {
         if (!KyantGlass.supported || width == 0 || height == 0) return
-        val key = "$width/$height/${Palette.clarity}/$hardBlur/${radii.joinToString()}"
-        if (key != effectKey) {
+        val same = width == effectW && height == effectH &&
+            Palette.clarity == effectClarity && hardBlur == effectHard &&
+            radii.contentEquals(effectRadii)
+        if (!same) {
             if (effect != null && Palette.clarity == effectClarity && hardBlur == effectHard && !effectForce) {
                 // Only the size/radii moved (pill morph): keep the current
                 // effect on screen and rebuild once the size settles, so
@@ -425,7 +484,8 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
             } else {
                 removeCallbacks(effectSettle)
                 effectForce = false
-                effectKey = key
+                effectW = width; effectH = height
+                effectRadii = radii.copyOf()
                 effectClarity = Palette.clarity
                 effectHard = hardBlur
                 effect = KyantGlass.effect(context, Palette.clarity, width, height, radii, hardBlur)
@@ -439,8 +499,7 @@ class KyantBackdrop(ctx: Context) : ImageView(ctx) {
         // Clip to the pill corners ourselves.
         rf.set(0f, 0f, width.toFloat(), height.toFloat())
         clip.reset()
-        clip.addRoundRect(rf, floatArrayOf(
-            radii[0], radii[0], radii[1], radii[1], radii[2], radii[2], radii[3], radii[3]), Path.Direction.CW)
+        clip.addRoundRect(rf, clipRadii, Path.Direction.CW)
         c.save(); c.clipPath(clip); super.onDraw(c); c.restore()
     }
 }
