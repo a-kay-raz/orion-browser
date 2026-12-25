@@ -24,7 +24,8 @@ import android.widget.ImageView
  * The effect code is Kyant0's (vendored in Zenith from Kyant0/backdrop v2.0.0,
  * Copyright 2025 Kyant0, Apache License 2.0): the lens refraction AGSL below is
  * verbatim, blur is the same RenderEffect Kyant0's blur() builds, and vibrancy
- * uses Kyant0's colorControls matrix (saturation 1.5). What is NOT Kyant0 is
+ * uses Kyant0's colorControls matrix reshaped for black blur (see
+ * vibrancyFilter). What is NOT Kyant0 is
  * the backdrop capture: Kyant0 records a Compose layer, Orion has no Compose
  * (adding it would grow the APK by megabytes), so the page behind a surface is
  * sampled into a small bitmap and shown in a [KyantBackdrop] under the surface
@@ -140,18 +141,32 @@ object KyantGlass {
         return n == 0 || opaque < n / 2
     }
 
-    // Kyant0 colorControls matrix (effects/ColorFilter.kt), vibrancy = saturation 1.5.
-    private fun vibrancyFilter(): ColorMatrixColorFilter {
-        val saturation = 1.5f
+    // Kyant0 colorControls matrix (effects/ColorFilter.kt), reshaped for black
+    // blur: saturation eased to 1.15 and the sampled page scaled down to a
+    // smoked-black brightness (0.34 at slider 0, 0.47 at 50, 0.60 at 100) so a
+    // bright page behind the pill reads as black glass, never milky frost.
+    // The slider still lightens/clears as it rises; only the frost is gone.
+    private fun vibrancyFilter(clarity: Int): ColorMatrixColorFilter {
+        val saturation = 1.15f
+        val dim = 0.34f + 0.26f * clarity.coerceIn(0, 100) / 100f
         val invSat = 1f - saturation
         val r = 0.213f * invSat; val g = 0.715f * invSat; val b = 0.072f * invSat
         val s = saturation
         return ColorMatrixColorFilter(floatArrayOf(
-            r + s, g, b, 0f, 0f,
-            r, g + s, b, 0f, 0f,
-            r, g, b + s, 0f, 0f,
+            (r + s) * dim, g * dim, b * dim, 0f, 0f,
+            r * dim, (g + s) * dim, b * dim, 0f, 0f,
+            r * dim, g * dim, (b + s) * dim, 0f, 0f,
             0f, 0f, 0f, 1f, 0f))
     }
+
+    /** Page blur behind an open panel, Glass only: the same black-blur
+     *  darkening as the pill backdrop, so the page around the menu is
+     *  smoked black, not bright frost. */
+    @SuppressLint("NewApi")
+    fun blackBlurEffect(radiusPx: Float, clarity: Int): android.graphics.RenderEffect =
+        android.graphics.RenderEffect.createChainEffect(
+            android.graphics.RenderEffect.createBlurEffect(radiusPx, radiusPx, android.graphics.Shader.TileMode.CLAMP),
+            android.graphics.RenderEffect.createColorFilterEffect(vibrancyFilter(clarity)))
 
     /**
      * The Kyant0 chain as one RenderEffect: vibrancy, then blur, then lens.
@@ -169,7 +184,7 @@ object KyantGlass {
         return runCatching {
             val c = clarity.coerceIn(0, 100) / 100f
             val blurPx = ctx.dp(if (hard) 36f - 8f * c else 7f - 4f * c)
-            var e = android.graphics.RenderEffect.createColorFilterEffect(vibrancyFilter())
+            var e = android.graphics.RenderEffect.createColorFilterEffect(vibrancyFilter(clarity))
             e = android.graphics.RenderEffect.createChainEffect(
                 android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP), e)
             if (lensSupported) {

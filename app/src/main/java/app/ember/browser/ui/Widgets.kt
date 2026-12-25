@@ -75,13 +75,14 @@ object Palette {
      * Dark material for surfaces floating over a page (island pill, bubble, plus):
      * the tint under the Kyant0 backdrop.
      */
-    // Netvio glaze hue; lightness rises with clarity so the slider reads clearly
-    fun glassClear(c: Int = clarity): Int = argb(1f, tintChan(c, 8, 19, 38), tintChan(c, 9, 21, 43), tintChan(c, 13, 29, 56))
+    // Black blur: neutral near-black tints (no slate/blue frost cast);
+    // lightness still rises with clarity so the slider reads clearly.
+    fun glassClear(c: Int = clarity): Int = argb(1f, tintChan(c, 5, 10, 22), tintChan(c, 5, 10, 22), tintChan(c, 6, 12, 26))
     /** Expanded pill faces: the darkest band, over the blurred backdrop. */
-    fun glassBig(c: Int = clarity): Int = argb(1f, tintChan(c, 9, 18, 34), tintChan(c, 10, 21, 38), tintChan(c, 14, 29, 50))
-    fun glassIncog(c: Int = clarity) = argb(1f, tintChan(c, 24, 36, 54), tintChan(c, 16, 26, 44), tintChan(c, 34, 53, 90))
+    fun glassBig(c: Int = clarity): Int = argb(1f, tintChan(c, 4, 8, 18), tintChan(c, 4, 8, 18), tintChan(c, 5, 10, 22))
+    fun glassIncog(c: Int = clarity) = argb(1f, tintChan(c, 16, 24, 38), tintChan(c, 11, 18, 30), tintChan(c, 24, 38, 64))
     /** The one glass edge: a thin uniform hairline, same at every clarity. */
-    const val EDGE = 0x33FFFFFF
+    const val EDGE = 0x2EFFFFFF
     private fun argb(alpha: Float, r: Int, g: Int, b: Int) =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), r, g, b)
 
@@ -119,8 +120,8 @@ object Palette {
                 // backdrop on surfaces floating over a page (pill, bubble, plus),
                 // CARD and SOLID_BIG are darker still.
                 // No milky frost wash and no shine: dark tint + hairline edge only.
-                SOLID = glassClear(); BORDER = 0x33FFFFFF
-                RAISED = 0x24C4CEE2
+                SOLID = glassClear(); BORDER = 0x2EFFFFFF
+                RAISED = 0x1FFFFFFF
                 INK = 0xFFFFFFFF.toInt(); SOFT = 0xFFD8D8DE.toInt()
                 WALLET_BG = 0xFF000000.toInt(); WALLET_INK = 0xFFF5F5F7.toInt()
                 BRACKET = 0x59FFFFFF; light = false
@@ -170,8 +171,8 @@ fun View.clipRound(radiusPx: Float) {
 }
 
 /**
- * Clear liquid glass tint: a dark tint, a soft reflection gradient fading down
- * from the top (slider-driven, never a shine band), and ONE thin uniform
+ * Black glass tint: a near-black tint, a soft black depth gradient fading
+ * down from the top (slider-driven, never a shine band), and ONE thin uniform
  * hairline edge so the shape reads. Over a Kyant0 backdrop the blurred page
  * shows through the tint; without a sample this drawn material is the surface.
  * Light styles get a hairline border instead.
@@ -211,12 +212,13 @@ class Glass(private val rimPx: Float, private val rim: Boolean = Palette.RIM, pr
                 addRoundRect(rf, r, r, Path.Direction.CW)
             }
         }
-        // Drawn reflection: a soft cool gradient from the top, gone by mid-height.
-        // Strength follows the clarity slider in a safe band (alpha 4..34 of 255,
-        // 19 at the default 50) — a liquid sheen, never a glare band, never sampled.
-        val top = (4 + 30 * clarity.coerceIn(0, 100) / 100f).toInt()
+        // Black-blur depth: a soft black gradient from the top, gone by
+        // mid-height — smoked glass, no milky frost wash and no shine band.
+        // Strength follows the clarity slider in a safe band (alpha 10..40 of
+        // 255, 25 at the default 50), never sampled.
+        val top = (10 + 30 * clarity.coerceIn(0, 100) / 100f).toInt()
         refl.shader = android.graphics.LinearGradient(0f, rf.top, 0f, rf.top + rf.height() * 0.55f,
-            intArrayOf(Color.argb(top, 196, 206, 226), Color.argb(top / 3, 196, 206, 226), 0),
+            intArrayOf(Color.argb(top, 0, 0, 0), Color.argb(top / 3, 0, 0, 0), 0),
             floatArrayOf(0f, 0.45f, 1f), android.graphics.Shader.TileMode.CLAMP)
         c.save(); c.clipPath(path); c.drawRect(rf, refl); c.restore()
         edge.color = Palette.EDGE

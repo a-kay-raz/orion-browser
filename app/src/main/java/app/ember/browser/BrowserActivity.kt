@@ -1308,9 +1308,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             startDelay = if (Palette.glass && !on) 240 else 0
             addUpdateListener {
                 blurT = it.animatedValue as Float
-                // Glass: hard blur, page text behind the menu never forms.
+                // Glass: hard black blur, page text behind the menu never
+                // forms and the page around it is smoked black, not frost.
                 val r = dp(if (Palette.glass) 40 else 22) * blurT
-                webContainer.setRenderEffect(if (r < 0.5f) null else android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP))
+                webContainer.setRenderEffect(when {
+                    r < 0.5f -> null
+                    Palette.glass -> app.ember.browser.ui.KyantGlass.blackBlurEffect(r, Palette.clarity)
+                    else -> android.graphics.RenderEffect.createBlurEffect(r, r, android.graphics.Shader.TileMode.CLAMP)
+                })
             }
             start()
         }
