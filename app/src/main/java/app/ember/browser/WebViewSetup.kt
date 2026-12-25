@@ -130,7 +130,8 @@ object WebViewSetup {
 
     fun applyDarkPages(w: WebView) {
         if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING)) {
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(w.settings, Prefs.darkPages)
+            // Never run Chromium algorithmic darkening on top of Paper theme's cream CSS (inverts gradients & highlights).
+            WebSettingsCompat.setAlgorithmicDarkeningAllowed(w.settings, Prefs.darkPages && Palette.theme != Theme.PAPER)
         }
     }
 

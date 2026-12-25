@@ -1886,10 +1886,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         return w
     }
 
-    private fun applyDarkPages(w: WebView) {
-        if (WebViewFeature.isFeatureSupported(WebViewFeature.ALGORITHMIC_DARKENING))
-            WebSettingsCompat.setAlgorithmicDarkeningAllowed(w.settings, Prefs.darkPages)
-    }
+    private fun applyDarkPages(w: WebView) = WebViewSetup.applyDarkPages(w)
 
     // ---- scriptlets on strict-CSP sites (see Adblock.isCspOrigin)
 

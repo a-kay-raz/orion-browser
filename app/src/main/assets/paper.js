@@ -4,8 +4,10 @@
 (function(){
   if (location.protocol === 'file:' || window.__emberPaper) return;
   try { Object.defineProperty(window, '__emberPaper', { value: 1 }); } catch (e) { window.__emberPaper = 1; }
-  var CSS = 'html{background:#F1E6CC!important}' +
-    '*,*::before,*::after{color:#111!important;background-color:#F1E6CC!important;text-shadow:none!important;box-shadow:none!important}' +
+  var CSS = 'html{background:#F1E6CC!important;color-scheme:light!important}' +
+    '*,*::before,*::after{color:#111!important;background-color:#F1E6CC!important;background-image:none!important;text-shadow:none!important;box-shadow:none!important}' +
+    // highlighted text (<mark>) reads as warm sepia highlighter instead of harsh dark-mode blue gradients
+    'mark,mark *{background-color:#E5D3A3!important;background-image:none!important;color:#111!important;border-radius:3px!important}' +
     // icons drawn as a colour through a CSS mask stay as black ink (skip icon fonts so they don't turn into solid boxes)
     'span:empty[style*="mask"],[class*="icon" i]:empty[style*="mask"],[class*="icon" i][style*="mask-image"]{background-color:#111!important}' +
     // a book's typeface for reading prose (leave icon fonts, UI spans, and code untouched)
