@@ -145,8 +145,9 @@ function isDark(){ return D.incognito || (D.theme ? D.theme==='black' : matchMed
 
 /* ---------- clock / greeting / day ---------- */
 function tick(){
-  const d=new Date(), h=d.getHours(), m=d.getMinutes();
-  drawClock(String(h).padStart(2,'0'), String(m).padStart(2,'0'), h+m/60);
+  const d=new Date(), h24=d.getHours(), m=d.getMinutes();
+  const h=D.is24h===false?((h24%12)||12):h24;
+  drawClock(String(h).padStart(2,'0'), String(m).padStart(2,'0'), h24+m/60);
   drawDate(d);
 }
 

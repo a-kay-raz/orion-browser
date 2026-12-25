@@ -3044,6 +3044,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val o = JSONObject()
             o.put("incognito", t.incognito)
             o.put("theme", Palette.theme.name.lowercase())
+            o.put("is24h", android.text.format.DateFormat.is24HourFormat(this@BrowserActivity))
             o.put("clock", if (t.incognito) "" else Prefs.homeClock)
             o.put("note", if (t.incognito) "" else Prefs.homeNote)
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
