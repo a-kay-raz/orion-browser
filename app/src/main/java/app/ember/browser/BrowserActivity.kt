@@ -213,6 +213,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         MediaService.onSeek = { posMs -> onMediaSeek(posMs) }
         root = findViewById(R.id.root)
         EmberApp.applyTheme(this)
+        Kit.syncSystemBars(this)
         root.background = Kit.Colors(this).background()   // behind the status bar too: black, white or paper
         webContainer = findViewById(R.id.webContainer)
         swipe = findViewById(R.id.swipe)
@@ -406,6 +407,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // Settings → Appearance (or the system dark mode) changed: rebuild with the new colours.
         EmberApp.applyTheme(this)
         if (Palette.version != themeVersion) recreate()
+        val incog = current?.incognito == true
+        if (!wallet.showing) {
+            if (incog) Kit.lightBars(this, false) else Kit.syncSystemBars(this)
+        }
         // ask once for notifications (update alerts); a fresh install asks after the intro instead
         if (!introOpen) askNotifications()
         // widgets may have been switched on/off in Settings

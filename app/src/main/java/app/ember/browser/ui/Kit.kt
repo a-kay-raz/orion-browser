@@ -223,6 +223,17 @@ object Kit {
         "📹" to R.drawable.ic_camera, "🔐" to R.drawable.ic_lock,
     )
 
+    /** Sync window background, status/nav bar colors, and light-bar icon polarity from the active OSIRIS theme. */
+    fun syncSystemBars(a: Activity, bgColor: Int? = null, light: Boolean = Palette.theme != Theme.BLACK) {
+        val col = bgColor ?: Colors(a).bg
+        a.window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(col))
+        @Suppress("DEPRECATION")
+        a.window.statusBarColor = col
+        @Suppress("DEPRECATION")
+        a.window.navigationBarColor = col
+        lightBars(a, light)
+    }
+
     /** Status / nav bar icons dark on light screens, light on dark ones. */
     fun lightBars(a: Activity, light: Boolean) {
         val w = a.window
