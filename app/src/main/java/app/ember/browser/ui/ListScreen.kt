@@ -426,7 +426,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
                 }
                 empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                 clearAllBtn?.let { btn ->
-                    val hasAny = items.isNotEmpty() || q.isNotBlank()
+                    val hasAny = items.isNotEmpty() && q.isBlank()
                     btn.isEnabled = hasAny
                     btn.alpha = if (hasAny) 1f else 0.42f
                 }
