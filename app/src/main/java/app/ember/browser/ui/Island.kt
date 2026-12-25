@@ -376,7 +376,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         mediaBtn.setOnClickListener { Haptics.tap(it); host.islandMediaToggle() }
         mediaBtn.setOnLongClickListener { Haptics.long(it); host.islandMediaTap(); true }
-        addView(mediaBtn, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginEnd = dpi(6f) })
+        addView(mediaBtn, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginEnd = dpi(8f) })
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
         bubble.contentDescription = "Downloads"
         bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f)
@@ -683,7 +683,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun target(f: Face): Pair<Float, Float> {
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        val mediaW = if (mediaOn && f == Face.IDLE) dp(PILL_H + 6f) else 0f
+        val mediaW = if (mediaOn && f == Face.IDLE) dp(PILL_H + plusGap) else 0f
         val small = min(sw - dp(70f), dp(300f)) - (if (plusOn(f)) dp(PILL_H + plusGap) else 0f) - mediaW
         val big = min(sw - dp(24f), dp(440f))
         return when (f) {
@@ -801,6 +801,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun updateMediaBtn() {
         val show = mediaOn && face == Face.IDLE
+        if (show) {
+            (mediaBtn.layoutParams as? LayoutParams)?.let { lp ->
+                val m = dpi(plusGap)
+                if (lp.marginEnd != m) { lp.marginEnd = m; mediaBtn.layoutParams = lp }
+            }
+        }
         if (show && mediaBtn.visibility != VISIBLE) {
             mediaBtn.visibility = VISIBLE
             mediaBtn.spring(Spring.SCALE_X, 1f, from = 0.3f)
@@ -896,7 +902,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (key == homeKey) return
         homeKey = key
         val gap = if (key >= 0) 8f else 5f
-        if (gap != plusGap) { plusGap = gap; applyDrop(); if (!face.big) resize() }
+        if (gap != plusGap) {
+            plusGap = gap
+            (mediaBtn.layoutParams as? LayoutParams)?.let { lp ->
+                val m = dpi(plusGap)
+                if (lp.marginEnd != m) { lp.marginEnd = m; mediaBtn.layoutParams = lp }
+            }
+            applyDrop()
+            if (!face.big) resize()
+        }
         if (mediaOn && !face.big && face != Face.FLASH) setFace(restingFace())
         if (key < 0 || dropWant == 0f) return
         if (dropT < 0.05f) { spring(DROP, 0f, from = 0f); emerge() }
@@ -1179,7 +1193,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         buildJellyVerts()
         val bx = jellyBlurX
         val by = jellyBlurY
-        val shadow = !Palette.light || abs(jellyPullY) > 0.5f || abs(jellyPullX) > 0.5f
+        val shadow = !Palette.light
         if (Build.VERSION.SDK_INT >= 31 && c.isHardwareAccelerated && (bx > 0.25f || by > 0.25f)) {
             val pad = dpi(64f)
             val node = (jellyNode as? RenderNode) ?: RenderNode("jelly").also { jellyNode = it }

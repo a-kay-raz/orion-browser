@@ -1233,9 +1233,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandMediaToggle() {
         val m = mediaTab ?: return
+        val k = PageScripts.TOGGLE
+        val bg = m !== current || !activityResumed
         m.webView?.let { w ->
             wakeMediaView(w)
-            w.evaluateJavascript(PageScripts.toggleMediaJs(), null)
+            w.evaluateJavascript("window['$k']&&window['$k']($bg)", null)
         }
     }
 
