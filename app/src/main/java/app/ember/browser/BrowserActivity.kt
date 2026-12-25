@@ -4693,6 +4693,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun setSystemBars(show: Boolean) {
         if (Build.VERSION.SDK_INT >= 30) {
+            // Padding 0 is not enough on a cutout phone: with the default cutout
+            // mode the system letterboxes the window below the camera hole once
+            // the bars hide, leaving a black strip the page never enters.
+            // ALWAYS lets the window run over the notification bar and cutout
+            // while immersive; showing the bars restores the default.
+            window.attributes = window.attributes.apply {
+                layoutInDisplayCutoutMode = if (show)
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_DEFAULT
+                else
+                    android.view.WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+            }
             window.insetsController?.let {
                 if (show) it.show(WindowInsets.Type.systemBars())
                 else {

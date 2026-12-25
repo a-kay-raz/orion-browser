@@ -624,6 +624,12 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
             // Full screen stays immersive over sheets too: a dialog window
             // otherwise brings the notification bar back while it is open
             if (app.ember.browser.data.Prefs.fullscreen && Build.VERSION.SDK_INT >= 30) {
+                // same letterbox as the activity: without ALWAYS the dialog
+                // window stops below the cutout and the black strip returns
+                attributes = attributes.apply {
+                    layoutInDisplayCutoutMode =
+                        WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS
+                }
                 insetsController?.let {
                     it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
                     it.hide(WindowInsets.Type.systemBars())
