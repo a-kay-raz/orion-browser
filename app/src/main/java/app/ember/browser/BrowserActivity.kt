@@ -416,6 +416,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // widgets may have been switched on/off in Settings
         current?.takeIf { it.isHome }?.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
         if (pendingGestureGuide) main.postDelayed({ maybeShowGestureGuide() }, 280)
+        // Guard against black page on reopen: restore webContainer visibility/transforms,
+        // hide orphaned fullscreen overlay, wake Chromium surface, and recover blank WebViews.
+        if (customView == null && fullscreen.visibility == View.VISIBLE) fullscreen.visibility = View.GONE
+        if (!wallet.showing && !spaceFan.showing) {
+            webContainer.stopSprings()
+            webContainer.animate().cancel()
+            webContainer.alpha = 1f
+            webContainer.translationX = 0f
+            webContainer.scaleX = 1f
+            webContainer.scaleY = 1f
+        }
+        current?.let { t ->
+            if (t.internal == null && t.pdfFile == null && t.pdfUri == null) {
+                t.webView?.let { w ->
+                    w.onResume()
+                    w.invalidate()
+                    if (w.url.isNullOrBlank() && t.url.isNotBlank()) load(t, t.url)
+                }
+            }
+        }
     }
 
     private var introOpen = false
@@ -1600,6 +1620,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val w = ensureWebView(t, loadUrl = true)
         (w.parent as? ViewGroup)?.removeView(w)
         webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+        if (!wallet.showing) webContainer.alpha = 1f
         w.onResume()
         island.setReading(false)
         swipe.isRefreshing = false
@@ -1857,7 +1878,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         t.saved = null
         if (loadUrl) {
             // A tab that was put to sleep comes back with its history (and scroll position).
-            val restored = saved != null && runCatching { w.restoreState(saved) }.getOrNull() != null
+            val restored = saved != null && runCatching { w.restoreState(saved) }.getOrNull() != null && !w.url.isNullOrBlank()
             if (!restored) load(t, t.url)
             // waking a tab up isn't a new visit path: keep the page's place in the history tree
             t.fresh = false; t.jump = true
