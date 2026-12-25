@@ -1135,8 +1135,12 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
 
     // ---- Downloads.Ui ----
 
-    override fun askDownload(name: String, go: () -> Unit) {
-        Sheet(this, "Download file?", name).buttons("Cancel", "Download", go).show()
+    override fun askDownload(name: String, onCancel: () -> Unit, go: () -> Unit) {
+        var decided = false
+        Sheet(this, "Download file?", name)
+            .buttons("Cancel", "Download") { decided = true; go() }
+            .onDismiss { if (!decided) onCancel() }
+            .show()
     }
     override fun say(text: String) = flash(text)
     override fun downloadState(name: String?, progress: Float, sub: String, done: Boolean) {

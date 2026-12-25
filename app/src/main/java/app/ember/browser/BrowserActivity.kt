@@ -1399,8 +1399,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun islandFindClosed() { current?.webView?.clearMatches() }
 
     // ---- Downloads.Ui ----
-    override fun askDownload(name: String, go: () -> Unit) =
-        island.ask("⬇", name, "Download this file?", "Cancel", "Download") { if (it) go() }
+    override fun askDownload(name: String, onCancel: () -> Unit, go: () -> Unit) =
+        island.ask("⬇", name, "Download this file?", "Cancel", "Download") { if (it) go() else onCancel() }
 
     override fun say(text: String) = island.flash(text)
 

@@ -37,7 +37,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     }
 
     interface Ui {
-        fun askDownload(name: String, go: () -> Unit)
+        fun askDownload(name: String, onCancel: () -> Unit = {}, go: () -> Unit)
         fun say(text: String)
         /** progress 0..1, or -1 when unknown. done=true once finished. name=null clears. */
         fun downloadState(name: String?, progress: Float, sub: String, done: Boolean)
@@ -97,10 +97,11 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         val referer = web.url?.takeIf { it.startsWith("http") }
         // The name the page gave the link (<a download="…">), recorded by the page script.
         web.evaluateJavascript("(function(){try{return window['${PageScripts.DL}n'](" + q(url) + ")}catch(e){return ''}})()") { r ->
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@evaluateJavascript
             val pageName = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()?.takeIf { it.isNotBlank() }
             val name = FileNames.guess(url, contentDisposition, mime, pageName) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
             when {
-                url.startsWith("blob:") -> ui.askDownload(name) { fetchBlob(web, url, name, mime, onWebDone) }
+                url.startsWith("blob:") -> ui.askDownload(name, onCancel = { onWebDone?.invoke() }) { fetchBlob(web, url, name, mime, onWebDone) }
                 url.startsWith("data:") -> { onWebDone?.invoke(); ui.askDownload(name) { saveDataUrl(url, name) } }
                 else -> { onWebDone?.invoke(); ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, profileName, referer) } }
             }
