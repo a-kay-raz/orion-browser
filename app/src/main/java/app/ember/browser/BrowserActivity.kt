@@ -904,6 +904,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun dp(v: Int) = (v * resources.displayMetrics.density).toInt()
+    private fun dp(v: Float) = v * resources.displayMetrics.density
 
     /** Spinner circle/arc contrast against what's behind it: page bg (dark pages = black),
      *  else theme. Light behind -> black circle, white arc; dark behind -> the reverse. */
@@ -1562,10 +1563,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return
         }
         when (id) {
-            "shield" -> { Prefs.useCmd(id); openShield(); return }
-            "find" -> { Prefs.useCmd(id); island.openFind(); return }
+            "shield" -> { openShield(); return }
+            "find" -> { island.openFind(); return }
             "copy_inline" -> {
-                Prefs.useCmd("copy")
                 t?.let {
                     (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
                         .setPrimaryClip(android.content.ClipData.newPlainText("link", UrlUtil.clean(it.url)))
@@ -2805,7 +2805,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             else island.flash("No article found on this page")
             // The menu tile flips from t.reader, which only settles here — the
             // refresh right after the tap still showed the old state.
-            island.refreshActions(actions(), menuZoom())
+            island.refreshActions(buildMenuSpec())
         }
     }
 
