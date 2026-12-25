@@ -191,14 +191,20 @@ object UserClient {
         }
     }
 
+    /**
+     * Keep wide viewport enabled when Desktop site is ON or when using a mobile preset
+     * (so responsive `<meta name="viewport">` tags work as expected), while keeping phone
+     * width for desktop UAs with Desktop site OFF (avoiding 980px fallbacks on Google Search).
+     */
+    fun shouldUseWideViewport(r: Resolved): Boolean = r.desktopViewport || !r.preset.isDesktop
+
     /** Apply UA string, desktop viewport sizing, and Sec-CH-UA metadata to [w]. */
     fun applyToWebView(w: WebView, r: Resolved, defaultMeta: UserAgentMetadata? = null) {
         val s = w.settings
         if (s.userAgentString != r.userAgent) s.userAgentString = r.userAgent
-        // Keep phone viewport width when Desktop site is OFF so desktop UAs on pages without
-        // a viewport meta tag (e.g. Google Search) don't fall back to a zoomed-out 980px layout.
-        s.useWideViewPort = r.desktopViewport
-        s.loadWithOverviewMode = r.desktopViewport
+        val wide = shouldUseWideViewport(r)
+        s.useWideViewPort = wide
+        s.loadWithOverviewMode = wide
         w.setInitialScale(0)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
             runCatching {
