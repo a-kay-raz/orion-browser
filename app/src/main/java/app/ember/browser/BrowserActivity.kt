@@ -449,6 +449,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 if (peekExtId == ext.row.id && peekExtContext == "sidepanel") peek?.leave(0)
             }
         }
+        app.ember.browser.ext.Extensions.onWxCloseExtPage = { ext ->
+            runOnUiThread {
+                if (peekExtId == ext.row.id) peek?.leave(0)
+            }
+        }
         app.ember.browser.ext.Extensions.onWxSearchQuery = { text, disposition ->
             runOnUiThread {
                 val url = Prefs.searchUrl(text)

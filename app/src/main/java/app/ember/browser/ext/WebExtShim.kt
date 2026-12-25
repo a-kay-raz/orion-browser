@@ -303,6 +303,25 @@ object WebExtShim {
     });
   }
 
+  // Extension pages close themselves: uBO's picker/zapper tap sends its
+  // message, then closePopup() — and because our virtual origin is https
+  // (not moz-extension://) uBO takes its Chromium branch,
+  // window.open('','_self').close(), which WebView ignores for a window no
+  // script opened: onCloseWindow never fires and the sheet stayed up with
+  // the picker overlay hidden behind it. Route both spellings to the host,
+  // which dismisses the sheet; the launch message was posted on this same
+  // bridge first, so it is already delivered when the close lands.
+  if (_CTX !== 'content' && _CTX !== 'background') {
+    try {
+      window.close = function() { _rpc('wx.page.close', {}).catch(() => {}); };
+      const _origOpen = window.open.bind(window);
+      window.open = function(url, target, features) {
+        if ((!url || url === '') && target === '_self') return window;
+        return _origOpen(url, target, features);
+      };
+    } catch (_) {}
+  }
+
   // Callback style: runtime.lastError is set only for the duration of the callback.
   function _withCb(promise, cb) {
     if (typeof cb === 'function') {

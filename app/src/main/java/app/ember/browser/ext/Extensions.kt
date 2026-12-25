@@ -111,6 +111,8 @@ object Extensions {
     var onWxOpenActionPopup: ((ext: LoadedExt, path: String?) -> Unit)? = null
     /** chrome.sidePanel.close: close the open panel peek for this extension. */
     var onWxCloseSidePanel: ((ext: LoadedExt) -> Unit)? = null
+    /** Extension page called window.close(): dismiss its peek sheet. */
+    var onWxCloseExtPage: ((ext: LoadedExt) -> Unit)? = null
     /** chrome.search.query. */
     var onWxSearchQuery: ((text: String, disposition: String) -> Unit)? = null
     /** Evaluate JS in a tab and report the raw evaluateJavascript result. */
@@ -197,6 +199,9 @@ object Extensions {
         var storeHandle: ScriptHandler? = null
         val isolatedWorlds = HashMap<String, Pair<JavaScriptExecutionWorld, String>>()
         var pageBridgeBound = false
+        /** Extension-page shim handles bound on each ext's own origin in this tab. */
+        val extPageHandles = HashMap<String, ScriptHandler>()
+        val extPageBridges = ArrayList<String>()
     }
 
     private class ActiveXhr {
@@ -2835,6 +2840,11 @@ object Extensions {
                 ok(true)
             }
 
+            "wx.page.close" -> {
+                main.post { onWxCloseExtPage?.invoke(ext) }
+                ok(true)
+            }
+
             "wx.offscreen.create" -> {
                 val options = args.optJSONObject("options") ?: args
                 val rawUrl = options.optString("url")
@@ -3532,6 +3542,32 @@ object Extensions {
                 }
             }
 
+            // An extension page embedded in a web page (uBO's picker iframe,
+            // a WAR document) runs in the tab's main world on the extension's
+            // own origin and needs the chrome.* shim there, exactly like a
+            // popup page. Bind it origin-restricted per extension: the shim
+            // script and its bridge exist only on that ext's virtual origin,
+            // never on web origins.
+            if (docStartSupported) {
+                for (ext in active) {
+                    if (ext.kind != "webext") continue
+                    val origin = "https://${ext.row.id}${ExtMeta.EXT_VIRTUAL_HOST_SUFFIX}"
+                    val bridge = WX_PAGE_BRIDGE + "_" + ext.row.id.replace(Regex("[^A-Za-z0-9_]"), "_")
+                    val shimJs = buildExtensionPageShim(ext, contextKind = "options", bridgeName = bridge)
+                        ?: continue
+                    runCatching {
+                        WebViewCompat.addWebMessageListener(
+                            w, bridge, setOf(origin),
+                            makeListener(tab.id, tab.incognito, profileName, expectedExt = ext),
+                        )
+                        state.extPageBridges += bridge
+                        WebViewCompat.addDocumentStartJavaScript(w, shimJs, setOf(origin))?.let {
+                            state.extPageHandles[ext.row.id] = it
+                        }
+                    }
+                }
+            }
+
             if (combinedPageJs != null) {
                 if (pageSpecs.isNotEmpty() || fallbackWxJs.isNotEmpty()) {
                     WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, profileName, expectedExt = null))
@@ -3773,6 +3809,10 @@ object Extensions {
             runCatching { WebViewCompat.removeWebMessageListener(w, world, name) }
         }
         prev.isolatedWorlds.clear()
+        prev.extPageHandles.values.forEach { runCatching { it.remove() } }
+        prev.extPageHandles.clear()
+        prev.extPageBridges.forEach { runCatching { WebViewCompat.removeWebMessageListener(w, it) } }
+        prev.extPageBridges.clear()
         if (prev.pageBridgeBound) {
             runCatching { WebViewCompat.removeWebMessageListener(w, PAGE_BRIDGE) }
         }
@@ -4060,11 +4100,20 @@ object Extensions {
             }
             if (!isOwnContext) {
                 val hdrOrigin = req.requestHeaders.entries.firstOrNull { it.key.equals("Origin", ignoreCase = true) }?.value
-                    ?: req.requestHeaders.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
-                if (!WebExtPkg.isWebAccessible(rawRel, hdrOrigin, ext.webExt.webAccessible)) {
+                val hdrReferer = req.requestHeaders.entries.firstOrNull { it.key.equals("Referer", ignoreCase = true) }?.value
+                // A WAR page embedded in a web page (uBO's picker iframe)
+                // loads its own js/css as subresources: the referer is the
+                // extension origin itself, which a web page cannot forge.
+                // Those are extension-page loads, not web access — WAR
+                // gating them 403'd every script the picker UI needs.
+                val ownCaller = listOfNotNull(hdrOrigin, hdrReferer).any {
+                    ExtMeta.sameOrigin(it, "https://$host")
+                }
+                if (!ownCaller && !WebExtPkg.isWebAccessible(rawRel, hdrOrigin ?: hdrReferer, ext.webExt.webAccessible)) {
+                    recordRuntimeError(id, "Web-accessible resource refused: $rawRel")
                     return emptyResp(403, "Forbidden")
                 }
-                corsOrigin = "*"
+                if (!ownCaller) corsOrigin = "*"
             }
             File(extDir, "pkg").canonicalFile to rawRel
         } else {
@@ -5192,9 +5241,13 @@ object Extensions {
                             val fnArgs = inj.optJSONArray("args") ?: JSONArray()
                             val fileObjs = JSONArray()
                             for (f in files) {
+                                val text = pkgText(f)
+                                if (text == null) {
+                                    recordRuntimeError(ext.row.id, "executeScript failed: file not readable: $f")
+                                }
                                 fileObjs.put(
                                     JSONObject().put("path", f)
-                                        .put("code", pkgText(f) ?: ""),
+                                        .put("code", text ?: ""),
                                 )
                             }
                             val world = inj.optString("world", "ISOLATED")
@@ -5221,8 +5274,14 @@ object Extensions {
                                 val done = pending.latch.await(3_000L, TimeUnit.MILLISECONDS)
                                 wxScriptingPending.remove(execId)
                                 when {
-                                    !done -> replyErr(replyProxy, callId, "Script execution timed out")
-                                    pending.error != null -> replyErr(replyProxy, callId, pending.error!!)
+                                    !done -> {
+                                        recordRuntimeError(ext.row.id, "executeScript failed: timed out (${files.joinToString()})")
+                                        replyErr(replyProxy, callId, "Script execution timed out")
+                                    }
+                                    pending.error != null -> {
+                                        recordRuntimeError(ext.row.id, "executeScript failed: ${pending.error}")
+                                        replyErr(replyProxy, callId, pending.error!!)
+                                    }
                                     else -> replyOkAny(
                                         replyProxy, callId,
                                         JSONArray().put(
@@ -5481,13 +5540,13 @@ object Extensions {
     }
 
     /** Build the `chrome.*`/`browser.*` API shim for an extension-owned page (background, popup, options). */
-    fun buildExtensionPageShim(ext: LoadedExt, contextKind: String): String? {
+    fun buildExtensionPageShim(ext: LoadedExt, contextKind: String, bridgeName: String = WX_PAGE_BRIDGE): String? {
         val m = ext.webExt ?: return null
         val pkgDir = File(File(extRoot, ext.row.id), "pkg")
         val manifestFile = File(pkgDir, "manifest.json")
         val manifestText = if (manifestFile.isFile) manifestFile.readText().trimStart('\uFEFF') else "{}"
         return WebExtShim.buildApiShim(
-            bridgeName = WX_PAGE_BRIDGE,
+            bridgeName = bridgeName,
             extId = ext.row.id,
             secret = ext.secret,
             manifestJson = manifestText,
