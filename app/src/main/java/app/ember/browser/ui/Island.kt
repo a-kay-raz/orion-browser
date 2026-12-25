@@ -219,6 +219,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     val card = Card(ctx)
     private val brL = BracketView(ctx, true)
     private val brR = BracketView(ctx, false)
+    private val mediaBtn = FrameLayout(ctx)
+    private val mediaBtnThumb = FavView(ctx, PILL_H - 8f, (PILL_H - 8f) / 2f, 13f)
+    private val mediaBtnScrim = View(ctx).apply {
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x66000000) }
+    }
+    private val mediaBtnIcon = icon(R.drawable.ic_play, 16f, Color.WHITE)
     private val bubbleRing = RingView(ctx)
     private val bubble = FrameLayout(ctx)
     /** New tab: a small round twin of the pill on its right (hold = incognito). */
@@ -342,6 +348,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         clipChildren = false; clipToPadding = false
 
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
+        mediaBtn.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }
+        mediaBtn.elevation = dp(8f)
+        mediaBtn.addView(mediaBtnThumb, FrameLayout.LayoutParams(dpi(PILL_H - 8f), dpi(PILL_H - 8f), Gravity.CENTER))
+        mediaBtn.addView(mediaBtnScrim, FrameLayout.LayoutParams(dpi(PILL_H - 8f), dpi(PILL_H - 8f), Gravity.CENTER))
+        mediaBtn.addView(mediaBtnIcon, FrameLayout.LayoutParams(dpi(16f), dpi(16f), Gravity.CENTER))
+        mediaBtn.contentDescription = "Play or pause media"
+        mediaBtn.visibility = GONE
+        mediaBtn.setOnTouchListener(pressSpring)
+        mediaBtn.setOnClickListener { Haptics.tap(it); host.islandMediaToggle() }
+        mediaBtn.setOnLongClickListener { Haptics.long(it); host.islandMediaTap(); true }
+        addView(mediaBtn, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginEnd = dpi(6f) })
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
         bubble.contentDescription = "Downloads"
         bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f)
@@ -646,7 +663,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun target(f: Face): Pair<Float, Float> {
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        val small = min(sw - dp(70f), dp(300f)) - if (plusOn(f)) dp(PILL_H + plusGap) else 0f
+        val mediaW = if (mediaOn && f == Face.IDLE) dp(PILL_H + 6f) else 0f
+        val small = min(sw - dp(70f), dp(300f)) - (if (plusOn(f)) dp(PILL_H + plusGap) else 0f) - mediaW
         val big = min(sw - dp(24f), dp(440f))
         return when (f) {
             Face.IDLE -> idleWidth(small) to dp(PILL_H)
@@ -687,7 +705,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** One UI pill: only as wide as tile + text. */
     private fun idleWidth(max: Float): Float {
         val text = idleText.paint.measureText(idleText.text?.toString() ?: "")
-        return (dp(TEXT_L + textR()) + text + dp(4f)).coerceIn(min(dp(220f), max), max)
+        val minW = if (mediaOn) dp(150f) else dp(220f)
+        return (dp(TEXT_L + textR()) + text + dp(4f)).coerceIn(min(minW, max), max)
     }
 
     private fun setFace(f: Face) {
@@ -711,6 +730,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         resize()
         updateBrackets()
+        updateMediaBtn()
         updateBubble()
         updatePlus()
         tintCard()
@@ -753,6 +773,18 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             b.spring(Spring.ALPHA, if (big || !present) 0f else if (face == Face.MINI) 0.7f else 1f, Spring.SOFT, Spring.SMOOTH)
             b.spring(Spring.SCALE_X, if (big) 0.4f else 1f)
             b.spring(Spring.SCALE_Y, if (big) 0.4f else if (face == Face.MINI) 0.65f else 1f)
+        }
+    }
+
+    private fun updateMediaBtn() {
+        val show = mediaOn && face == Face.IDLE
+        if (show && mediaBtn.visibility != VISIBLE) {
+            mediaBtn.visibility = VISIBLE
+            mediaBtn.spring(Spring.SCALE_X, 1f, from = 0.3f)
+            mediaBtn.spring(Spring.SCALE_Y, 1f, from = 0.3f)
+            mediaBtn.spring(Spring.ALPHA, 1f, from = 0f)
+        } else if (!show && mediaBtn.visibility == VISIBLE) {
+            mediaBtn.visibility = GONE
         }
     }
 
@@ -967,11 +999,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         c.restore()
     }
 
-    private fun restingFace() = when {
-        readingMini -> Face.MINI
-        mediaOn && homeKey < 0 -> Face.MEDIA   // the home page stays a plain pill, even with music on
-        else -> Face.IDLE
-    }
+    private fun restingFace() = if (readingMini) Face.MINI else Face.IDLE
 
     // ------------------------------------------------------------------ gestures (small faces)
 
@@ -1756,10 +1784,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         mediaOn = title != null
         if (title != null) {
             mediaTitle.text = title
-            playIcon.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+            val res = if (playing) R.drawable.ic_pause else R.drawable.ic_play
+            playIcon.setImageResource(res)
+            mediaBtnIcon.setImageResource(res)
+            mediaBtn.contentDescription = "${if (playing) "Pause" else "Play"} $title"
             mediaThumb.set(color, letter, icon); mediaThumb.setArt(art)
+            mediaBtnThumb.set(color, letter, icon); mediaBtnThumb.setArt(art)
         }
-        if (was != mediaOn && !face.big && face != Face.FLASH) setFace(restingFace())
+        if (was != mediaOn && !face.big && face != Face.FLASH) {
+            updateMediaBtn()
+            resize()
+        }
     }
 
     private var dlDone = false
