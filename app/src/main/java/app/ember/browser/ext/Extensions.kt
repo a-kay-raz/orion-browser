@@ -3519,9 +3519,11 @@ object Extensions {
                 return
             }
 
-            // Listener for every isolated extension, bundle or not: one that
-            // registers content scripts later (scripting API) needs the bridge
-            // already bound, or its scripts run with dead chrome.* APIs.
+            // Register attached state before binding any listener (upstream),
+            // and bind a listener for every isolated extension, bundle or not:
+            // one that registers content scripts later (scripting API) needs
+            // the bridge already bound, or its scripts run with dead chrome.* APIs.
+            attached[w] = state
             for (ext in isoExts) {
                 runCatching {
                     val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
@@ -3570,8 +3572,10 @@ object Extensions {
 
             if (combinedPageJs != null) {
                 if (pageSpecs.isNotEmpty() || fallbackWxJs.isNotEmpty()) {
-                    WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, profileName, expectedExt = null))
-                    state.pageBridgeBound = true
+                    runCatching {
+                        WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, profileName, expectedExt = null))
+                        state.pageBridgeBound = true
+                    }
                 }
                 if (docStartSupported) {
                     runCatching {
@@ -3581,7 +3585,6 @@ object Extensions {
                     w.evaluateJavascript(combinedPageJs, null)
                 }
             }
-            attached[w] = state
         }
     }
 

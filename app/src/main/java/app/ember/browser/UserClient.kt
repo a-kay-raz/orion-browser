@@ -191,12 +191,20 @@ object UserClient {
         }
     }
 
+    /**
+     * Keep wide viewport enabled when Desktop site is ON or when using a mobile preset
+     * (so responsive `<meta name="viewport">` tags work as expected), while keeping phone
+     * width for desktop UAs with Desktop site OFF (avoiding 980px fallbacks on Google Search).
+     */
+    fun shouldUseWideViewport(r: Resolved): Boolean = r.desktopViewport || !r.preset.isDesktop
+
     /** Apply UA string, desktop viewport sizing, and Sec-CH-UA metadata to [w]. */
     fun applyToWebView(w: WebView, r: Resolved, defaultMeta: UserAgentMetadata? = null) {
         val s = w.settings
         if (s.userAgentString != r.userAgent) s.userAgentString = r.userAgent
-        s.useWideViewPort = true
-        s.loadWithOverviewMode = true
+        val wide = shouldUseWideViewport(r)
+        s.useWideViewPort = wide
+        s.loadWithOverviewMode = wide
         w.setInitialScale(0)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
             runCatching {
@@ -204,11 +212,9 @@ object UserClient {
                     defaultMeta
                 } else {
                     val base = defaultMeta ?: WebSettingsCompat.getUserAgentMetadata(s)
-                    val brands = when (r.preset) {
-                        Preset.MACOS, Preset.IPHONE, Preset.FIREFOX -> emptyList()
-                        Preset.WINDOWS, Preset.LINUX -> base.brandVersionList.filterNot { it.brand.contains("WebView", ignoreCase = true) }
-                        else -> base.brandVersionList
-                    }
+                    // Passing emptyList() makes AndroidX WebKit revert to the raw list including
+                    // "Android WebView". Strip WebView explicitly for every spoofed preset.
+                    val brands = base.brandVersionList.filterNot { it.brand.contains("WebView", ignoreCase = true) }
                     UserAgentMetadata.Builder(base)
                         .setBrandVersionList(brands)
                         .setPlatform(r.platform)
@@ -237,6 +243,7 @@ object UserClient {
     ) {
         val cleanHost = host?.removePrefix("www.")
         val siteOverride = Prefs.userClientFor(host)
+        val globalPreset = Preset.fromId(Prefs.userClientId)
         var siteOnly = siteOnlyInit ?: (host != null)
         // The tick must show what the current scope actually uses: site scope
         // shows the site override (or global), global scope shows the global.
@@ -248,6 +255,13 @@ object UserClient {
         }
 
         val s = Sheet(act, "User client", sub)
+        val col = Kit.Colors(act)
+        s.add(
+            Kit.text(act, "Safari & Firefox identities can break some Google and YouTube playback.", 12.5f, col.soft, Kit.REGULAR, lines = 2),
+            LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(act.dp(16f).toInt(), act.dp(2f).toInt(), act.dp(16f).toInt(), act.dp(6f).toInt())
+            },
+        )
         if (cleanHost != null) {
             // Flipping scope reopens the sheet so the tick moves to the preset
             // that scope really uses; before, it stayed on the other scope's.
@@ -255,12 +269,18 @@ object UserClient {
                 s.dismiss()
                 openPickerSheet(act, host, siteOnlyInit = on, onApplied = onApplied)
             }
+            if (siteOverride != null) {
+                s.option("Use global (${globalPreset.shortLabel})", "Clear override for $cleanHost", R.drawable.ic_phone, selected = false) {
+                    Prefs.setUserClientFor(host, null)
+                    Prefs.setCustomUserAgentFor(host, null)
+                    onApplied(true, globalPreset)
+                }
+            }
         }
         Preset.values().forEach { p ->
             val selected = p == activePreset
-            val label = if (p == Preset.DEFAULT && siteOverride != null && siteOnly) "Default (use global)" else p.label
             val icon = if (p.isDesktop) R.drawable.ic_desktop else R.drawable.ic_phone
-            s.option(label, p.summary, icon, selected = selected) {
+            s.option(p.label, p.summary, icon, selected = selected) {
                 if (p == Preset.CUSTOM) {
                     openCustomDialog(act, if (siteOnly) host else null) {
                         onApplied(siteOnly && host != null, Preset.CUSTOM)
@@ -276,13 +296,11 @@ object UserClient {
 
     private fun saveSelection(host: String?, siteOnly: Boolean, p: Preset, customUa: String?) {
         if (siteOnly && host != null) {
-            if (p == Preset.DEFAULT) {
-                Prefs.setUserClientFor(host, null)
-                Prefs.setCustomUserAgentFor(host, null)
-            } else {
-                Prefs.setUserClientFor(host, p.id)
-                if (customUa != null) Prefs.setCustomUserAgentFor(host, customUa)
-            }
+            // Persist explicit "default" override instead of null so picking Orion (Android Chrome)
+            // for one site actually overrides a non-default global client (e.g. macOS Safari).
+            Prefs.setUserClientFor(host, p.id)
+            if (customUa != null) Prefs.setCustomUserAgentFor(host, customUa)
+            else if (p != Preset.CUSTOM) Prefs.setCustomUserAgentFor(host, null)
         } else {
             Prefs.userClientId = p.id
             if (customUa != null) Prefs.customUserAgent = customUa

@@ -96,7 +96,7 @@ import kotlin.math.min
  * Android's edge swipe is "back".
  */
 @SuppressLint("SetJavaScriptEnabled")
-class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.ember.browser.ui.ScreenHost {
+class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.ember.browser.ui.ScreenHost, MediaService.Controller {
 
     companion object {
         private const val REQ_FILE = 1
@@ -193,6 +193,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var mediaPosMs = 0L
     private var mediaDurMs = 0L
     private var mediaRate = 1f
+    private var mediaNavStop: Runnable? = null
+    private var activityResumed = false
     private var incogDeleteRetried = false
 
     private var customView: View? = null
@@ -222,11 +224,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
-        val k = PageScripts.TOGGLE
-        MediaService.onAction = { a -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null) } }
-        MediaService.onSeek = { posMs -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('seekto',${posMs / 1000.0})", null) } }
+        MediaService.onAction = { a -> onMediaAction(a) }
+        MediaService.onSeek = { posMs -> onMediaSeek(posMs) }
         root = findViewById(R.id.root)
         EmberApp.applyTheme(this)
+        Kit.syncSystemBars(this)
         root.background = Kit.Colors(this).background()   // behind the status bar too: black, white or paper
         webContainer = findViewById(R.id.webContainer)
         swipe = findViewById(R.id.swipe)
@@ -511,10 +513,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         val fresh = Prefs.homeOnStart && (savedInstanceState == null || (newProcess && !fromRecents))
         restoreTabs(select = !fresh)
-        // A link is opened once. When Android re-creates Orion (after an update, or from recent
-        // apps) it hands back the intent that first started it; opening that again would bring an
-        // old link back every time.
-        val handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent, coldStart = true) else false
+        // A link is opened once. When Android re-creates Orion (rotation, theme change, or from
+        // recent apps) savedInstanceState != null or fromRecents is set, so we skip re-opening it.
+        // A fresh cold start with an external link should open it even if it matches the last one.
+        val handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent) else false
         if (!handled) {
             if (fresh) spaceTabs().lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
             else if (spaceTabs().isEmpty()) openTab(HOME_URL, parent = null)
@@ -533,6 +535,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         // back from "install unknown apps" settings: reopen the APK that sent us there
         Downloads.retryPendingInstall(this) { island.flash(it) }
         holdMedia(false)
@@ -542,11 +545,35 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         EmberApp.applyTheme(this)
         if (Palette.version != themeVersion) recreate()
         refreshFromSettings()
-        // ask once for notifications; a fresh install asks after the intro instead
+        val incog = current?.incognito == true
+        if (!wallet.showing) {
+            if (incog) Kit.lightBars(this, false) else Kit.syncSystemBars(this)
+        }
+        // ask once for notifications (update alerts); a fresh install asks after the intro instead
         if (!introOpen) askNotifications()
         // widgets may have been switched on/off in Settings
         current?.takeIf { it.isHome }?.webView?.evaluateJavascript("window.orionRefresh&&orionRefresh()", null)
         if (pendingGestureGuide) main.postDelayed({ maybeShowGestureGuide() }, 280)
+        // Guard against black page on reopen: restore webContainer visibility/transforms,
+        // hide orphaned fullscreen overlay, wake Chromium surface, and recover blank WebViews.
+        if (customView == null && fullscreen.visibility == View.VISIBLE) fullscreen.visibility = View.GONE
+        if (!wallet.showing && !spaceFan.showing) {
+            webContainer.stopSprings()
+            webContainer.animate().cancel()
+            webContainer.alpha = 1f
+            webContainer.translationX = 0f
+            webContainer.scaleX = 1f
+            webContainer.scaleY = 1f
+        }
+        current?.let { t ->
+            if (t.internal == null && t.pdfFile == null && t.pdfUri == null) {
+                t.webView?.let { w ->
+                    w.onResume()
+                    w.invalidate()
+                    if (w.url.isNullOrBlank() && t.url.isNotBlank()) load(t, t.url)
+                }
+            }
+        }
     }
 
     private var introOpen = false
@@ -660,6 +687,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onPause() {
         super.onPause()
+        activityResumed = false
         if (!isChangingConfigurations) holdMedia(true)
         spaceFan.dismiss()
         current?.let { captureThumb(it) }
@@ -707,12 +735,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onWxOpenActionPopup = null
         app.ember.browser.ext.Extensions.onWxSearchQuery = null
         app.ember.browser.ext.WebExtBgHost.destroyAll()
-        if (!isChangingConfigurations) { MediaService.onAction = null; MediaService.onSeek = null; MediaService.stop(this, owner = this) }
         // answer every callback the page is still waiting on, or its renderer hangs on
         fileCallback?.onReceiveValue(null); fileCallback = null
         pendingPermissions.forEach { it.first.deny() }; pendingPermissions.clear()
         pendingGeo?.let { it.cb.invoke(it.origin, false, false) }; pendingGeo = null
         peekTab?.webView?.let { destroyWebView(it) }; peekTab = null; peek = null
+        // All WebViews are destroyed below (even during recreate()/theme changes), so stop any notification owned by this instance.
+        mediaNavStop?.let(main::removeCallbacks)
+        mediaNavStop = null
+        if (!MediaService.isOwnedByOther(this)) { MediaService.onAction = null; MediaService.onSeek = null }
+        MediaService.stop(this, owner = this)
         main.removeCallbacks(liftRetry)
         main.removeCallbacksAndMessages(null)
         suggestions.destroy()
@@ -751,30 +783,55 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         return b.build()
     }
 
+    private fun videoAspectRatio(t: Tab?): Rational {
+        val w = t?.videoW ?: 0
+        val h = t?.videoH ?: 0
+        if (w <= 0 || h <= 0) return Rational(16, 9)
+        val r = (w.toFloat() / h).coerceIn(1 / 2.39f, 2.39f)
+        return if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < 26) return
         val km = getSystemService(android.app.KeyguardManager::class.java)
         if (km?.isKeyguardLocked == true) return
+        val t = current
         if (customView != null) {
-            runCatching { enterPictureInPictureMode(buildPipParams(Rational(16, 9))) }
+            runCatching { enterPictureInPictureMode(buildPipParams(videoAspectRatio(t))) }
             return
         }
         // Video tabs pop out into PiP; audio/music sites stay in background with the lock-screen media card.
-        val t = current ?: return
+        if (t == null) return
         if (Prefs.mediaPopup && mediaPlaying && mediaTab === t && !isAudioOnlyTab(t) && t.videoW > 0 && t.videoH > 0) {
-            val r = (t.videoW.toFloat() / t.videoH).coerceIn(1 / 2.39f, 2.39f)
-            val ratio = if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
-            t.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](true)", null)
-            runCatching { enterPictureInPictureMode(buildPipParams(ratio)) }
+            val entered = runCatching { enterPictureInPictureMode(buildPipParams(videoAspectRatio(t))) }.getOrDefault(false)
+            if (entered) {
+                t.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](true)", null)
+            }
         }
     }
 
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(inPip, config)
-        if (customView != null) return
-        island.visibility = if (inPip) View.INVISIBLE else View.VISIBLE
-        if (!inPip) current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
+        if (inPip) {
+            barInsetAnim?.cancel()
+            barInsetAnim = null
+            if (::bottomStrip.isInitialized) {
+                bottomStrip.translationY = 0f
+                bottomStrip.visibility = View.GONE
+            }
+            scrim.visibility = View.GONE
+            island.visibility = View.INVISIBLE
+        } else {
+            island.visibility = if (customView != null) View.INVISIBLE else View.VISIBLE
+            if (customView == null) {
+                // Keep background hold alive if PiP was dismissed (×) instead of expanded back into the app.
+                val keepHold = !activityResumed
+                current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false,$keepHold)", null)
+            }
+            updateLift()
+        }
+        applyInsets(insetTop, insetBottom, insetNav)
     }
 
     private fun setupInsets() {
@@ -809,6 +866,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun applyInsets(top: Int, bottom: Int, nav: Int, left: Int = insetLeft, right: Int = insetRight) {
         insetTop = top; insetBottom = bottom; insetNav = nav; insetLeft = left; insetRight = right
+        val inPip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode
+        if (inPip) {
+            if (swipe.paddingLeft != 0 || swipe.paddingTop != 0 || swipe.paddingRight != 0 || swipe.paddingBottom != 0) {
+                swipe.setPadding(0, 0, 0, 0)
+            }
+            if (::bottomStrip.isInitialized && bottomStrip.visibility != View.GONE) {
+                bottomStrip.translationY = 0f
+                bottomStrip.visibility = View.GONE
+            }
+            return
+        }
         // Avoid resizing the WebView on every IME animation frame; reserve nav + barInsetPx when keyboard is open
         // unless IME is fully closed (island lifts above the keyboard either way).
         val swipeBottom = if (imeOpen) bottom else nav + barInsetPx
@@ -911,9 +979,40 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (peekTab != null) updatePeek()
     }
 
+    private fun wakeMediaView(w: WebView) {
+        // Un-freeze Chromium if the window went GONE while paused/stalled so notification commands run immediately.
+        w.onResume()
+        w.resumeTimers()
+        if (w.windowVisibility != View.VISIBLE) w.dispatchWindowVisibilityChanged(View.VISIBLE)
+    }
+
+    override fun onMediaAction(action: String) {
+        val k = PageScripts.TOGGLE
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            mediaTab?.webView?.let { w ->
+                wakeMediaView(w)
+                val bgArg = if (action == "play") ",${!activityResumed}" else ""
+                w.evaluateJavascript("window['${k}a']&&window['${k}a']('$action'$bgArg)", null)
+            }
+        }
+    }
+
+    override fun onMediaSeek(posMs: Long) {
+        val k = PageScripts.TOGGLE
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            mediaTab?.webView?.let { w ->
+                wakeMediaView(w)
+                w.evaluateJavascript("window['${k}a']&&window['${k}a']('seekto',${posMs / 1000.0})", null)
+            }
+        }
+    }
+
     private fun updateMediaIsland() {
         val m = mediaTab
         if (m == null || tabs.indexOf(m) < 0) {
+            mediaNavStop?.let(main::removeCallbacks); mediaNavStop = null
             mediaTab = null; mediaPosMs = 0L; mediaDurMs = 0L; mediaRate = 1f
             island.setMedia(null, false, 0, "", null); MediaService.stop(this, owner = this); return
         }
@@ -927,7 +1026,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_IMPORTANT, false)
             else w.setRendererPriorityPolicy(WebView.RENDERER_PRIORITY_WAIVED, true)
         }
-        // incognito stays off the lock screen
+        // incognito stays off the lock screen; never let paused browser media steal a playing web app's notification
         if (Prefs.mediaPopup && !m.incognito) {
             if (mediaPlaying && Build.VERSION.SDK_INT >= 33 &&
                 checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
@@ -935,14 +1034,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 Prefs.askedMediaNotifications = true
                 requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), PERM_NOTIF)
             }
-            val k = PageScripts.TOGGLE
-            MediaService.update(
-                this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon,
-                mediaPosMs, mediaDurMs, mediaRate,
-                owner = this,
-                actionCb = { a -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null) } },
-                seekCb = { posMs -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('seekto',${posMs / 1000.0})", null) } },
-            )
+            if (mediaPlaying || !MediaService.isOwnedByOther(this)) {
+                MediaService.update(
+                    this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon,
+                    mediaPosMs, mediaDurMs, mediaRate,
+                    owner = this,
+                )
+            }
         } else MediaService.stop(this, owner = this)
         if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode) {
             val r = if (m.videoW > 0 && m.videoH > 0) (m.videoW.toFloat() / m.videoH).coerceIn(1 / 2.39f, 2.39f) else 16f / 9f
@@ -1058,15 +1156,84 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     /** The text size the menu's stepper shows, or null where there's no page to size. */
     private fun menuZoom(): Int? = current?.takeIf { !it.isHome && it.internal == null }?.host?.let { Prefs.textZoomFor(it) }
 
-    /** Edit: tick what the menu shows. The order itself is fixed. */
+    private fun buildMenuSpec(): app.ember.browser.ui.MenuSpec {
+        val t = current
+        val onPage = t != null && !t.isHome && t.internal == null
+        val hidden = Prefs.hiddenActions
+        if (!onPage) {
+            // Home Quick Actions: symmetrical 2x4 grid, inverted priority (bottom row = thumb zone)
+            val topRow = listOf(
+                Action("downloads", "Downloads", R.drawable.ic_download),
+                Action("passwords", "Passwords", R.drawable.ic_key),
+                Action("extensions", extActionLabel(t), R.drawable.ic_extensions),
+                Action("settings", "Settings", R.drawable.ic_settings),
+            ).filter { it.id !in hidden }
+            val bottomRow = listOf(
+                Action("newtab", "New tab", R.drawable.ic_plus, longCmd = "incognito"),
+                Action("incognito", "Incognito", R.drawable.ic_incognito),
+                Action("bookmarks", "Bookmarks", R.drawable.ic_bookmark),
+                Action("history", "History", R.drawable.ic_history),
+            ).filter { it.id !in hidden }
+            return app.ember.browser.ui.MenuSpec(
+                title = "Quick actions",
+                onPage = false,
+                page1 = topRow + bottomRow,
+            )
+        }
+        val tab = t!!
+        val marked = Db.isBookmarked(tab.url)
+        val shieldActive = !Prefs.isAdblockDisabledFor(tab.host)
+        val page1 = listOf(
+            Action("desktop", "Desktop", R.drawable.ic_desktop, on = tab.desktop),
+            Action("reader", "Reader", R.drawable.ic_reader, on = tab.reader),
+            Action("find", "Find", R.drawable.ic_find),
+            Action("translate", "Translate", R.drawable.ic_translate),
+            Action("downloads", "Downloads", R.drawable.ic_download),
+            Action("history", "History", R.drawable.ic_history),
+            Action("bookmarks", "Bookmarks", R.drawable.ic_bookmark, on = marked, longCmd = "bookmark"),
+            Action("settings", "Settings", R.drawable.ic_settings),
+        ).filter { it.id !in hidden }
+        val page2 = buildList {
+            add(Action("pdf", "Save PDF", R.drawable.ic_pdf))
+            add(Action("pin", if (tab.pinned) "Pinned" else "Pin tab", R.drawable.ic_pin, on = tab.pinned))
+            add(Action("client", clientActionLabel(tab), R.drawable.ic_phone))
+            if (!tab.incognito && tab.pdfFile == null && tab.pdfUri == null && WebApps.isInstallableUrl(tab.url)) {
+                add(Action("webapp", "Add to Home", R.drawable.ic_app))
+            }
+            add(Action("extensions", extActionLabel(tab), R.drawable.ic_extensions))
+            add(Action("passwords", "Passwords", R.drawable.ic_key))
+            if (!tab.incognito && spaces.size >= 2) add(Action("space", "Move space", R.drawable.ic_tabs))
+            if (tab.webView?.canGoForward() == true) add(Action("forward", "Forward", R.drawable.ic_forward))
+        }.filter { it.id !in hidden }
+        return app.ember.browser.ui.MenuSpec(
+            title = tab.host?.removePrefix("www.") ?: "Quick actions",
+            onPage = true,
+            favicon = tab.favicon,
+            secure = tab.url.startsWith("https://"),
+            shieldActive = shieldActive,
+            showShield = "shield" !in hidden,
+            textZoom = menuZoom(),
+            page1 = page1,
+            page2 = page2,
+            showReload = "reload" !in hidden,
+            showShareCopy = "share" !in hidden,
+            showNewTab = "newtab" !in hidden,
+        )
+    }
+
+    /** Edit: tick what the menu shows. */
     private fun editMenu() {
         val hidden = Prefs.hiddenActions.toMutableSet()
         val s = Sheet(this, "Your menu", "Hold the pill to open it")
-        val names = linkedMapOf("bookmark" to "Bookmark", "pin" to "Pin tab", "desktop" to "Desktop site", "reader" to "Reader",
-            "share" to "Share", "copy" to "Copy link", "find" to "Find on page", "translate" to "Translate", "pdf" to "Save as PDF",
-            "shield" to "Shield", "client" to "User client", "webapp" to "Add to Home", "extensions" to "Extensions", "reload" to "Reload", "forward" to "Forward", "newtab" to "New tab",
-            "incognito" to "Incognito tab", "bookmarks" to "Bookmarks", "history" to "History", "downloads" to "Downloads",
-            "passwords" to "Passwords", "settings" to "Settings")
+        val names = linkedMapOf(
+            "desktop" to "Desktop site", "reader" to "Reader", "find" to "Find on page",
+            "translate" to "Translate", "downloads" to "Downloads", "history" to "History",
+            "bookmarks" to "Bookmarks (hold: save)", "settings" to "Settings",
+            "pdf" to "Save as PDF", "pin" to "Pin tab", "client" to "User client",
+            "webapp" to "Add to Home", "extensions" to "Extensions", "passwords" to "Passwords", "space" to "Move space",
+            "shield" to "Shield", "reload" to "Reload", "share" to "Share / Copy",
+            "newtab" to "New tab", "incognito" to "Incognito tab", "forward" to "Forward",
+        )
         names.forEach { (id, label) -> s.check(label, id !in hidden) { on -> if (on) hidden -= id else hidden += id; Prefs.hiddenActions = hidden.toSet() } }
         s.buttons(null, "Done") { }
         s.show()
@@ -1103,9 +1270,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     override fun islandOpenActions() {
-        val t = current
-        val title = if (t == null || t.isHome) "Quick actions" else (t.host?.removePrefix("www.") ?: "Quick actions")
-        island.openActions(title, actions(), menuZoom())
+        island.openActions(buildMenuSpec())
     }
 
     override fun islandFaceChanged(face: Face) {
@@ -1387,8 +1552,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return
         }
         when (id) {
-            "shield" -> { openShield(); return }
-            "find" -> { island.openFind(); return }
+            "shield" -> { Prefs.useCmd(id); openShield(); return }
+            "find" -> { Prefs.useCmd(id); island.openFind(); return }
+            "copy_inline" -> {
+                Prefs.useCmd("copy")
+                t?.let {
+                    (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
+                        .setPrimaryClip(android.content.ClipData.newPlainText("link", UrlUtil.clean(it.url)))
+                }
+                return
+            }
         }
         if (id in menuSwitches) {
             // a switch flips where it is; the menu stays open and shows the new state
@@ -1419,7 +1592,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
                 "reader" -> t?.let { toggleReader(it) }
             }
-            island.refreshActions(actions(), menuZoom())
+            island.refreshActions(buildMenuSpec())
             return
         }
         island.rest()
@@ -1655,8 +1828,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun islandFindClosed() { current?.webView?.clearMatches() }
 
     // ---- Downloads.Ui ----
-    override fun askDownload(name: String, go: () -> Unit) =
-        island.ask("⬇", name, "Download this file?", "Cancel", "Download") { if (it) go() }
+    override fun askDownload(name: String, onCancel: () -> Unit, go: () -> Unit) =
+        island.ask("⬇", name, "Download this file?", "Cancel", "Download") { if (it) go() else onCancel() }
 
     override fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit) {
         val def = Downloads.appLabel(this, app.ember.browser.data.Prefs.downloadApp)
@@ -1714,7 +1887,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             select(t)
         }
     }
-    override fun walletClose(id: Long) { tabs.firstOrNull { it.id == id }?.let { closeTab(it) } }
+    override fun walletClose(id: Long) {
+        tabs.firstOrNull { it.id == id }?.let { closeTab(it) }
+        if (wallet.showing) wallet.updateSpaceChips(spaceChipInfos(), activeSpaceId)
+        updateIsland()
+    }
     override fun walletPin(id: Long) { tabs.firstOrNull { it.id == id }?.let { togglePin(it) } }
     override fun walletSelectSpace(id: String) {
         val nextId = Spaces.resolveSpaceId(id, spaces)
@@ -2001,6 +2178,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         w.visibility = View.VISIBLE
         webContainer.bringChildToFront(w)
+        if (!wallet.showing) webContainer.alpha = 1f
         w.onResume()
         if (prev !== t) app.ember.browser.ext.Extensions.onTabActivated(t)
         island.setReading(false)
@@ -2283,10 +2461,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun ensureWebView(t: Tab, loadUrl: Boolean): WebView {
         t.webView?.let { return it }
         val w = object : WebView(this) {
-            // Keep Chromium's audio pipeline running when the screen locks or ORION is backgrounded
-            // while this tab is actively playing media with background play enabled.
+            // Keep Chromium's audio & JS pipeline alive while this tab owns an active media notification
+            // (playing, buffering, or paused) so notification Play/Pause/Next controls always execute.
             override fun onWindowVisibilityChanged(visibility: Int) {
-                if (visibility != View.VISIBLE && Prefs.mediaPopup && mediaPlaying && mediaTab === t) {
+                if (visibility != View.VISIBLE && Prefs.mediaPopup && !t.incognito && mediaTab === t) {
                     super.onWindowVisibilityChanged(View.VISIBLE)
                 } else {
                     super.onWindowVisibilityChanged(visibility)
@@ -2350,7 +2528,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (t.url == HOME_URL) w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         if (docStartScripts) {
             WebViewCompat.addDocumentStartJavaScript(w, PageScripts.main, setOf("*"))
-            if (Palette.theme == app.ember.browser.ui.Theme.PAPER) WebViewCompat.addDocumentStartJavaScript(w, PageScripts.paper, setOf("*"))
             attachScriptlets(w)
         }
         app.ember.browser.ext.Extensions.attach(w, t, docStartScripts)
@@ -2419,7 +2596,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         t.saved = null
         if (loadUrl) {
             // A tab that was put to sleep comes back with its history (and scroll position).
-            val restored = saved != null && runCatching { w.restoreState(saved) }.getOrNull() != null
+            val restored = saved != null && runCatching { w.restoreState(saved) }.getOrNull() != null && !w.url.isNullOrBlank()
             if (!restored) load(t, t.url)
             // waking a tab up isn't a new visit path: keep the page's place in the history tree
             t.fresh = false; t.jump = true
@@ -3836,6 +4013,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             runOnUiThread {
                 if (tabs.indexOf(t) < 0) return@runOnUiThread
                 if (playing) {
+                    mediaNavStop?.let(main::removeCallbacks); mediaNavStop = null
                     if (mediaTab !== t) { mediaPosMs = 0L; mediaDurMs = 0L; mediaRate = 1f }
                     mediaTab = t; mediaTitle = title; mediaPlaying = true
                 } else if (mediaTab === t) {
@@ -4027,21 +4205,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 t.bottomBarColor = null
                 if (t === current) updateLift()
             }
-            if (t === mediaTab) { mediaTab = null; mediaPlaying = false; updateMediaIsland() }
-            val wantDesktop = Prefs.isDesktopFor(t.host)
-            val resolved = resolveClient(t.host, wantDesktop)
-            if ((resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) && url.startsWith("http")) {
-                view.stopLoading()
-                main.post {
-                    if (t.webView === view) {
-                        applyDesktop(t, wantDesktop)
-                        view.loadUrl(url)
+            if (t === mediaTab) {
+                mediaPlaying = false
+                mediaTitle = ""
+                mediaPosMs = 0L
+                mediaDurMs = 0L
+                mediaRate = 1f
+                mediaNavStop?.let(main::removeCallbacks)
+                val stop = Runnable {
+                    if (mediaTab === t && !mediaPlaying) {
+                        mediaNavStop = null
+                        mediaTab = null
+                        updateMediaIsland()
                     }
                 }
-                return
+                mediaNavStop = stop
+                main.postDelayed(stop, 5_000L)
             }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
                 if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null)
                 app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
             if (t === current) { readAccumPx = 0; island.setReading(false); updateIsland(); updateLift() }
@@ -4061,7 +4242,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             })
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
                 if (Prefs.darkPages) view.evaluateJavascript(PageScripts.amoled(true), null)
                 app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
             // Only switch the pill color once the new page actually paints its first visible frame.
@@ -4262,6 +4442,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t.webView === view) t.webView = null
             if (t === peekTab) peek?.leave(0)
             if (t === mediaTab) { mediaTab = null; mediaPlaying = false; updateMediaIsland() }
+            if (t === current && customView != null) exitFullscreen()
             if (t === current) { current = null; select(t) }
             return true
         }
@@ -4389,6 +4570,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             (view.parent as? ViewGroup)?.removeView(view)   // already-parented views crash addView
             view.setBackgroundColor(Color.BLACK)
             fullscreen.setBackgroundColor(Color.BLACK)
+            fullscreen.removeAllViews()
             fullscreen.addView(view, FrameLayout.LayoutParams(-1, -1))
             fullscreen.visibility = View.VISIBLE
             island.visibility = View.INVISIBLE
@@ -4450,6 +4632,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val v = customView
         if (v == null) { island.visibility = View.VISIBLE; setSystemBars(!Prefs.fullscreen); return }
         fullscreen.removeView(v)
+        fullscreen.removeAllViews()
         fullscreen.visibility = View.GONE
         island.visibility = View.VISIBLE
         customView = null
@@ -4560,7 +4743,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      * this task (after an update or after Orion was cleared from memory); that link was already
      * opened once, so it isn't opened again.
      */
-    private fun handleIntent(intent: Intent?, coldStart: Boolean = false): Boolean {
+    private fun handleIntent(intent: Intent?): Boolean {
         intent ?: return false
         // download-finished notification tap: open the file (installer for APKs)
         val dlId = intent.getLongExtra("dl_open_id", -1)
@@ -4621,14 +4804,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // data:/javascript: into a WebView. (about: is harmless and stays allowed.)
         if (Uri.parse(target).scheme?.lowercase() !in setOf("http", "https", "about")) return false
         intent.action = null
-        // Dedupe only a redelivered launch intent, not the same link forever: lastLink
-        // carries when it was handled ("<target>\n<millis>"); older than the window, or a
-        // legacy value with no stamp, counts as a fresh click.
-        val prev = Prefs.lastLink
-        val stamp = prev.substringAfterLast('\n', "").toLongOrNull()
-        if (coldStart && stamp != null && prev.substringBeforeLast('\n') == target &&
-            System.currentTimeMillis() - stamp < 5 * 60_000L) return false
-        Prefs.lastLink = target + "\n" + System.currentTimeMillis()
         island.rest()
         if (wallet.showing) wallet.dismiss()
         if (app.ember.browser.ext.ExtMeta.isUserScriptUrl(target)) {
@@ -5731,6 +5906,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.face.big || island.face == Face.FLASH -> island.rest()
             (t?.screen as? app.ember.browser.ui.ExtStoreScreen)?.goBackIfPossible() == true -> Unit
             (t?.screen as? app.ember.browser.ui.PdfViewer)?.closeSearchIfOpen() == true -> Unit
+            (t?.screen as? app.ember.browser.ui.DownloadsScreen)?.cancelSelectIfActive() == true -> Unit
             t == null || !back(t) -> moveTaskToBack(true)
         }
     }

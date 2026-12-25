@@ -515,7 +515,7 @@ object Adblock {
         if (!Prefs.adblockEnabled || handle == 0L) return ""
         if (Prefs.isAdblockDisabledFor(Uri.parse(origin).host)) return ""
         val json = lock.read { if (handle != 0L) AdblockNative.cosmetic(handle, "$origin/") ?: "{}" else "{}" }
-        return runCatching { JSONObject(json).optString("script") }.getOrDefault("")
+        return Lists.wrapScriptlets(runCatching { JSONObject(json).optString("script") }.getOrDefault(""))
     }
 
     // ------------------------------------------------------------------ cosmetic filtering

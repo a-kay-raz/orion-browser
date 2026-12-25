@@ -119,7 +119,7 @@ object WebViewSetup {
     /** Shared WebView canvas color preventing black flashes on light pages while honoring Paper/Incognito/Dark pages. */
     fun webBackgroundColor(ctx: Context, url: String?, incognito: Boolean, committed: Boolean = false): Int {
         val isAppPage = url == null || url == HOME_URL || url.startsWith("file:///android_asset/")
-        if (isAppPage || Palette.theme == Theme.PAPER) {
+        if (isAppPage) {
             return Kit.Colors(ctx, incognito).bg
         }
         // Keep dark background while loading if Dark pages is on; on commit, WebView's
@@ -196,9 +196,6 @@ object WebViewSetup {
     ) {
         if (!docStartScripts) return
         WebViewCompat.addDocumentStartJavaScript(w, PageScripts.main, setOf("*"))
-        if (Palette.theme == Theme.PAPER) {
-            WebViewCompat.addDocumentStartJavaScript(w, PageScripts.paper, setOf("*"))
-        }
         attachScriptlets(w, docStartScripts, handles)
     }
 

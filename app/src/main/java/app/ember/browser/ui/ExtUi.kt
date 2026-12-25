@@ -264,12 +264,9 @@ object ExtUi {
                     onChanged(live.row.id)
                 }.show()
         }
-        s.option("Remove", "Deletes the extension and its saved data", R.drawable.ic_trash) {
-            Sheet(act, "Remove ${live.row.name}?", "This removes the extension and its stored data.")
-                .buttons("Cancel", "Remove") {
-                    Extensions.uninstall(live.row.id)
-                    onChanged(live.row.id)
-                }.show()
+        s.holdButtons(null, "Hold to remove") {
+            Extensions.uninstall(live.row.id)
+            onChanged(live.row.id)
         }
         s.show()
     }
@@ -348,7 +345,7 @@ object ExtUi {
         })
         s.buttons("Cancel", "Save") {
             val text = editor.text.toString()
-            io.execute {
+            runIo(io) {
                 val res = runCatching {
                     val prev = Extensions.prepareInstall(text, sourceUrl = live.row.sourceUrl,
                         isStyleHint = live.kind == "userstyle")
@@ -376,7 +373,7 @@ object ExtUi {
     ) {
         val onError: (String) -> Unit = { showErrorSheet(act, "Update failed", it) }
         val onInstalled: (Extensions.LoadedExt) -> Unit = { onChanged(it.row.id) }
-        io.execute {
+        runIo(io) {
             val result = runCatching { Extensions.checkForUpdate(live) }
                 .getOrElse { Extensions.UpdateCheck.Failed(it.message ?: "Update check failed") }
             main.post {
@@ -401,7 +398,7 @@ object ExtUi {
                         openPackagePreview(act, result.preview, io, main, onError, onInstalled)
                     is Extensions.UpdateCheck.ScriptAvailable ->
                         openInstallPreview(act, result.preview) { allowIncog ->
-                            io.execute {
+                            runIo(io) {
                                 val saved = runCatching {
                                     Extensions.commitInstall(result.preview, incognito = allowIncog)
                                 }
@@ -679,6 +676,14 @@ object ExtUi {
                 ),
             )
 
+    private fun runIo(io: java.util.concurrent.Executor, task: () -> Unit) {
+        if ((io as? java.util.concurrent.ExecutorService)?.isShutdown == true) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
+
     /** Shared read -> prepareInstall -> install preview -> commit flow for local URIs (.user.js/.user.css/.crx/.xpi/.zip). */
     fun importFromUri(
         act: Activity,
@@ -688,7 +693,7 @@ object ExtUi {
         onError: (String) -> Unit,
         onInstalled: (Extensions.LoadedExt) -> Unit,
     ) {
-        io.execute {
+        runIo(io) {
             val picked = runCatching { readPickedBytes(act, uri) }
             picked.onFailure { err ->
                 main.post {
@@ -696,7 +701,7 @@ object ExtUi {
                         onError("Install failed: ${err.message ?: "invalid file"}")
                     }
                 }
-                return@execute
+                return@runIo
             }
             val (name, bytes) = picked.getOrThrow()
             val isPkg = WebExtPkg.isPackageName(name) || looksLikeArchive(bytes)
@@ -717,7 +722,7 @@ object ExtUi {
                     main.post {
                         if (!act.isFinishing && !act.isDestroyed) onError("Install failed: File exceeds ${MAX_IMPORT_BYTES / (1024 * 1024)} MB limit")
                     }
-                    return@execute
+                    return@runIo
                 }
                 val text = bytes.toString(Charsets.UTF_8)
                 val isStyle = name.endsWith(".user.css", ignoreCase = true) || name.endsWith(".css", ignoreCase = true)
@@ -734,7 +739,7 @@ object ExtUi {
                     res.onFailure { onError("Install failed: ${it.message ?: "invalid script"}") }
                         .onSuccess { preview ->
                             openInstallPreview(act, preview) { allowIncog ->
-                                io.execute {
+                                runIo(io) {
                                     val saved = runCatching { Extensions.commitInstall(preview, incognito = allowIncog) }
                                     main.post {
                                         if (act.isFinishing || act.isDestroyed) return@post
@@ -758,7 +763,7 @@ object ExtUi {
         onError: (String) -> Unit,
         onInstalled: (Extensions.LoadedExt) -> Unit,
     ) {
-        io.execute {
+        runIo(io) {
             val res = runCatching {
                 val bytes = Extensions.fetchPackageBytes(url)
                 Extensions.preparePackageInstall(bytes, sourceUrl = url, storeId = storeId)
@@ -887,14 +892,14 @@ object ExtUi {
         onInstalled: (Extensions.LoadedExt) -> Unit,
         loader: () -> Extensions.InstallPreview,
     ) {
-        io.execute {
+        runIo(io) {
             val res = runCatching(loader)
             main.post {
                 if (act.isFinishing || act.isDestroyed) return@post
                 res.onFailure { onError("Install failed: ${it.message ?: "invalid script"}") }
                     .onSuccess { preview ->
                         openInstallPreview(act, preview) { allowIncog ->
-                            io.execute {
+                            runIo(io) {
                                 val saved = runCatching { Extensions.commitInstall(preview, incognito = allowIncog) }
                                 main.post {
                                     if (act.isFinishing || act.isDestroyed) return@post

@@ -720,6 +720,14 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     // ================================================================== the Saved shelf
 
+    /** Update Space chip counts and active chip in place without resetting or animating the deck. */
+    fun updateSpaceChips(spaceChips: List<SpaceChipInfo>, activeSpace: String) {
+        if (!showing) return
+        spaces = spaceChips
+        activeSpaceId = activeSpace
+        rebuildSpaceChips(animateActive = false)
+    }
+
     /** Swap the displayed deck in-place when switching or editing Spaces (no open-animation flash). */
     fun setTabs(
         list: List<CardInfo>,

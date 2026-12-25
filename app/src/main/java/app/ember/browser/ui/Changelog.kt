@@ -18,26 +18,51 @@ object Changelog {
     private data class Entry(val icon: Int, val title: String, val desc: String)
     private data class Section(val label: String, val entries: List<Entry>)
 
-    private const val SINCE = "v1.0.0"
+    private const val SINCE = "v1.0.1"
 
     private val sections = listOf(
         Section(
-            "FIXES & PERFORMANCE",
+            "UI & MENUS",
             listOf(
                 Entry(
+                    R.drawable.ic_edit,
+                    "Redesigned Webpage & Home menus",
+                    "One-handed bottom-sheet menus capped cleanly with a drag handle, compact domain + Shield/Edit header, zoom pill, swipeable Page/Tools 2x4 grid, elevated Thumb Dock (+ hold for Incognito, Reload, split Share/Copy), and combined Bookmarks tile (hold to save).",
+                ),
+                Entry(
                     R.drawable.ic_sparkles,
-                    "Smoother scrolling on every phone",
-                    "GPU translationY bottom-strip slide with a single WebView resize, direct read-progress fill (no per-pixel ValueAnimator churn), rAF-throttled scroll checks, and lighter cosmetic filtering cadence mid-scroll.",
+                    "Toggle Squash & Hold to confirm",
+                    "New high-contrast spring-animated switches across Black, White, and Incognito, plus danger-red Hold-to-confirm buttons for clearing history/data and removing extensions or web apps.",
+                ),
+                Entry(
+                    R.drawable.ic_download,
+                    "Downloads upgrade & matching search bars",
+                    "Switch Downloads between Grid and Row layouts, search live, and long-press (or tap Select) for multi-select Share and Hold-to-delete (Back exits selection). History, Bookmarks, and Downloads now share matching 16dp search bars.",
                 ),
                 Entry(
                     R.drawable.ic_shield,
-                    "Cookie-banner scroll-lock fix",
-                    "Cosmetic :style() rules now re-apply via setProperty() whenever a site script overwrites inline overflow/position styles, preventing pages like allrecipes.com from getting stuck at the top.",
+                    "High-contrast Shield panel",
+                    "Updated Shield stats, status color, drag handle, and Update lists primary pill contrast so everything reads clearly on every theme.",
+                ),
+            ),
+        ),
+        Section(
+            "MEDIA & WEB APPS",
+            listOf(
+                Entry(
+                    R.drawable.ic_play,
+                    "MediaSession polyfill & reliable background controls",
+                    "Polyfilled MediaMetadata and navigator.mediaSession at document start so WebView sites like YouTube Music register real track titles, album art, and skip/seek handlers. Keeps the media WebView responsive in the background so Play/Pause/Next always execute.",
                 ),
                 Entry(
-                    R.drawable.ic_plus,
-                    "Pill & + droplet polish",
-                    "Fixed the + droplet wobble/neck re-join loop on web pages, switched pill tap/hold press scaling to uniform 0.96x so icons never stretch, and let vertical drags on the right < chevron pull up Wallet / Space fan.",
+                    R.drawable.ic_app,
+                    "Web App media, Spotify & User Client fixes",
+                    "Standalone Web Apps now show real album art, keep paused notifications alive, return to the right app on tap, defer notification stop across full-page navigations, include a User Client picker, and open Spotify in mobile mode cleanly.",
+                ),
+                Entry(
+                    R.drawable.ic_phone,
+                    "Client Hints, PiP & viewport fixes",
+                    "Stripped WebView from spoofed Sec-CH-UA brands, fixed half-cropped PiP framing, kept wide viewport enabled for mobile presets when Desktop site is off, prevented paused tabs from stealing active media notifications, and stripped tracking params on inline Copy.",
                 ),
                 Entry(
                     R.drawable.ic_lift_up,
@@ -62,7 +87,17 @@ object Changelog {
                 Entry(
                     R.drawable.ic_settings,
                     "Reliability & multi-activity fixes",
-                    "Adblock 0L rebuild guard, owner-scoped PWA media controls, safe Downloads cleanup, resilient Spaces JSON, Paper Incognito card contrast, and multi-touch pill guards.",
+                    "Adblock 0L rebuild guard, owner-scoped PWA media controls, safe Downloads cleanup, resilient Spaces JSON, and multi-touch pill guards.",
+                ),
+            ),
+        ),
+        Section(
+            "ADBLOCK & FIXES",
+            listOf(
+                Entry(
+                    R.drawable.ic_shield,
+                    "uBO scriptlet compatibility",
+                    "Defined an isolated scriptletGlobals wrapper in cosmetic.js, activating dozens more uBO scriptlets and fixing scroll-lock issues on sites like uswitch.com.",
                 ),
             ),
         ),
@@ -97,13 +132,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "Smoothness & fixes", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "UI polish & media fixes", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Smoother scrolling on mid-range phones, cookie-banner scroll-lock fix, + droplet & tap-press polish, right-side upward pill drag, and live Lift page above pill toggle.", 13.5f, col.ink, Kit.MEDIUM, lines = 3).apply {
+            Kit.text(act, "Redesigned Webpage & Home menus, Toggle Squash switches, Hold-to-confirm, Downloads Grid/Row + multi-select, MediaSession polyfill with real album art and background controls, and Spotify/User Client/uBO scriptlet fixes.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },

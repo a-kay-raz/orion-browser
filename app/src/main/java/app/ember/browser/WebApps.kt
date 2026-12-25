@@ -247,7 +247,27 @@ object WebApps {
     }
 
     /**
-     * Parse a Web App Manifest JSON string safely.
+     * Normalize known manifest `start_url` quirks before persisting or launching a web app.
+     * Spotify's mobile manifest sets `?utm_source=pwa_install`, which Spotify's backend routes
+     * to the desktop web player even on an Android mobile User-Agent.
+     */
+    fun normalizeStartUrl(url: String): String {
+        val u = runCatching { URI(url) }.getOrNull() ?: return url
+        val host = u.host?.lowercase(Locale.US) ?: return url
+        if (host != "open.spotify.com") return url
+        val query = u.rawQuery ?: return url
+        val parts = query.split('&').filter { it.isNotEmpty() }
+        val kept = parts.filterNot { it.equals("utm_source=pwa_install", ignoreCase = true) }
+        if (kept.size == parts.size) return url
+        return buildString {
+            append(u.scheme).append("://").append(u.rawAuthority)
+            append(u.rawPath ?: "")
+            if (kept.isNotEmpty()) append('?').append(kept.joinToString("&"))
+            u.rawFragment?.let { append('#').append(it) }
+        }
+    }
+
+    /** Parse a Web App Manifest JSON string safely.
      * - Relative `start_url`, `scope`, and `icons` resolve against [manifestUrl].
      * - `start_url` and `scope` are enforced same-origin with [pageUrl].
      * - `icons` may be served from a cross-origin `https://` CDN (cookies stripped by caller).
@@ -273,7 +293,7 @@ object WebApps {
         }
 
         val rawStart = resolveSafeUrl(obj["start_url"] as? String, manifestUrl)
-        val startUrl = if (rawStart != null && isSameOrigin(rawStart, pageUrl)) rawStart else pageUrl
+        val startUrl = normalizeStartUrl(if (rawStart != null && isSameOrigin(rawStart, pageUrl)) rawStart else pageUrl)
 
         val rawScope = resolveSafeUrl(obj["scope"] as? String, manifestUrl)
         val scope = if (rawScope != null && isSameOrigin(rawScope, pageUrl) && isInScope(startUrl, rawScope)) {

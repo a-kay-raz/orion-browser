@@ -94,6 +94,14 @@ class WebAppsTest {
     }
 
     @Test
+    fun normalizeStartUrlStripsSpotifyPwaInstallParamOnly() {
+        assertEquals("https://open.spotify.com/", WebApps.normalizeStartUrl("https://open.spotify.com/?utm_source=pwa_install"))
+        assertEquals("https://open.spotify.com/?foo=a%20b#top", WebApps.normalizeStartUrl("https://open.spotify.com/?utm_source=pwa_install&foo=a%20b#top"))
+        assertEquals("https://open.spotify.com/", WebApps.normalizeStartUrl("https://open.spotify.com/"))
+        assertEquals("https://example.com/?utm_source=pwa_install", WebApps.normalizeStartUrl("https://example.com/?utm_source=pwa_install"))
+    }
+
+    @Test
     fun upsertDeduplicatesByNormalizedStartUrlAndSpaceId() {
         val a1 = WebApp("aaaa1111", "Old", "https://app.example.com/home/#frag", "https://app.example.com/", 0xFF111111.toInt(), spaceId = "default", createdAt = 100L)
         val a2 = WebApp("bbbb2222", "New", "https://app.example.com/home", "https://app.example.com/", 0xFF222222.toInt(), spaceId = "default", createdAt = 200L)

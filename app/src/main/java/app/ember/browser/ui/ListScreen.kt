@@ -37,6 +37,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     private lateinit var adapter: BaseAdapter
     private lateinit var search: EditText
     private lateinit var empty: TextView
+    private var clearAllBtn: HoldButton? = null
     private lateinit var c: Kit.Colors
     private val fieldWrap = FrameLayout(act)
     private val moreWrap = FrameLayout(act)
@@ -84,7 +85,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             gravity = Gravity.CENTER_VERTICAL; setPadding(dpi(18f), 0, dpi(12f), 0)
         }
         fieldWrap.apply {
-            background = barBg(); elevation = dp(8f); clipRound(dp(28f))
+            background = barBg(); elevation = dp(8f); clipRound(dp(16f))
             addView(field, FrameLayout.LayoutParams(-1, -1))
         }
         field.addView(Kit.icon(this, R.drawable.ic_search, c.soft, 20f))
@@ -116,20 +117,48 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             })
         }
         field.addView(search, 1, LinearLayout.LayoutParams(0, -1, 1f))
-        val more = FrameLayout(this).apply {
-            contentDescription = "More"
-            addView(Kit.icon(this@ListScreen, R.drawable.ic_more, c.ink, 22f), FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
-            Kit.pressable(this)
-            setOnClickListener { Haptics.tap(it); moreMenu() }
-        }
-        moreWrap.apply {
-            background = barBg(); elevation = dp(8f); clipRound(dp(28f))
-            addView(more, FrameLayout.LayoutParams(-1, -1))
-        }
         val bar = LinearLayout(this).apply {
             gravity = Gravity.CENTER_VERTICAL; clipToPadding = false; setPadding(dpi(14f), dpi(8f), dpi(14f), dpi(12f))
             addView(fieldWrap, LinearLayout.LayoutParams(0, dpi(56f), 1f))
-            addView(moreWrap, LinearLayout.LayoutParams(dpi(56f), dpi(56f)).apply { marginStart = dpi(10f) })
+            if (isBm) {
+                val more = FrameLayout(this@ListScreen).apply {
+                    contentDescription = "More"
+                    addView(Kit.icon(this@ListScreen, R.drawable.ic_more, c.ink, 22f), FrameLayout.LayoutParams(dpi(22f), dpi(22f), Gravity.CENTER))
+                    Kit.pressable(this)
+                    setOnClickListener { Haptics.tap(it); moreMenu() }
+                }
+                moreWrap.apply {
+                    background = barBg(); elevation = dp(8f); clipRound(dp(16f))
+                    addView(more, FrameLayout.LayoutParams(-1, -1))
+                }
+                addView(moreWrap, LinearLayout.LayoutParams(dpi(56f), dpi(56f)).apply { marginStart = dpi(10f) })
+            } else {
+                val clearBtn = HoldButton(
+                    ctx = this@ListScreen,
+                    label = "Clear",
+                    col = c,
+                    durationMs = 800L,
+                    iconRes = R.drawable.ic_trash,
+                    opaqueBg = true,
+                    cornerRadiusPx = dp(16f),
+                ) {
+                    if (io.isShutdown) return@HoldButton
+                    io.execute {
+                        Db.clearHistory()
+                        main.post {
+                            if (act.isFinishing || act.isDestroyed) return@post
+                            clearAllBtn?.reset()
+                            toast("History cleared")
+                            reload()
+                        }
+                    }
+                }.apply {
+                    elevation = dp(8f)
+                    contentDescription = "Hold to clear all history"
+                }
+                clearAllBtn = clearBtn
+                addView(clearBtn, LinearLayout.LayoutParams(dpi(108f), dpi(56f)).apply { marginStart = dpi(10f) })
+            }
         }
 
         val listFrame = FrameLayout(this)
@@ -173,7 +202,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     /** One UI 9.5's floating bar: plain official fill + hairline border. */
     private fun barBg(): android.graphics.drawable.GradientDrawable =
         android.graphics.drawable.GradientDrawable().apply {
-            setColor(if (c.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()); cornerRadius = dp(28f)
+            setColor(if (c.dark) 0xFF1C1C1E.toInt() else 0xFFFFFFFF.toInt()); cornerRadius = dp(16f)
             setStroke(dp(1f).toInt().coerceAtLeast(1), if (c.dark) 0x1FFFFFFF else 0x14000000)
         }
 
@@ -406,6 +435,11 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
                     else -> "Nothing here yet."
                 }
                 empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                clearAllBtn?.let { btn ->
+                    val hasAny = items.isNotEmpty() && q.isBlank()
+                    btn.isEnabled = hasAny
+                    btn.alpha = if (hasAny) 1f else 0.42f
+                }
             }
         }
     }
@@ -457,7 +491,7 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         } else {
             s.option("Clear all history", null, R.drawable.ic_trash) {
                 Sheet(act, "Clear all history?", "This can't be undone.")
-                    .buttons("Cancel", "Clear") { Db.clearHistory(); reload() }.show()
+                    .holdButtons("Cancel", "Hold to clear") { Db.clearHistory(); reload() }.show()
             }
         }
         s.show()

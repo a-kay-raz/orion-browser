@@ -165,10 +165,8 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 .show()
             return
         }
-        val s = Sheet(act, "Web apps", "${apps.size} installed")
-        val danger = 0xFFFF453A.toInt()
+        val s = Sheet(act, "Web apps", "${apps.size} installed · Hold trash to remove")
         val listWrap = LinearLayout(act).apply { orientation = LinearLayout.VERTICAL }
-        val resetCallbacks = ArrayList<() -> Unit>()
         var remainingCount = apps.size
 
         for (wa in apps) {
@@ -199,76 +197,18 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             texts.addView(Kit.text(act, sub, 13f, c.soft), LinearLayout.LayoutParams(-2, -2).apply { topMargin = dpi(2f) })
             row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
 
-            // Two-tap inline delete: trash icon -> "Confirm" pill -> deletes immediately (auto-reverts in 3s).
-            var armed = false
-            val delWrap = FrameLayout(act).apply {
-                clipChildren = false
-                clipToPadding = false
-            }
-            val trashIcon = ImageView(act).apply {
-                setImageResource(R.drawable.ic_trash)
-                setColorFilter(danger)
-                setPadding(dpi(9f), dpi(9f), dpi(9f), dpi(9f))
-                background = rounded(Color.TRANSPARENT, act.dp(20f))
-                foreground = rippleRounded(act, c)
-                contentDescription = "Remove ${wa.name}"
-            }
-            val confirmChip = Kit.text(act, "Confirm", 12.5f, Color.WHITE, Kit.BOLD).apply {
-                gravity = Gravity.CENTER
-                visibility = View.GONE
-                background = rounded(danger, act.dp(999f))
-                setPadding(dpi(12f), dpi(7f), dpi(12f), dpi(7f))
-                contentDescription = "Confirm remove ${wa.name}"
-            }
-            delWrap.addView(trashIcon, FrameLayout.LayoutParams(dpi(40f), dpi(40f), Gravity.END or Gravity.CENTER_VERTICAL))
-            delWrap.addView(confirmChip, FrameLayout.LayoutParams(-2, -2, Gravity.END or Gravity.CENTER_VERTICAL))
-
-            val autoRevert = object : Runnable {
-                override fun run() {
-                    if (!armed) return
-                    armed = false
-                    confirmChip.animate().cancel()
-                    confirmChip.visibility = View.GONE
-                    trashIcon.visibility = View.VISIBLE
-                    trashIcon.alpha = 0f
-                    trashIcon.scaleX = 0.8f
-                    trashIcon.scaleY = 0.8f
-                    trashIcon.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(150).start()
-                }
-            }
-            resetCallbacks += { extMain.removeCallbacks(autoRevert); armed = false }
-
-            val onDeleteTap: (View) -> Unit = { v ->
-                if (!armed) {
-                    Haptics.tick(v)
-                    armed = true
-                    trashIcon.visibility = View.GONE
-                    confirmChip.visibility = View.VISIBLE
-                    confirmChip.alpha = 0f
-                    confirmChip.scaleX = 0.86f
-                    confirmChip.scaleY = 0.86f
-                    confirmChip.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(160).setInterpolator(Kit.EASE).start()
-                    extMain.removeCallbacks(autoRevert)
-                    extMain.postDelayed(autoRevert, 3000L)
-                } else {
-                    extMain.removeCallbacks(autoRevert)
-                    armed = false
-                    Haptics.confirm(v)
-                    deleteWebApp(wa)
-                    remainingCount--
-                    row.animate().alpha(0f).translationX(act.dp(24f)).setDuration(160).withEndAction {
-                        listWrap.removeView(row)
-                        if (remainingCount <= 0) s.dismiss()
-                    }.start()
-                }
-            }
-            trashIcon.setOnClickListener(onDeleteTap)
-            confirmChip.setOnClickListener(onDeleteTap)
-            row.addView(delWrap, LinearLayout.LayoutParams(-2, dpi(40f)).apply { marginStart = dpi(8f) })
+            val holdTrash = HoldIconButton(act, R.drawable.ic_trash, c) {
+                deleteWebApp(wa)
+                remainingCount--
+                row.animate().alpha(0f).translationX(act.dp(24f)).setDuration(160).withEndAction {
+                    listWrap.removeView(row)
+                    if (remainingCount <= 0) s.dismiss()
+                }.start()
+            }.apply { contentDescription = "Hold to remove ${wa.name}" }
+            row.addView(holdTrash, LinearLayout.LayoutParams(dpi(42f), dpi(42f)).apply { marginStart = dpi(8f) })
             listWrap.addView(row)
         }
         s.add(listWrap)
-        s.onDismiss { resetCallbacks.forEach { it() } }
         s.buttons(null, "Done") {}
         s.show()
     }
@@ -284,7 +224,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun confirmRemoveWebApp(wa: app.ember.browser.WebApp) {
         Sheet(act, "Remove ${wa.name}?", "Deletes this app from ORION and disables its home-screen shortcut.")
-            .buttons("Cancel", "Remove") { deleteWebApp(wa) }
+            .holdButtons("Cancel", "Hold to remove") { deleteWebApp(wa) }
             .show()
     }
 
@@ -412,6 +352,13 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val sw = OSwitch(this, value, c)
         sw.onChange = onChange
         r.addView(sw)
+        r.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> sw.setPressedVisual(true)
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> sw.setPressedVisual(false)
+            }
+            false
+        }
         r.setOnClickListener { sw.toggle() }
     }
 
@@ -469,10 +416,11 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         g.addView(r)
     }
 
-    /** The looks: the swatch shows the pill on its page. */
+    /** The looks: the swatch shows the pill on its page. Paper is temporarily
+     *  hidden (upstream) until web-page styling is reworked. */
     private fun pickTheme() {
         val s = Sheet(act, "Theme", "The pill, your tabs and every ORION page follow it")
-        Theme.values().forEach { t ->
+        Theme.values().filter { it != Theme.PAPER }.forEach { t ->
             val sw = when (t) {
                 Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt()
                 Theme.PAPER -> 0xFFE9D8B4.toInt(); Theme.GLASS -> Palette.glassClear(Prefs.glassClarity)
@@ -563,7 +511,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             .check("History", checked[0]) { checked[0] = it }
             .check("Cookies & site data", checked[1], "You will be signed out of websites") { checked[1] = it }
             .check("Cache", checked[2]) { checked[2] = it }
-            .buttons("Cancel", "Clear") {
+            .holdButtons("Cancel", "Hold to clear") {
                 if (checked[0]) Thread { Db.clearHistory() }.start()
                 if (checked[1]) {
                     CookieManager.getInstance().apply { removeAllCookies(null); flush() }

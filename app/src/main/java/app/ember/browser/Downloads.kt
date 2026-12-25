@@ -30,7 +30,7 @@ import java.io.File
 class Downloads(private val activity: Activity, private val ui: Ui) {
 
     interface Ui {
-        fun askDownload(name: String, go: () -> Unit)
+        fun askDownload(name: String, onCancel: () -> Unit = {}, go: () -> Unit)
         /** Ask-every-time picker: true = external app, false = in app. Dismissed = no download. */
         fun askDownloadMethod(name: String, go: (external: Boolean) -> Unit)
         /** External chosen but the site set cookies the other app can't use:
@@ -98,11 +98,12 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         val referer = web.url?.takeIf { it.startsWith("http") }
         // The name the page gave the link (<a download="…">), recorded by the page script.
         web.evaluateJavascript("(function(){try{return window['${PageScripts.DL}n'](" + q(url) + ")}catch(e){return ''}})()") { r ->
+            if (destroyed || activity.isFinishing || activity.isDestroyed) return@evaluateJavascript
             val pageName = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()?.takeIf { it.isNotBlank() }
             val name = FileNames.guess(url, contentDisposition, mime, pageName) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
             when {
                 // blob:/data: exist only inside this page — no external app can fetch them
-                url.startsWith("blob:") -> ui.askDownload(name) { fetchBlob(web, url, name, mime, onWebDone) }
+                url.startsWith("blob:") -> ui.askDownload(name, onCancel = { onWebDone?.invoke() }) { fetchBlob(web, url, name, mime, onWebDone) }
                 url.startsWith("data:") -> { onWebDone?.invoke(); ui.askDownload(name) { saveDataUrl(url, name) } }
                 // incognito never hands the link to another app
                 incognito -> { onWebDone?.invoke(); ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, profileName, referer) } }

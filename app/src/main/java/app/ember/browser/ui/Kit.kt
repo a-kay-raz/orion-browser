@@ -157,6 +157,12 @@ object Kit {
         val ink = when { dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF111111.toInt(); else -> 0xFF111113.toInt() }
         val soft = when { incognito -> 0xFFB4ACC6.toInt(); dark -> 0xFF8E8E93.toInt(); paper -> 0xFF5C5346.toInt(); else -> 0xFF5E5E66.toInt() }
         val line = when { dark -> 0x14FFFFFF; paper -> 0x1F5A4120; else -> 0x12000000 }
+        // Unified high-contrast Toggle Squash palette (never white-on-white or random hourly hues)
+        val switchOnTrack = when { incognito -> 0xFFC4B5FF.toInt(); dark -> 0xFFF5F5F7.toInt(); paper -> 0xFF1C1915.toInt(); else -> 0xFF111113.toInt() }
+        val switchOnKnob = when { incognito -> 0xFF1A1429.toInt(); dark -> 0xFF111113.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
+        val switchOffTrack = when { incognito -> 0xFF332947.toInt(); dark -> 0xFF2B2B30.toInt(); paper -> 0xFFDFD2B8.toInt(); else -> 0xFFE4E4E8.toInt() }
+        val switchOffKnob = when { incognito -> 0xFFB0A6C6.toInt(); dark -> 0xFFA1A1AA.toInt(); paper -> 0xFFFAF3E3.toInt(); else -> 0xFFFFFFFF.toInt() }
+        val switchOffStroke = when { incognito -> 0x26C4B5FF; dark -> 0x24FFFFFF; paper -> 0x265A4120; else -> 0x18000000 }
         /** The screen's background: flat colour (pure black in Glass), or paper grain. */
         fun background(): android.graphics.drawable.Drawable =
             if (paper) Paper(bg) else android.graphics.drawable.ColorDrawable(bg)
@@ -170,20 +176,6 @@ object Kit {
             }
         }
         val onAccent = if (luminance(accent) > 0.6) 0xFF111113.toInt() else 0xFFFFFFFF.toInt()
-        /**
-         * The one switch palette, every screen: ON is the sky colour the
-         * Settings switches already used (black ink on Paper), OFF a grey
-         * that stands off the card. Never [accent]/[raised]: accent is
-         * white in Glass (and graphite turns white in Black), so an accent
-         * track with the white knob was a plain white pill, and raised is
-         * near-white on the White theme's white card — off vanished there.
-         */
-        val switchOn = if (paper) 0xFF111111.toInt()
-            else skyAt(java.util.Calendar.getInstance().get(java.util.Calendar.HOUR_OF_DAY))[1]
-        val switchOff = when {
-            incognito -> 0xFF4A3F63.toInt(); dark -> 0xFF3A3A3E.toInt()
-            paper -> 0xFFC9B48C.toInt(); else -> 0xFFC7C7CC.toInt()
-        }
     }
 
     fun luminance(c: Int) = (0.2126 * Color.red(c) + 0.7152 * Color.green(c) + 0.0722 * Color.blue(c)) / 255
@@ -243,6 +235,17 @@ object Kit {
         "📹" to R.drawable.ic_camera, "🔐" to R.drawable.ic_lock,
     )
 
+    /** Sync window background, status/nav bar colors, and light-bar icon polarity from the active Orion theme. */
+    fun syncSystemBars(a: Activity, bgColor: Int? = null, light: Boolean = Palette.theme != Theme.BLACK) {
+        val col = bgColor ?: Colors(a).bg
+        a.window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(col))
+        @Suppress("DEPRECATION")
+        a.window.statusBarColor = col
+        @Suppress("DEPRECATION")
+        a.window.navigationBarColor = col
+        lightBars(a, light)
+    }
+
     /** Status / nav bar icons dark on light screens, light on dark ones. */
     fun lightBars(a: Activity, light: Boolean) {
         val w = a.window
@@ -265,20 +268,72 @@ object Kit {
 }
 
 /**
- * One UI style switch: a pill track with a white knob that springs across.
- * Colours come only from [Kit.Colors.switchOn]/[Kit.Colors.switchOff], so
- * every switch in the app reads the same in every theme.
+ * Toggle Squash switch: crisp high-contrast capsule with spring-driven travel,
+ * press elongation, flight stretch, and wall-impact squash (×1000 scaled springs).
+ * Colours come from [Kit.Colors]' switch palette, so every switch reads the same
+ * in every theme (Glass included).
  */
-class OSwitch(ctx: Context, on: Boolean, private val col: Kit.Colors) : View(ctx) {
+class OSwitch(
+    ctx: Context,
+    on: Boolean,
+    private val onTrack: Int,
+    private val offTrack: Int,
+    private val onKnob: Int = if (Kit.luminance(onTrack) > 0.55) 0xFF111113.toInt() else Color.WHITE,
+    private val offKnob: Int = if (Kit.luminance(offTrack) > 0.55) Color.WHITE else 0xFFA1A1AA.toInt(),
+    private val offStroke: Int = if (Kit.luminance(offTrack) > 0.55) 0x18000000 else 0x24FFFFFF,
+) : View(ctx) {
+    constructor(ctx: Context, on: Boolean, col: Kit.Colors) : this(
+        ctx, on, col.switchOnTrack, col.switchOffTrack, col.switchOnKnob, col.switchOffKnob, col.switchOffStroke
+    )
+
     var checked = on; private set
     var onChange: ((Boolean) -> Unit)? = null
     private var pos = if (on) 1f else 0f
-    private var anim: ValueAnimator? = null
+    private var press = 0f
+    private var posVel = 0f
+    private var lastPosNs = 0L
+    private val posProp = Spring.prop<OSwitch>("pos", { it.pos * 1000f }) { v, x ->
+        val next = x / 1000f
+        val now = System.nanoTime()
+        if (v.lastPosNs != 0L) {
+            val dt = ((now - v.lastPosNs) / 1e9f).coerceIn(0.004f, 0.05f)
+            val inst = (next - v.pos) / dt
+            v.posVel = v.posVel * 0.35f + inst * 0.65f
+        }
+        v.lastPosNs = now
+        v.pos = next
+        v.invalidate()
+    }
+    private val pressProp = Spring.prop<OSwitch>("press", { it.press * 1000f }) { v, x ->
+        v.press = (x / 1000f).coerceIn(0f, 1.2f)
+        v.invalidate()
+    }
+    private val posAnim = androidx.dynamicanimation.animation.SpringAnimation(this, posProp).apply {
+        spring = androidx.dynamicanimation.animation.SpringForce(pos * 1000f)
+            .setStiffness(520f)
+            .setDampingRatio(0.60f)
+        addEndListener { _, _, _, _ ->
+            posVel = 0f
+            lastPosNs = 0L
+            invalidate()
+        }
+    }
+    private val pressAnim = androidx.dynamicanimation.animation.SpringAnimation(this, pressProp).apply {
+        spring = androidx.dynamicanimation.animation.SpringForce(0f)
+            .setStiffness(820f)
+            .setDampingRatio(0.70f)
+    }
     private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val strokeP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
     private val r = RectF()
+    private val knobR = RectF()
+    private val touchSlop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+    private var downX = 0f
+    private var downY = 0f
+    private var cancelled = false
 
     init {
-        layoutParams = LinearLayout.LayoutParams(dpi(50f), dpi(30f))
+        layoutParams = LinearLayout.LayoutParams(dpi(52f), dpi(30f))
         isClickable = true
         setOnClickListener { toggle() }
     }
@@ -290,42 +345,139 @@ class OSwitch(ctx: Context, on: Boolean, private val col: Kit.Colors) : View(ctx
         info.isChecked = checked
     }
 
+    /** Squash-elongate the knob while a parent row (or finger) is pressed down. */
+    fun setPressedVisual(down: Boolean) {
+        pressAnim.animateToFinalPosition(if (down) 1000f else 0f)
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!isEnabled) return super.onTouchEvent(e)
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y; cancelled = false
+                setPressedVisual(true)
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (!cancelled && (kotlin.math.abs(e.x - downX) > touchSlop * 2f || kotlin.math.abs(e.y - downY) > touchSlop * 2f)) {
+                    cancelled = true
+                    setPressedVisual(false)
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP -> {
+                setPressedVisual(false)
+                if (!cancelled) performClick()
+                return true
+            }
+            MotionEvent.ACTION_CANCEL -> {
+                cancelled = true
+                setPressedVisual(false)
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
     fun toggle() = set(!checked, true)
 
     fun set(v: Boolean, user: Boolean = false) {
         if (v == checked) return
         checked = v
-        anim?.cancel()
-        anim = ValueAnimator.ofFloat(pos, if (v) 1f else 0f).apply {
-            duration = 240; interpolator = Kit.EASE
-            addUpdateListener { pos = it.animatedValue as Float; invalidate() }
-            start()
+        val target = if (v) 1f else 0f
+        if (!isAttachedToWindow) {
+            posAnim.cancel()
+            pressAnim.cancel()
+            pos = target
+            press = 0f
+            posVel = 0f
+            lastPosNs = 0L
+            invalidate()
+        } else {
+            lastPosNs = 0L
+            posAnim.animateToFinalPosition(target * 1000f)
+            // Subtle track punch so row-taps feel tactile too
+            spring(Spring.SCALE_X, 1f, 640f, 0.56f, from = 1.045f)
+            spring(Spring.SCALE_Y, 1f, 640f, 0.56f, from = 0.945f)
         }
         if (user) { Haptics.tick(this); onChange?.invoke(v) }
         sendAccessibilityEvent(android.view.accessibility.AccessibilityEvent.TYPE_VIEW_CLICKED)
     }
 
     override fun onDetachedFromWindow() {
-        anim?.cancel()
-        anim = null
+        posAnim.cancel()
+        pressAnim.cancel()
+        stopSprings()
+        posVel = 0f
+        lastPosNs = 0L
         super.onDetachedFromWindow()
     }
 
     override fun onDraw(c: Canvas) {
         val h = height.toFloat(); val w = width.toFloat()
-        p.color = blend(col.switchOff, col.switchOn, pos)
-        r.set(0f, 0f, w, h); c.drawRoundRect(r, h / 2, h / 2, p)
-        val k = h - dp(6f)
-        val x = dp(3f) + (w - k - dp(6f)) * pos
-        p.color = Color.WHITE
-        p.setShadowLayer(dp(2f), 0f, dp(0.5f), 0x33000000)
-        c.drawOval(x, dp(3f), x + k, dp(3f) + k, p)
+        if (h <= 0f || w <= 0f) return
+        val t = pos.coerceIn(0f, 1f)
+
+        // Capsule track
+        p.color = blend(offTrack, onTrack, t)
+        r.set(0f, 0f, w, h)
+        c.drawRoundRect(r, h / 2f, h / 2f, p)
+
+        // Crisp hairline rim when OFF (fades away cleanly when ON)
+        val strokeAlpha = ((1f - t) * Color.alpha(offStroke)).toInt().coerceIn(0, 255)
+        if (strokeAlpha > 2) {
+            val sw = dp(1f)
+            strokeP.strokeWidth = sw
+            strokeP.color = (offStroke and 0x00FFFFFF) or (strokeAlpha shl 24)
+            r.set(sw / 2f, sw / 2f, w - sw / 2f, h - sw / 2f)
+            c.drawRoundRect(r, (h - sw) / 2f, (h - sw) / 2f, strokeP)
+        }
+
+        // Toggle Squash knob geometry:
+        // 1) Press elongation anchored to resting edge
+        // 2) Velocity stretch while crossing the track
+        // 3) Wall-impact squash when spring overshoots past 0 or 1
+        val pad = dp(3f)
+        val base = h - pad * 2f
+        val velStretch = (kotlin.math.abs(posVel) / 14f).coerceIn(0f, 0.36f)
+        val pressStretch = press.coerceIn(0f, 1.15f) * 0.28f
+        val overRight = (pos - 1f).coerceAtLeast(0f)
+        val overLeft = (-pos).coerceAtLeast(0f)
+        val wallSquash = (maxOf(overRight, overLeft) * 1.9f).coerceIn(0f, 0.20f)
+
+        val stretch = maxOf(velStretch, pressStretch)
+        val kw = (base * (1f + stretch - wallSquash)).coerceIn(base * 0.80f, w - pad * 2f)
+        val kh = (base * (1f - stretch * 0.22f + wallSquash * 0.42f)).coerceIn(base * 0.78f, h - dp(4f))
+
+        // Anchor edge cleanly so knob never exits capsule:
+        // When OFF / overshooting left -> hug left pad; when ON / overshooting right -> hug right pad.
+        val restSpan = (w - pad * 2f - base).coerceAtLeast(0f)
+        val extraW = kw - base
+        val rawLeft = pad + restSpan * t - extraW * t
+        val left = when {
+            overLeft > 0.001f -> pad
+            overRight > 0.001f -> w - pad - kw
+            else -> rawLeft.coerceIn(pad, w - pad - kw)
+        }
+        val top = (h - kh) / 2f
+
+        val knobColor = blend(offKnob, onKnob, t)
+        p.color = knobColor
+        if (Kit.luminance(knobColor) > 0.65) {
+            p.setShadowLayer(dp(2.5f), 0f, dp(1f), 0x29000000)
+        } else {
+            p.clearShadowLayer()
+        }
+        knobR.set(left, top, left + kw, top + kh)
+        c.drawRoundRect(knobR, kh / 2f, kh / 2f, p)
         p.clearShadowLayer()
         // Hairline edge: the white knob stays readable on the light grey
         // off track (White/Paper themes), not just by its shadow.
         p.style = Paint.Style.STROKE; p.strokeWidth = dp(0.75f); p.color = 0x26000000
         val e = p.strokeWidth / 2
-        c.drawOval(x + e, dp(3f) + e, x + k - e, dp(3f) + k - e, p)
+        c.drawRoundRect(knobR.left + e, knobR.top + e, knobR.right - e, knobR.bottom - e,
+            (knobR.height() - p.strokeWidth) / 2f, (knobR.height() - p.strokeWidth) / 2f, p)
         p.style = Paint.Style.FILL
     }
 
@@ -528,6 +680,13 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
         row.addView(texts, LinearLayout.LayoutParams(0, -2, 1f))
         val sw = OSwitch(a, value, col).apply { this.onChange = onChange }
         row.addView(sw)
+        row.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> sw.setPressedVisual(true)
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> sw.setPressedVisual(false)
+            }
+            false
+        }
         row.setOnClickListener { sw.toggle() }
         body.addView(row)
     }
@@ -560,6 +719,26 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
         footer.addView(btn(ok, true) { onOk(); d.dismiss() }, lp())
     }
 
+    /** Danger buttons at the bottom: primary requires pressing and holding to fill danger red. */
+    fun holdButtons(cancel: String?, ok: String, durationMs: Long = 800L, onOk: () -> Unit) = apply {
+        footer.visibility = View.VISIBLE
+        val lp = { LinearLayout.LayoutParams(0, a.dp(48f).toInt(), 1f).apply { marginStart = a.dp(8f).toInt(); marginEnd = a.dp(8f).toInt() } }
+        if (cancel != null) {
+            val cancelBtn = Kit.text(a, cancel, 15f, col.ink, Kit.BOLD).apply {
+                gravity = Gravity.CENTER
+                background = rounded(col.raised, a.dp(24f))
+                Kit.pressable(this)
+                setOnClickListener { Haptics.tap(it); d.dismiss() }
+            }
+            footer.addView(cancelBtn, lp())
+        }
+        val holdBtn = HoldButton(a, ok, col, durationMs) {
+            if (d.isShowing && !a.isDestroyed) d.dismiss()
+            onOk()
+        }
+        footer.addView(holdBtn, lp())
+    }
+
     fun onDismiss(cb: () -> Unit) = apply { d.setOnDismissListener { cb() } }
 
     /** Springs up with a little overshoot, then its rows pop in one after another. */
@@ -585,6 +764,396 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
 
 fun rippleRounded(c: Context, col: Kit.Colors) = android.graphics.drawable.RippleDrawable(
     ColorStateList.valueOf(if (col.dark) 0x1FFFFFFF else 0x14000000), null, rounded(Color.WHITE, c.dp(Kit.R_TAB)))
+
+/**
+ * Danger-red Hold-to-Confirm pill button. Sweeps solid red left-to-right over [durationMs]
+ * with dual-color clipped text, haptic start/midpoint/confirm cues, and quick spring-back on early release.
+ */
+class HoldButton(
+    ctx: Context,
+    private val label: String,
+    col: Kit.Colors,
+    private val durationMs: Long = 800L,
+    private val iconRes: Int? = null,
+    opaqueBg: Boolean = false,
+    private val cornerRadiusPx: Float? = null,
+    private val onConfirm: () -> Unit,
+) : View(ctx) {
+    private val dangerFill = 0xFFFF453A.toInt()
+    private val dangerBg = when {
+        opaqueBg && col.dark -> 0xFF2A1818.toInt()
+        opaqueBg && col.paper -> 0xFFF3DDD6.toInt()
+        opaqueBg -> 0xFFFEECEB.toInt()
+        col.dark -> 0x26FF453A
+        else -> 0x1AFF453A
+    }
+    private val dangerBorder = if (opaqueBg) (if (col.dark) 0x40FF453A else 0x2EFF453A) else 0
+    private val dangerText = if (col.dark) 0xFFFF5A50.toInt() else 0xFFD92D20.toInt()
+    private val iconDrawable = iconRes?.let { ctx.getDrawable(it)?.mutate() }
+    private var progress = 0f
+    private var anim: ValueAnimator? = null
+    private var holding = false
+    private var midTicked = false
+    private var fired = false
+    private var downX = 0f
+    private var downY = 0f
+    private val touchSlop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+    private val r = RectF()
+    private val clipPath = android.graphics.Path()
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val borderP = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+    private val textP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        textAlign = Paint.Align.CENTER
+        textSize = sp(15f)
+        typeface = Kit.BOLD
+    }
+    private val completePost = Runnable {
+        if (fired && isAttachedToWindow) onConfirm()
+    }
+
+    /** Reset fill & latch so a persistent HoldButton (e.g. History Clear) can be used again. */
+    fun reset() {
+        removeCallbacks(completePost)
+        anim?.cancel()
+        holding = false
+        fired = false
+        midTicked = false
+        progress = 0f
+        invalidate()
+    }
+
+    init {
+        isClickable = true
+        isFocusable = true
+        contentDescription = label
+    }
+
+    private fun sp(v: Float) = v * resources.displayMetrics.scaledDensity
+
+    override fun onInitializeAccessibilityNodeInfo(info: android.view.accessibility.AccessibilityNodeInfo) {
+        super.onInitializeAccessibilityNodeInfo(info)
+        info.className = android.widget.Button::class.java.name
+        info.text = label
+    }
+
+    override fun performClick(): Boolean {
+        // Only direct accessibility activation calls performClick (touch path uses hold timer).
+        if (!holding && !fired) {
+            fired = true
+            Haptics.confirm(this)
+            onConfirm()
+            return true
+        }
+        return super.performClick()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!isEnabled || fired) return true
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y
+                startHold()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                val out = e.x < -touchSlop || e.x > width + touchSlop || e.y < -touchSlop || e.y > height + touchSlop
+                if (holding && out) cancelHold()
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (holding) cancelHold()
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
+    private fun startHold() {
+        holding = true
+        midTicked = false
+        Haptics.tick(this)
+        spring(Spring.SCALE_X, 0.96f, 650f, 0.72f)
+        spring(Spring.SCALE_Y, 0.95f, 650f, 0.72f)
+        anim?.cancel()
+        val remain = ((1f - progress) * durationMs).toLong().coerceAtLeast(120L)
+        anim = ValueAnimator.ofFloat(progress, 1f).apply {
+            duration = remain
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                progress = it.animatedValue as Float
+                if (!midTicked && progress >= 0.5f) {
+                    midTicked = true
+                    Haptics.tick(this@HoldButton)
+                }
+                invalidate()
+                if (progress >= 0.999f && !fired && holding) {
+                    finishHold()
+                }
+            }
+            start()
+        }
+    }
+
+    private fun cancelHold() {
+        holding = false
+        anim?.cancel()
+        spring(Spring.SCALE_X, 1f, 540f, 0.65f)
+        spring(Spring.SCALE_Y, 1f, 540f, 0.65f)
+        anim = ValueAnimator.ofFloat(progress, 0f).apply {
+            duration = (progress * 260f).toLong().coerceAtLeast(90L)
+            interpolator = Kit.EASE
+            addUpdateListener { progress = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    private fun finishHold() {
+        fired = true
+        holding = false
+        progress = 1f
+        Haptics.confirm(this)
+        spring(Spring.SCALE_X, 1f, 560f, 0.55f, from = 1.035f)
+        spring(Spring.SCALE_Y, 1f, 560f, 0.55f, from = 1.035f)
+        invalidate()
+        postDelayed(completePost, 95L)
+    }
+
+    override fun onDetachedFromWindow() {
+        holding = false
+        removeCallbacks(completePost)
+        anim?.cancel()
+        anim = null
+        stopSprings()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val rad = (cornerRadiusPx ?: (h / 2f)).coerceIn(0f, minOf(w, h) / 2f)
+        clipPath.reset()
+        r.set(0f, 0f, w, h)
+        clipPath.addRoundRect(r, rad, rad, android.graphics.Path.Direction.CW)
+        val fillX = (w * progress.coerceIn(0f, 1f))
+        val fm = textP.fontMetrics
+        val baseline = h / 2f - (fm.ascent + fm.descent) / 2f
+        val iconSz = if (iconDrawable != null) dp(18f).toInt() else 0
+        val iconGap = if (iconDrawable != null) dp(6f) else 0f
+        val labelW = textP.measureText(label)
+        val groupW = iconSz + iconGap + labelW
+        val groupLeft = (w - groupW) / 2f
+        val textCx = groupLeft + iconSz + iconGap + labelW / 2f
+
+        fun drawContent(color: Int) {
+            iconDrawable?.let { d ->
+                val ix = groupLeft.toInt()
+                val iy = ((h - iconSz) / 2f).toInt()
+                d.setBounds(ix, iy, ix + iconSz, iy + iconSz)
+                d.setTint(color)
+                d.draw(c)
+            }
+            textP.color = color
+            c.drawText(label, textCx, baseline, textP)
+        }
+
+        c.save()
+        c.clipPath(clipPath)
+
+        // Base tinted pill + red label/icon
+        p.color = dangerBg
+        c.drawRect(0f, 0f, w, h, p)
+        drawContent(dangerText)
+
+        // Sweeping solid danger-red fill + crisp white label/icon clipped inside
+        if (fillX > 0.5f) {
+            c.save()
+            c.clipRect(0f, 0f, fillX, h)
+            p.color = dangerFill
+            c.drawRect(0f, 0f, fillX, h, p)
+            drawContent(Color.WHITE)
+            c.restore()
+        }
+        c.restore()
+
+        if (dangerBorder != 0) {
+            val sw = dp(1f)
+            borderP.strokeWidth = sw
+            borderP.color = dangerBorder
+            r.set(sw / 2f, sw / 2f, w - sw / 2f, h - sw / 2f)
+            c.drawRoundRect(r, rad - sw / 2f, rad - sw / 2f, borderP)
+        }
+    }
+}
+
+/**
+ * Circular danger-red Hold-to-Confirm icon button (for list rows like Web apps removal).
+ * Draws a radial progress ring + blooming fill while held; cancels cleanly if user scrolls away.
+ */
+class HoldIconButton(
+    ctx: Context,
+    iconRes: Int,
+    col: Kit.Colors,
+    private val durationMs: Long = 800L,
+    private val onConfirm: () -> Unit,
+) : View(ctx) {
+    private val dangerFill = 0xFFFF453A.toInt()
+    private val dangerSoft = if (col.dark) 0x22FF453A else 0x16FF453A
+    private val dangerIcon = if (col.dark) 0xFFFF5A50.toInt() else 0xFFD92D20.toInt()
+    private val iconDrawable = ctx.getDrawable(iconRes)?.mutate()
+    private var progress = 0f
+    private var anim: ValueAnimator? = null
+    private var holding = false
+    private var midTicked = false
+    private var fired = false
+    private var downX = 0f
+    private var downY = 0f
+    private val touchSlop = android.view.ViewConfiguration.get(ctx).scaledTouchSlop
+    private val p = Paint(Paint.ANTI_ALIAS_FLAG)
+    private val arcP = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        style = Paint.Style.STROKE
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val arcR = RectF()
+    private val completePost = Runnable {
+        if (fired && isAttachedToWindow) onConfirm()
+    }
+
+    init {
+        isClickable = true
+        isFocusable = true
+    }
+
+    override fun performClick(): Boolean {
+        if (!holding && !fired) {
+            fired = true
+            Haptics.confirm(this)
+            onConfirm()
+            return true
+        }
+        return super.performClick()
+    }
+
+    @SuppressLint("ClickableViewAccessibility")
+    override fun onTouchEvent(e: MotionEvent): Boolean {
+        if (!isEnabled || fired) return true
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> {
+                downX = e.x; downY = e.y
+                startHold()
+                return true
+            }
+            MotionEvent.ACTION_MOVE -> {
+                if (holding && (kotlin.math.abs(e.x - downX) > touchSlop * 1.6f || kotlin.math.abs(e.y - downY) > touchSlop * 1.6f)) {
+                    cancelHold()
+                }
+                return true
+            }
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                if (holding) cancelHold()
+                return true
+            }
+        }
+        return super.onTouchEvent(e)
+    }
+
+    private fun startHold() {
+        holding = true
+        midTicked = false
+        Haptics.tick(this)
+        spring(Spring.SCALE_X, 0.90f, 650f, 0.70f)
+        spring(Spring.SCALE_Y, 0.90f, 650f, 0.70f)
+        anim?.cancel()
+        val remain = ((1f - progress) * durationMs).toLong().coerceAtLeast(120L)
+        anim = ValueAnimator.ofFloat(progress, 1f).apply {
+            duration = remain
+            interpolator = android.view.animation.LinearInterpolator()
+            addUpdateListener {
+                progress = it.animatedValue as Float
+                if (!midTicked && progress >= 0.5f) {
+                    midTicked = true
+                    Haptics.tick(this@HoldIconButton)
+                }
+                invalidate()
+                if (progress >= 0.999f && !fired && holding) {
+                    finishHold()
+                }
+            }
+            start()
+        }
+    }
+
+    private fun cancelHold() {
+        holding = false
+        anim?.cancel()
+        spring(Spring.SCALE_X, 1f, 540f, 0.65f)
+        spring(Spring.SCALE_Y, 1f, 540f, 0.65f)
+        anim = ValueAnimator.ofFloat(progress, 0f).apply {
+            duration = (progress * 240f).toLong().coerceAtLeast(80L)
+            interpolator = Kit.EASE
+            addUpdateListener { progress = it.animatedValue as Float; invalidate() }
+            start()
+        }
+    }
+
+    private fun finishHold() {
+        fired = true
+        holding = false
+        progress = 1f
+        Haptics.confirm(this)
+        spring(Spring.SCALE_X, 1f, 560f, 0.55f, from = 1.12f)
+        spring(Spring.SCALE_Y, 1f, 560f, 0.55f, from = 1.12f)
+        invalidate()
+        postDelayed(completePost, 90L)
+    }
+
+    override fun onDetachedFromWindow() {
+        holding = false
+        removeCallbacks(completePost)
+        anim?.cancel()
+        anim = null
+        stopSprings()
+        super.onDetachedFromWindow()
+    }
+
+    override fun onDraw(c: Canvas) {
+        val w = width.toFloat(); val h = height.toFloat()
+        if (w <= 0f || h <= 0f) return
+        val cx = w / 2f; val cy = h / 2f
+        val rad = (minOf(w, h) / 2f) - dp(2f)
+        val t = progress.coerceIn(0f, 1f)
+
+        // Base soft circle
+        p.color = dangerSoft
+        c.drawCircle(cx, cy, rad, p)
+
+        // Blooming red fill as user holds
+        if (t > 0.01f) {
+            p.color = dangerFill
+            p.alpha = (60 + 195 * t).toInt().coerceIn(0, 255)
+            c.drawCircle(cx, cy, rad * (0.28f + 0.72f * t), p)
+            p.alpha = 255
+
+            val sw = dp(2.6f)
+            arcP.strokeWidth = sw
+            arcP.color = dangerFill
+            arcR.set(cx - rad + sw / 2f, cy - rad + sw / 2f, cx + rad - sw / 2f, cy + rad - sw / 2f)
+            c.drawArc(arcR, -90f, 360f * t, false, arcP)
+        }
+
+        iconDrawable?.let { d ->
+            val iconSz = dp(18f).toInt()
+            d.setBounds(
+                (cx - iconSz / 2f).toInt(),
+                (cy - iconSz / 2f).toInt(),
+                (cx + iconSz / 2f).toInt(),
+                (cy + iconSz / 2f).toInt(),
+            )
+            d.setTint(if (t > 0.45f) Color.WHITE else dangerIcon)
+            d.draw(c)
+        }
+    }
+}
 
 /**
  * Book paper: the cream colour with a soft vignette, fine grain and a few faint fibres, so the

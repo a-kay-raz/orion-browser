@@ -51,4 +51,15 @@ class UserClientTest {
         assertEquals("localhost", UserClient.siteKey("localhost"))
         assertEquals("127.0.0.1", UserClient.siteKey("127.0.0.1"))
     }
+
+    @Test fun wideViewportRuleAcrossAllPresets() {
+        for (preset in UserClient.Preset.values()) {
+            val off = UserClient.resolve(preset.id, desktopToggle = false, customUa = "CustomUA/1.0", mobileUa = mobileUa, chromeVersion = chrome)
+            val expectedOff = !preset.isDesktop
+            assertEquals("desktop=false for ${preset.id}", expectedOff, UserClient.shouldUseWideViewport(off))
+
+            val on = UserClient.resolve(preset.id, desktopToggle = true, customUa = "CustomUA/1.0", mobileUa = mobileUa, chromeVersion = chrome)
+            assertTrue("desktop=true for ${preset.id}", UserClient.shouldUseWideViewport(on))
+        }
+    }
 }

@@ -469,6 +469,13 @@ class ExtStoreScreen(
             (act as? BrowserActivity)?.onExtensionsChanged(null, fromSettings = true)
             applyExtensionsGate(animate = true)
         }
+        toggleCard.setOnTouchListener { _, e ->
+            when (e.actionMasked) {
+                android.view.MotionEvent.ACTION_DOWN -> sw.setPressedVisual(true)
+                android.view.MotionEvent.ACTION_UP, android.view.MotionEvent.ACTION_CANCEL -> sw.setPressedVisual(false)
+            }
+            false
+        }
         toggleCard.setOnClickListener { sw.toggle() }
         toggleCard.addView(sw)
         gate.addView(

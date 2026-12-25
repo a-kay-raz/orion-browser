@@ -15,6 +15,7 @@ import android.media.session.PlaybackState
 import android.os.Build
 import android.os.IBinder
 import android.os.PowerManager
+import java.lang.ref.WeakReference
 
 /**
  * What's playing in a tab, as a real Android media player: a media notification (also on the lock
@@ -27,20 +28,23 @@ import android.os.PowerManager
  */
 class MediaService : Service() {
 
+    interface Controller {
+        fun onMediaAction(action: String)
+        fun onMediaSeek(posMs: Long)
+    }
+
     companion object {
         private const val CHANNEL = "media"
         private const val ID = 7
         private const val WAKE_LOCK_TAG = "orion:media"
         private const val WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L
 
-        /** The browser: plays, pauses and skips in the page ("play", "pause", "nexttrack", "previoustrack"). */
+        /** Fallback browser callbacks when no weak [Controller] is active. */
         var onAction: ((String) -> Unit)? = null
-        /** The browser: seeks in the active media element (target position in milliseconds). */
         var onSeek: ((Long) -> Unit)? = null
 
-        private var activeOwner: Any? = null
-        private var ownerAction: ((String) -> Unit)? = null
-        private var ownerSeek: ((Long) -> Unit)? = null
+        private var activeController: WeakReference<Controller>? = null
+        private var openIntent: PendingIntent? = null
 
         private var session: MediaSession? = null
         // Screen off, the CPU sleeps and the page's segment fetches stall: a partial
@@ -54,6 +58,39 @@ class MediaService : Service() {
         private var fgStarted = false
         private var stopRequested = false
 
+        /** True when another live [Controller] currently owns the media notification. */
+        fun isOwnedByOther(owner: Any?): Boolean = isOtherOwner(owner)
+
+        private fun isOtherOwner(owner: Any?): Boolean {
+            if (owner == null) return false
+            val cur = activeController?.get() ?: return false
+            return cur !== owner
+        }
+
+        private fun clearState() {
+            art = null; title = ""; site = ""; playing = false
+            positionMs = 0L; durationMs = 0L; playbackRate = 1f
+            openIntent = null
+        }
+
+        private fun dispatchAction(cmd: String) {
+            val ctrl = activeController?.get()
+            if (ctrl != null) ctrl.onMediaAction(cmd)
+            else {
+                activeController = null
+                onAction?.invoke(cmd)
+            }
+        }
+
+        private fun dispatchSeek(posMs: Long) {
+            val ctrl = activeController?.get()
+            if (ctrl != null) ctrl.onMediaSeek(posMs)
+            else {
+                activeController = null
+                onSeek?.invoke(posMs)
+            }
+        }
+
         fun update(
             c: Context,
             title: String,
@@ -63,14 +100,12 @@ class MediaService : Service() {
             positionMs: Long = this.positionMs,
             durationMs: Long = this.durationMs,
             playbackRate: Float = this.playbackRate,
-            owner: Any? = null,
-            actionCb: ((String) -> Unit)? = null,
-            seekCb: ((Long) -> Unit)? = null,
+            owner: Controller? = null,
+            contentIntent: PendingIntent? = null,
         ) {
             if (owner != null) {
-                activeOwner = owner
-                ownerAction = actionCb
-                ownerSeek = seekCb
+                activeController = WeakReference(owner)
+                openIntent = contentIntent
             }
             this.title = title; this.site = site; this.playing = playing; this.art = art
             this.positionMs = positionMs.coerceAtLeast(0L)
@@ -79,7 +114,8 @@ class MediaService : Service() {
             stopRequested = false
             val appCtx = c.applicationContext
             val s = ensureSession(appCtx)
-            applyMetadataAndState(s)
+            applyMetadata(s)
+            applyPlaybackState(s)
             s.isActive = true
             if (playing) acquireWakeLock(appCtx) else releaseWakeLock()
             if (!running) {
@@ -91,60 +127,64 @@ class MediaService : Service() {
         }
 
         fun updateProgress(c: Context, positionMs: Long, durationMs: Long, playbackRate: Float, owner: Any? = null) {
-            if (owner != null && activeOwner != null && activeOwner !== owner) return
+            if (isOtherOwner(owner)) return
             val s = session ?: return
+            val prevDuration = this.durationMs
             this.positionMs = positionMs.coerceAtLeast(0L)
             this.durationMs = durationMs.coerceAtLeast(0L)
             this.playbackRate = if (playbackRate > 0f && playbackRate.isFinite()) playbackRate else 1f
-            applyMetadataAndState(s)
-            if (running && fgStarted) {
-                c.getSystemService(NotificationManager::class.java).notify(ID, build(c))
-            }
+            // MediaStyle reads timeline state directly from MediaSession — no 2s Notification/Bitmap IPC needed.
+            if (prevDuration != this.durationMs) applyMetadata(s)
+            applyPlaybackState(s)
         }
 
         fun stop(c: Context, owner: Any? = null) {
-            if (owner != null && activeOwner != null && activeOwner !== owner) return
-            if (owner == null || activeOwner === owner) {
-                activeOwner = null; ownerAction = null; ownerSeek = null
+            if (isOtherOwner(owner)) return
+            if (owner == null || activeController?.get() === owner || activeController?.get() == null) {
+                activeController = null
             }
             releaseWakeLock()
-            releaseSession()
             if (running) {
                 if (fgStarted) {
                     running = false
                     fgStarted = false
                     stopRequested = false
+                    releaseSession()
+                    clearState()
                     runCatching { c.stopService(Intent(c, MediaService::class.java)) }
+                    c.getSystemService(NotificationManager::class.java).cancel(ID)
                 } else {
-                    // Defer stop until onStartCommand() promotes the service to foreground (Android 12-15 rule).
+                    // Defer stop and state clear until onStartCommand() promotes to foreground (Android 12-15 rule).
+                    playing = false
                     stopRequested = true
                 }
+            } else {
+                releaseSession()
+                clearState()
+                c.getSystemService(NotificationManager::class.java).cancel(ID)
             }
-            art = null; title = ""; site = ""; playing = false
-            positionMs = 0L; durationMs = 0L; playbackRate = 1f
-            c.getSystemService(NotificationManager::class.java).cancel(ID)
         }
 
         private fun ensureSession(appCtx: Context): MediaSession {
             return session ?: MediaSession(appCtx, "orion").also { s ->
                 session = s
                 s.setCallback(object : MediaSession.Callback() {
-                    override fun onPlay() { (ownerAction ?: onAction)?.invoke("play") }
-                    override fun onPause() { (ownerAction ?: onAction)?.invoke("pause") }
-                    override fun onSkipToNext() { (ownerAction ?: onAction)?.invoke("nexttrack") }
-                    override fun onSkipToPrevious() { (ownerAction ?: onAction)?.invoke("previoustrack") }
-                    override fun onStop() { (ownerAction ?: onAction)?.invoke("pause") }
+                    override fun onPlay() { dispatchAction("play") }
+                    override fun onPause() { dispatchAction("pause") }
+                    override fun onSkipToNext() { dispatchAction("nexttrack") }
+                    override fun onSkipToPrevious() { dispatchAction("previoustrack") }
+                    override fun onStop() { dispatchAction("pause") }
                     override fun onSeekTo(pos: Long) {
                         val clamped = if (durationMs > 0L) pos.coerceIn(0L, durationMs) else pos.coerceAtLeast(0L)
                         positionMs = clamped
-                        applyMetadataAndState(s)
-                        (ownerSeek ?: onSeek)?.invoke(clamped)
+                        applyPlaybackState(s)
+                        dispatchSeek(clamped)
                     }
                 })
             }
         }
 
-        private fun applyMetadataAndState(s: MediaSession) {
+        private fun applyMetadata(s: MediaSession) {
             val md = MediaMetadata.Builder()
                 .putString(MediaMetadata.METADATA_KEY_TITLE, title)
                 .putString(MediaMetadata.METADATA_KEY_ARTIST, site)
@@ -157,6 +197,9 @@ class MediaService : Service() {
                 }
                 .build()
             s.setMetadata(md)
+        }
+
+        private fun applyPlaybackState(s: MediaSession) {
             val baseActions = PlaybackState.ACTION_PLAY or PlaybackState.ACTION_PAUSE or
                 PlaybackState.ACTION_PLAY_PAUSE or PlaybackState.ACTION_SKIP_TO_NEXT or
                 PlaybackState.ACTION_SKIP_TO_PREVIOUS
@@ -198,7 +241,9 @@ class MediaService : Service() {
                 android.graphics.drawable.Icon.createWithResource(c, icon), label,
                 PendingIntent.getService(c, cmd.hashCode(), Intent(c, MediaService::class.java).setAction(cmd), PendingIntent.FLAG_IMMUTABLE),
             ).build()
-            val open = PendingIntent.getActivity(c, 0, Intent(c, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE)
+            val open = openIntent ?: PendingIntent.getActivity(
+                c, 0, Intent(c, BrowserActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP), PendingIntent.FLAG_IMMUTABLE,
+            )
             return Notification.Builder(c, CHANNEL)
                 .setSmallIcon(R.drawable.ic_stat_orion)
                 .setContentTitle(title).setContentText(site)
@@ -225,10 +270,12 @@ class MediaService : Service() {
             else startForeground(ID, n)
         }.isSuccess
         if (!ok) {
+            val wasStop = stopRequested
             running = false
             fgStarted = false
             stopRequested = false
             releaseWakeLock()
+            if (wasStop) { releaseSession(); clearState() }
             stopSelf(startId)
             return START_NOT_STICKY
         }
@@ -239,11 +286,13 @@ class MediaService : Service() {
             fgStarted = false
             stopRequested = false
             releaseWakeLock()
+            releaseSession()
+            clearState()
             stopForeground(STOP_FOREGROUND_REMOVE)
             stopSelf(startId)
             return START_NOT_STICKY
         }
-        intent?.action?.let { (ownerAction ?: onAction)?.invoke(it) }
+        intent?.action?.let { dispatchAction(it) }
         return START_NOT_STICKY
     }
 

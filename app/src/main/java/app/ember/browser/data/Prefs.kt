@@ -74,11 +74,12 @@ object Prefs {
         get() = p.getString("customSearch", "") ?: ""
         set(v) { p.edit().putString("customSearch", v).commit() }
 
-    /** Black (default), White, Paper or Glass. Older installs with the white pill style start on White. */
+    /** Black (default), White or Glass. Paper is temporarily disabled; fall back to Black if previously saved. Older installs with the white pill style start on White. */
     var theme: Theme
         get() = runCatching { Theme.valueOf(p.getString("theme", null) ?: if (p.getString("islandStyle2", "") == "WHITE") "WHITE" else "BLACK") }
             .getOrDefault(Theme.BLACK)
-        set(v) { p.edit().putString("theme", v.name).commit() }
+            .let { if (it == Theme.PAPER) Theme.BLACK else it }
+        set(v) { p.edit().putString("theme", if (v == Theme.PAPER) Theme.BLACK.name else v.name).commit() }
 
     /** Glass theme clarity 0..100: navigation pill only — higher = lighter tint, halka blur. */
     var glassClarity: Int
@@ -213,6 +214,11 @@ object Prefs {
     var restoreTabs: Boolean
         get() = p.getBoolean("restoreTabs", true)
         set(v) { p.edit().putBoolean("restoreTabs", v).commit() }
+
+    /** Downloads screen layout: true = horizontal rows, false = 2-column card grid. */
+    var downloadsListView: Boolean
+        get() = p.getBoolean("downloadsListView", false)
+        set(v) { p.edit().putBoolean("downloadsListView", v).commit() }
 
     var savedTabs: String
         get() = p.getString("tabs", "") ?: ""
