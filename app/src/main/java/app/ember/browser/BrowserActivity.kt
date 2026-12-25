@@ -2243,7 +2243,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         readAccumPx += dy
         if (!island.isReading) {
             if (readAccumPx < 0) readAccumPx = 0
-            val canShrink = w.progress >= 100 &&
+            val canShrink = (t.pageCommitted || w.progress >= 100) &&
                 now - lastReadToggleAt >= 1200L &&
                 now - lastLiftFlipAt >= 1000L
             if (canShrink && readAccumPx > dp(56) && y > dp(140) && !atBottom) {
@@ -3445,6 +3445,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             t.blocked.set(0)
             t.atTop = true
+            t.pageCommitted = false
             t.art = null; t.artUrl = null
             if (!sameHost) { t.favicon = favicon; view.settings.textZoom = Prefs.textZoomFor(t.host) }
             t.reader = false
@@ -3478,6 +3479,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
+            t.pageCommitted = true
             // Once a popup tab commits a real page, treat further navigation as normal browsing.
             if (url.startsWith("http")) { t.popupOpenerUrl = null; t.expectedPopupUrl = null }
             // Pages that don't paint a background are meant to be on white (like any browser);
@@ -3496,6 +3498,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            t.pageCommitted = true
             if (url.startsWith("http")) { t.popupOpenerUrl = null; t.expectedPopupUrl = null }
             view.title?.takeIf { it.isNotBlank() }?.let { t.title = it }
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
