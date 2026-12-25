@@ -34,6 +34,12 @@
     }
   } catch (_) {}
 
+  var reportedPlaying = false;
+  function reportState(playing, t) {
+    reportedPlaying = !!playing;
+    bridge.state(playing, t);
+  }
+
   // Android System WebView does not ship `navigator.mediaSession` or `MediaMetadata`.
   // Polyfill them at document-start so sites (YT Music, Spotify, SoundCloud, etc.) register
   // real next/previous/seek handlers, track titles, and album artwork natively.
@@ -67,7 +73,7 @@
             try {
               if (anyPlaying() && !stallReported) {
                 var t = title();
-                if (t !== lastTitle) { lastTitle = t; bridge.state(true, t); }
+                if (t !== lastTitle) { lastTitle = t; reportState(true, t); }
               }
               sendArt();
             } catch (_) {}
@@ -158,7 +164,7 @@
     clearTimeout(pauseTimer); pauseTimer = 0;
     clearTimeout(stallTimer); stallTimer = 0;
     sendProgress(true, m);
-    bridge.state(false, title());
+    reportState(false, title());
   }
   function scheduleStallCheck(m) {
     if (stallTimer || stallReported || !m || m.paused || m.ended) return;
@@ -167,7 +173,7 @@
       if (m === last && !m.paused && !m.ended && m.readyState < 3 && !stallReported) {
         stallReported = true;
         sendProgress(true, m);
-        bridge.state(false, title());
+        reportState(false, title());
       }
     }, 1500);
   }
@@ -186,7 +192,7 @@
       lastCtMovedAt = Date.now();
       var t = title();
       lastTitle = t;
-      bridge.state(true, t);
+      reportState(true, t);
       sendProgress(true, m);
       sendArt();
       setTimeout(sendArt, 800);
@@ -204,11 +210,11 @@
         userPaused = false;
         sendPausedNow(m);
       } else {
-        // Debounce pause/ended gaps during song-to-song transitions so the notification doesn't flicker.
+        // Debounce pause/ended/emptied/error/abort gaps during song-to-song transitions so the notification doesn't flicker.
         clearTimeout(pauseTimer);
         pauseTimer = setTimeout(function () {
           pauseTimer = 0;
-          if (!anyPlaying()) { sendProgress(true, m); bridge.state(false, title()); }
+          if (!anyPlaying()) { sendProgress(true, m); reportState(false, title()); }
         }, 1400);
       }
     }
@@ -220,6 +226,11 @@
     timer = setInterval(function () {
       if (!anyPlaying()) {
         if (pauseTimer) return;
+        if (reportedPlaying && !stallReported) {
+          var el = activeEl();
+          if (el) sendProgress(true, el);
+          reportState(false, title());
+        }
         clearInterval(timer); timer = 0; return;
       }
       var m = activeEl();
@@ -230,13 +241,13 @@
           lastCtMovedAt = now;
           if (stallReported) {
             stallReported = false;
-            bridge.state(true, title());
+            reportState(true, title());
             sendProgress(true, m);
           }
         } else if (!stallReported && (m.readyState < 3 || (lastCtMovedAt > 0 && now - lastCtMovedAt >= 3500))) {
           stallReported = true;
           sendProgress(true, m);
-          bridge.state(false, title());
+          reportState(false, title());
           return;
         } else if (stallReported) {
           // Stay quiet while stalled — don't spam MediaSessionService with frozen position.
@@ -244,12 +255,12 @@
         }
       }
       var t = title();
-      if (t !== lastTitle) { lastTitle = t; bridge.state(true, t); sendProgress(true); }
+      if (t !== lastTitle) { lastTitle = t; reportState(true, t); sendProgress(true); }
       else sendProgress(false);
       sendArt();
     }, 2000);
   }
-  ['play', 'playing', 'pause', 'ended', 'waiting', 'stalled', 'canplay', 'seeked', 'loadedmetadata', 'durationchange', 'ratechange'].forEach(function (t) {
+  ['play', 'playing', 'pause', 'ended', 'emptied', 'error', 'abort', 'waiting', 'stalled', 'canplay', 'seeked', 'loadedmetadata', 'durationchange', 'ratechange'].forEach(function (t) {
     document.addEventListener(t, onEvent, true);
   });
   // sites like YouTube start muted and you unmute: that's when it really starts playing for you
