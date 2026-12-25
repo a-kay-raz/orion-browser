@@ -1407,7 +1407,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             select(t)
         }
     }
-    override fun walletClose(id: Long) { tabs.firstOrNull { it.id == id }?.let { closeTab(it) } }
+    override fun walletClose(id: Long) {
+        tabs.firstOrNull { it.id == id }?.let { closeTab(it) }
+        if (wallet.showing) wallet.updateSpaceChips(spaceChipInfos(), activeSpaceId)
+        updateIsland()
+    }
     override fun walletPin(id: Long) { tabs.firstOrNull { it.id == id }?.let { togglePin(it) } }
     override fun walletSelectSpace(id: String) {
         val nextId = Spaces.resolveSpaceId(id, spaces)
