@@ -19,61 +19,46 @@ object Changelog {
     private data class Entry(val icon: Int, val title: String, val desc: String)
     private data class Section(val label: String, val entries: List<Entry>)
 
-    private const val SINCE = "v1.0.1"
+    private const val SINCE = "v1.1.0"
 
     private val sections = listOf(
         Section(
-            "UI & MENUS",
+            "FIXES & MEDIA",
             listOf(
                 Entry(
-                    R.drawable.ic_edit,
-                    "Redesigned Webpage & Home menus",
-                    "One-handed bottom-sheet menus capped cleanly with a drag handle, compact domain + Shield/Edit header, zoom pill, swipeable Page/Tools 2x4 grid, elevated Thumb Dock (+ hold for Incognito, Reload, split Share/Copy), and combined Bookmarks tile (hold to save).",
+                    R.drawable.ic_palette,
+                    "Fixed forced dark mode on Light-mode phones",
+                    "Restored Light base theme in values/themes.xml so phones using Light mode no longer force Google, GitHub, BBC, and other sites into dark mode.",
+                ),
+                Entry(
+                    R.drawable.ic_play,
+                    "Side media button & seamless tab switching",
+                    "Kept the normal pill (title, Back chevron, tap for address bar) while media plays and moved Play/Pause to a symmetric side button (hold to jump to the media tab). Playing songs stay attached and held when opening or switching tabs.",
                 ),
                 Entry(
                     R.drawable.ic_sparkles,
-                    "Toggle Squash & Hold to confirm",
-                    "New high-contrast spring-animated switches across Black, White, and Incognito, plus danger-red Hold-to-confirm buttons for clearing history/data and removing extensions or web apps.",
-                ),
-                Entry(
-                    R.drawable.ic_download,
-                    "Downloads upgrade & matching search bars",
-                    "Switch Downloads between Grid and Row layouts, search live, and long-press (or tap Select) for multi-select Share and Hold-to-delete (Back exits selection). History, Bookmarks, and Downloads now share matching 16dp search bars.",
-                ),
-                Entry(
-                    R.drawable.ic_shield,
-                    "High-contrast Shield panel",
-                    "Updated Shield stats, status color, drag handle, and Update lists primary pill contrast so everything reads clearly on every theme.",
+                    "Google profile scroll & cleaner White pill",
+                    "Enabled subframe and Shadow DOM scroll tracking so inner drawers like Google's profile menu scroll back up without triggering pull-to-refresh, removed the White-mode pill and drag shadows, and matched Play/+ spacing.",
                 ),
             ),
         ),
         Section(
-            "MEDIA & WEB APPS",
+            "TABS, HISTORY & HOME",
             listOf(
                 Entry(
-                    R.drawable.ic_play,
-                    "MediaSession polyfill & reliable background controls",
-                    "Polyfilled MediaMetadata and navigator.mediaSession at document start so WebView sites like YouTube Music register real track titles, album art, and skip/seek handlers. Keeps the media WebView responsive in the background so Play/Pause/Next always execute.",
+                    R.drawable.ic_tabs,
+                    "Tab preservation, Auto-close & Pill gestures",
+                    "Kept all tabs (including Incognito and when Restore tabs is off) across theme/dark-mode recreate, added Auto-close tabs (Off / 7 / 14 / 30 days), and added a Pill swipe gestures toggle.",
                 ),
                 Entry(
-                    R.drawable.ic_app,
-                    "Web App media, Spotify & User Client fixes",
-                    "Standalone Web Apps now show real album art, keep paused notifications alive, return to the right app on tap, defer notification stop across full-page navigations, include a User Client picker, and open Spotify in mobile mode cleanly.",
+                    R.drawable.ic_history,
+                    "Scoped History Clear, pagination & isolated Space clear",
+                    "History Clear now deletes only active Space/search matches (button shows Filtered), loads older entries as you scroll, and Clear browsing data now clears isolated Space profiles too.",
                 ),
                 Entry(
-                    R.drawable.ic_phone,
-                    "Client Hints, PiP & viewport fixes",
-                    "Stripped WebView from spoofed Sec-CH-UA brands, fixed half-cropped PiP framing, kept wide viewport enabled for mobile presets when Desktop site is off, prevented paused tabs from stealing active media notifications, and stripped tracking params on inline Copy.",
-                ),
-            ),
-        ),
-        Section(
-            "ADBLOCK & FIXES",
-            listOf(
-                Entry(
-                    R.drawable.ic_shield,
-                    "uBO scriptlet compatibility",
-                    "Defined an isolated scriptletGlobals wrapper in cosmetic.js, activating dozens more uBO scriptlets and fixing scroll-lock issues on sites like uswitch.com.",
+                    R.drawable.ic_home,
+                    "Shared Home note/clock & 12/24h format",
+                    "Moved sticky note and clock style into app preferences (migrating existing localStorage values, skipping Incognito saves), and made the Home clock follow the phone's 12/24-hour setting.",
                 ),
             ),
         ),
@@ -104,13 +89,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "UI polish & media fixes", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "Dark-mode, media & pill fixes", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Redesigned Webpage & Home menus, Toggle Squash switches, Hold-to-confirm, Downloads Grid/Row + multi-select, MediaSession polyfill with real album art and background controls, and Spotify/User Client/uBO scriptlet fixes.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
+            Kit.text(act, "Fixed forced dark websites on Light-mode phones, kept music playing when opening new tabs with a symmetric side media button, fixed Google profile drawer scroll, removed White-mode pill shadows, and added scoped History Clear, pagination, Auto-close tabs, and Pill swipe gestures.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },
