@@ -332,10 +332,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
         val fresh = Prefs.homeOnStart && (savedInstanceState == null || (newProcess && !fromRecents))
         restoreTabs(select = !fresh)
-        // A link is opened once. When Android re-creates Orion (after an update, or from recent
-        // apps) it hands back the intent that first started it; opening that again would bring an
-        // old link back every time.
-        val handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent, coldStart = true) else false
+        // A link is opened once. When Android re-creates OSIRIS (rotation, theme change, or from
+        // recent apps) savedInstanceState != null or fromRecents is set, so we skip re-opening it.
+        // A fresh cold start with an external link should open it even if it matches the last one.
+        val handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent) else false
         if (!handled) {
             if (fresh) spaceTabs().lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
             else if (spaceTabs().isEmpty()) openTab(HOME_URL, parent = null)
@@ -3783,7 +3783,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
      * this task (after an update or after Orion was cleared from memory); that link was already
      * opened once, so it isn't opened again.
      */
-    private fun handleIntent(intent: Intent?, coldStart: Boolean = false): Boolean {
+    private fun handleIntent(intent: Intent?): Boolean {
         intent ?: return false
         if (intent.action == Updater.ACTION_UPDATE) {
             intent.action = null
@@ -3835,8 +3835,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             else -> null
         } ?: return false
         intent.action = null
-        if (coldStart && target == Prefs.lastLink) return false
-        Prefs.lastLink = target
         island.rest()
         if (wallet.showing) wallet.dismiss()
         if (app.ember.browser.ext.ExtMeta.isUserScriptUrl(target)) {
