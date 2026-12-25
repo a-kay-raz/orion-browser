@@ -391,7 +391,10 @@ object ExtMeta {
         if (originStr == "null" || (!originStr.startsWith("http://", ignoreCase = true) && !originStr.startsWith("https://", ignoreCase = true))) {
             return false
         }
-        if (ownVirtualOrigin != null && originStr.equals(ownVirtualOrigin, ignoreCase = true)) {
+        // Own extension page: same origin, not string-equal — the WebView
+        // may report the origin with a trailing slash or explicit port,
+        // and an exact match then refused every popup/background RPC.
+        if (ownVirtualOrigin != null && sameOrigin(originStr, ownVirtualOrigin)) {
             return true
         }
         // SPA route change: the content script was injected legitimately and

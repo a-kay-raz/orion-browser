@@ -216,6 +216,7 @@ object Extensions {
         val remaining: java.util.concurrent.atomic.AtomicInteger,
         val done: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
         val anyListener: java.util.concurrent.atomic.AtomicBoolean = java.util.concurrent.atomic.AtomicBoolean(false),
+        val senderCtx: String? = null,
     )
 
     private data class WxPortEntry(
@@ -304,6 +305,14 @@ object Extensions {
     @Volatile private var tts: TextToSpeech? = null
     @Volatile private var ttsReady = false
     private val ttsPending = java.util.concurrent.CopyOnWriteArrayList<() -> Unit>()
+
+    /** Breadcrumb into the extension detail sheet's Runtime errors list. */
+    fun recordRuntimeError(extId: String, msg: String) {
+        val clean = msg.trim().take(140)
+        if (clean.isEmpty()) return
+        val set = runtimeErrors.getOrPut(extId) { LinkedHashSet() }
+        synchronized(set) { if (set.size < 8) set += clean }
+    }
 
     fun runtimeReport(extId: String): Pair<List<String>, List<String>> {
         val apis = runtimeMissingApis[extId]?.let { synchronized(it) { it.toList() } } ?: emptyList()
@@ -4397,10 +4406,15 @@ object Extensions {
                             ExtMeta.canRouteRuntimeMessage(tabId, incognito, it.tabId, it.incognito, ext.row.incognito)
                     }.map { it.proxy }
                     if (targets.isEmpty()) {
+                        // A popup whose background never came up renders
+                        // blank with no other trace: leave a breadcrumb.
+                        if (existingLp?.ctx in setOf("popup", "options", "sidepanel")) {
+                            recordRuntimeError(ext.row.id, "Popup message: background not reachable (no receiving end)")
+                        }
                         replyErr(replyProxy, callId, "Could not establish connection. Receiving end does not exist.")
                     } else {
                         val msgId = "${ext.row.id}:${randomHex(12)}"
-                        val pending = PendingWxMsg(ext.row.id, replyProxy, callId, targets, java.util.concurrent.atomic.AtomicInteger(targets.size))
+                        val pending = PendingWxMsg(ext.row.id, replyProxy, callId, targets, java.util.concurrent.atomic.AtomicInteger(targets.size), senderCtx = existingLp?.ctx)
                         wxPendingMsgs[msgId] = pending
                         val senderObj = senderJson(
                             ext, tabId, incognito,
@@ -4415,7 +4429,12 @@ object Extensions {
                         // Safety timeout so callers never hang if a listener fails to call sendResponse
                         main.postDelayed({
                             val p = wxPendingMsgs.remove(msgId)
-                            if (p != null && p.done.compareAndSet(false, true)) replyOkAny(p.senderProxy, p.callId, null)
+                            if (p != null && p.done.compareAndSet(false, true)) {
+                                if (p.senderCtx in setOf("popup", "options", "sidepanel")) {
+                                    recordRuntimeError(ext.row.id, "Popup message: background did not reply in 10s")
+                                }
+                                replyOkAny(p.senderProxy, p.callId, null)
+                            }
                         }, 10_000L)
                     }
                 }
@@ -4450,10 +4469,15 @@ object Extensions {
                         wxPendingMsgs.remove(msgId, p)
                         if (p.done.compareAndSet(false, true)) {
                             if (p.anyListener.get()) replyOkAny(p.senderProxy, p.callId, null)
-                            else replyErr(
+                            else {
+                                if (p.senderCtx in setOf("popup", "options", "sidepanel")) {
+                                    recordRuntimeError(ext.row.id, "Popup message: background has no message listener")
+                                }
+                                replyErr(
                                 p.senderProxy, p.callId,
                                 "Could not establish connection. Receiving end does not exist.",
-                            )
+                                )
+                            }
                         }
                     }
                 }
@@ -5130,11 +5154,7 @@ object Extensions {
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
             "wx.compat.error" -> if (ext.kind == "webext") {
-                val msg = args.optString("message", "").trim().take(140)
-                if (msg.isNotEmpty()) {
-                    val set = runtimeErrors.getOrPut(ext.row.id) { LinkedHashSet() }
-                    synchronized(set) { if (set.size < 5) set += msg }
-                }
+                recordRuntimeError(ext.row.id, args.optString("message", ""))
                 replyOk(replyProxy, callId, JSONObject().put("ok", true))
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 

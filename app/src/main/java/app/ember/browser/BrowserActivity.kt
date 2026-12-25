@@ -4780,7 +4780,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.flash(ext.row.name)
             return
         }
-        app.ember.browser.ext.WebExtBgHost.ensureStarted(ext)
+        // User tap: revive a crash-capped background too, else the popup
+        // opens blank forever (its data message has nowhere to go).
+        app.ember.browser.ext.WebExtBgHost.ensureStarted(ext, force = true)
         island.rest()
 
         val popupTabId = app.ember.browser.ext.ExtMeta.nextPopupTabId()
@@ -4923,6 +4925,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         w.webViewClient = object : WebViewClient() {
             override fun shouldInterceptRequest(view: WebView, req: WebResourceRequest): WebResourceResponse? =
                 app.ember.browser.ext.Extensions.intercept(req, incog, ownerExtId = ext.row.id)
+
+            // A popup page that fails to load is a blank sheet with no
+            // other trace: breadcrumb it into the detail error log.
+            override fun onReceivedError(view: WebView, req: WebResourceRequest, err: android.webkit.WebResourceError) {
+                if (req.isForMainFrame) {
+                    app.ember.browser.ext.Extensions.recordRuntimeError(
+                        ext.row.id, "Popup page load failed: ${err.description} (${req.url?.path})",
+                    )
+                }
+            }
+
+            override fun onReceivedHttpError(view: WebView, req: WebResourceRequest, resp: WebResourceResponse) {
+                if (req.isForMainFrame && resp.statusCode >= 400) {
+                    app.ember.browser.ext.Extensions.recordRuntimeError(
+                        ext.row.id, "Popup page load failed: HTTP ${resp.statusCode} (${req.url?.path})",
+                    )
+                }
+            }
 
             override fun shouldOverrideUrlLoading(view: WebView, req: WebResourceRequest): Boolean {
                 val u = req.url?.toString() ?: return false

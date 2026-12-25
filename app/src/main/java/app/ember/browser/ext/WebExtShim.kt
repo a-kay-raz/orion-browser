@@ -2858,7 +2858,13 @@ object WebExtShim {
       _errSeen.add(s);
       _rpc('wx.compat.error', { message: s }).catch(() => {});
     };
-    globalThis.addEventListener('error', e => _reportErr(e && (e.message || (e.error && e.error.message))));
+    globalThis.addEventListener('error', e => {
+      // Module/script load failures carry no message: name the file so a
+      // blank popup/background is diagnosable from the error log alone.
+      const file = e && e.filename ? String(e.filename).split('/').pop() : '';
+      const msg = (e && (e.message || (e.error && e.error.message))) || (file ? 'Script failed to load: ' + file : '');
+      _reportErr(file && msg && !String(msg).includes(file) ? msg + ' (' + file + (e.lineno ? ':' + e.lineno : '') + ')' : msg);
+    });
     globalThis.addEventListener('unhandledrejection', e => _reportErr(e && e.reason && (e.reason.message || e.reason)));
   }
   """ else ""}
