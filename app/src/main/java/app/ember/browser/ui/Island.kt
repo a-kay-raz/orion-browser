@@ -161,6 +161,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             background = bg
             clipToOutline = true
             elevation = c.dp(8f)
+            if (Build.VERSION.SDK_INT >= 28 && Palette.light) {
+                outlineAmbientShadowColor = Color.TRANSPARENT
+                outlineSpotShadowColor = Color.TRANSPARENT
+            }
         }
 
         override fun onDetachedFromWindow() {
@@ -342,6 +346,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val shToggle = pillButton("Turn off here", false)
     private val shUpdate = pillButton("Update lists", true)
 
+    private fun clearLightShadow(v: View) {
+        if (Build.VERSION.SDK_INT >= 28 && Palette.light) {
+            v.outlineAmbientShadowColor = Color.TRANSPARENT
+            v.outlineSpotShadowColor = Color.TRANSPARENT
+        }
+    }
+
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER
@@ -350,6 +361,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addView(brL, LayoutParams(dpi(7f), dpi(24f)).apply { marginEnd = dpi(5f) })
         mediaBtn.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }
         mediaBtn.elevation = dp(8f)
+        clearLightShadow(mediaBtn)
         mediaBtn.addView(mediaBtnThumb, FrameLayout.LayoutParams(dpi(PILL_H - 8f), dpi(PILL_H - 8f), Gravity.CENTER))
         mediaBtn.addView(mediaBtnScrim, FrameLayout.LayoutParams(dpi(PILL_H - 8f), dpi(PILL_H - 8f), Gravity.CENTER))
         mediaBtn.addView(mediaBtnIcon, FrameLayout.LayoutParams(dpi(16f), dpi(16f), Gravity.CENTER))
@@ -368,12 +380,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
         bubble.contentDescription = "Downloads"
         bubble.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f)
+        clearLightShadow(bubble)
         bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
         bubble.visibility = GONE
         bubble.setOnClickListener { Haptics.tap(it); host.islandDownloadTap() }
         addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
         // just under the pill (elevation 7 < 8), so the drop is born from inside the pill's end
         plus.background = Glass(dp(1f)).apply { setColor(Palette.SOLID); cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f)
+        clearLightShadow(plus)
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
         plus.visibility = INVISIBLE
         plus.addView(plusIcon, FrameLayout.LayoutParams(dpi(18f), dpi(18f), Gravity.CENTER))
