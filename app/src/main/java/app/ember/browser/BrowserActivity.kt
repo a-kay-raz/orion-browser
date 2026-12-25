@@ -4490,6 +4490,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.face.big || island.face == Face.FLASH -> island.rest()
             (t?.screen as? app.ember.browser.ui.ExtStoreScreen)?.goBackIfPossible() == true -> Unit
             (t?.screen as? app.ember.browser.ui.PdfViewer)?.closeSearchIfOpen() == true -> Unit
+            (t?.screen as? app.ember.browser.ui.DownloadsScreen)?.cancelSelectIfActive() == true -> Unit
             t == null || !back(t) -> moveTaskToBack(true)
         }
     }

@@ -416,6 +416,13 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         adapter.notifyDataSetChanged()
     }
 
+    /** Cancel multi-select mode on Back press; returns true if handled. */
+    fun cancelSelectIfActive(): Boolean {
+        if (!selecting) return false
+        exitSelectMode()
+        return true
+    }
+
     private fun exitSelectMode() {
         selecting = false
         selected.clear()
