@@ -251,6 +251,13 @@ object UserClient {
         }
 
         val s = Sheet(act, "User client", sub)
+        val col = Kit.Colors(act)
+        s.add(
+            Kit.text(act, "Safari & Firefox identities can break some Google and YouTube playback.", 12.5f, col.soft, Kit.REGULAR, lines = 2),
+            LinearLayout.LayoutParams(-1, -2).apply {
+                setMargins(act.dp(16f).toInt(), act.dp(2f).toInt(), act.dp(16f).toInt(), act.dp(6f).toInt())
+            },
+        )
         if (cleanHost != null) {
             s.check("Only for $cleanHost", siteOnly) { siteOnly = it }
         }
