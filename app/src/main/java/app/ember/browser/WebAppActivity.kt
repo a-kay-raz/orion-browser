@@ -133,7 +133,8 @@ class WebAppActivity : Activity(), Downloads.Ui {
         val spaces = Spaces.decodeJson(Prefs.spacesJson)
         space = Spaces.findSpace(app.spaceId, spaces)
         profileName = WebViewSetup.profileNameForSpace(space.id, incognito = false, spaces = spaces)
-        tab = Tab(TabIds.next(), app.startUrl, app.name, incognito = false, spaceId = space.id)
+        val initialUrl = WebApps.normalizeStartUrl(app.startUrl)
+        tab = Tab(TabIds.next(), initialUrl, app.name, incognito = false, spaceId = space.id)
 
         EmberApp.applyTheme(this)
         PageScripts.load(this)
@@ -153,8 +154,8 @@ class WebAppActivity : Activity(), Downloads.Ui {
         webHost.addView(w, FrameLayout.LayoutParams(-1, -1))
         applyDesktop(tab, Prefs.isDesktopFor(tab.host), tab.host)
         updateCacheMode(w)
-        w.loadUrl(app.startUrl)
-        updateScopeChrome(app.startUrl)
+        w.loadUrl(initialUrl)
+        updateScopeChrome(initialUrl)
         scheduleChipFade()
         main.postDelayed(splashTimeout, 1800L)
     }
@@ -240,7 +241,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
                 ellipsize = android.text.TextUtils.TruncateAt.END
             }
             addView(outOfScopeDomain, LinearLayout.LayoutParams(0, -2, 1f))
-            addView(chipBtn("App", col) { Haptics.tap(it); mainWeb?.loadUrl(app.startUrl) },
+            addView(chipBtn("App", col) { Haptics.tap(it); mainWeb?.loadUrl(WebApps.normalizeStartUrl(app.startUrl)) },
                 LinearLayout.LayoutParams(-2, dp(32)).apply { marginStart = dp(6) })
             addView(chipBtn("OSIRIS", col) { Haptics.tap(it); openInOsiris(mainWeb?.url ?: app.startUrl) },
                 LinearLayout.LayoutParams(-2, dp(32)).apply { marginStart = dp(6) })
@@ -795,10 +796,15 @@ class WebAppActivity : Activity(), Downloads.Ui {
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {
             if (customView != null) { callback.onCustomViewHidden(); return }
             customView = view; customCallback = callback
+            fullscreen.removeAllViews()
             fullscreen.addView(view, FrameLayout.LayoutParams(-1, -1))
             fullscreen.visibility = View.VISIBLE
             menuChip.visibility = View.GONE
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            requestedOrientation = if (t.videoH > t.videoW && t.videoW > 0) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
         }
 
         override fun onHideCustomView() = exitFullscreen()
@@ -882,9 +888,12 @@ class WebAppActivity : Activity(), Downloads.Ui {
     // ---- Lightweight JS bridges ----
 
     private inner class AppMediaBridge {
-        @JavascriptInterface fun state(playing: Boolean, title: String?, artist: String?, w: Int, h: Int) = runOnUiThread {
+        @JavascriptInterface fun bg(): Boolean = Prefs.mediaPopup
+        @JavascriptInterface fun video(w: Int, h: Int) { tab.videoW = w; tab.videoH = h }
+        @JavascriptInterface fun state(playing: Boolean, title: String) = runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
             mediaPlaying = playing
-            mediaTitle = title?.takeIf { it.isNotBlank() } ?: app.name
+            mediaTitle = title.takeIf { it.isNotBlank() } ?: app.name
             if (playing) {
                 MediaService.update(
                     c = this@WebAppActivity,
@@ -903,16 +912,19 @@ class WebAppActivity : Activity(), Downloads.Ui {
                 MediaService.stop(this@WebAppActivity, owner = this@WebAppActivity)
             }
         }
-        @JavascriptInterface fun progress(posMs: Long, durMs: Long, rate: Float) = runOnUiThread {
-            mediaPosMs = posMs; mediaDurMs = durMs; mediaRate = rate
-            if (mediaPlaying) MediaService.updateProgress(this@WebAppActivity, posMs, durMs, rate, owner = this@WebAppActivity)
+        @JavascriptInterface fun progress(posMs: Long, durMs: Long, rate: Double) = runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            mediaPosMs = posMs.coerceAtLeast(0L)
+            mediaDurMs = durMs.coerceAtLeast(0L)
+            mediaRate = if (rate.isFinite() && rate > 0.0) rate.toFloat() else 1f
+            if (mediaPlaying) MediaService.updateProgress(this@WebAppActivity, mediaPosMs, mediaDurMs, mediaRate, owner = this@WebAppActivity)
         }
-        @JavascriptInterface fun art(url: String?) {}
+        @JavascriptInterface fun art(url: String) {}
     }
 
     private inner class AppScrollBridge(private val t: Tab) {
-        @JavascriptInterface fun atTop(top: Boolean) { t.atTop = top }
-        @JavascriptInterface fun bottomBar(color: String?, height: Int) {}
+        @JavascriptInterface fun top(b: Boolean) { t.atTop = b }
+        @JavascriptInterface fun barColor(css: String) {}
     }
 
     private inner class AppFocusBridge {
@@ -942,6 +954,13 @@ class WebAppActivity : Activity(), Downloads.Ui {
             host?.let { Prefs.setDesktopFor(it, on) }
             applyDesktop(tab, on, host)
             mainWeb?.reload()
+        }
+        val clientPreset = UserClient.Preset.fromId(Prefs.userClientFor(host) ?: Prefs.userClientId)
+        s.option("User client", clientPreset.label, if (clientPreset.isDesktop) R.drawable.ic_desktop else R.drawable.ic_phone) {
+            UserClient.openPickerSheet(this, host) { _, _ ->
+                applyDesktop(tab, Prefs.isDesktopFor(host), host)
+                mainWeb?.reload()
+            }
         }
         if (Prefs.adblockEnabled && host != null) {
             val disabled = Prefs.isAdblockDisabledFor(host)

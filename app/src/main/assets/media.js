@@ -178,8 +178,8 @@
       popped = v; oldCss = v.style.cssText; hold(true);
       var de = document.documentElement;
       oldRoot = de.style.cssText;
-      de.style.cssText += ';visibility:hidden!important;background:#000!important;overflow:hidden!important';
-      v.style.cssText += ';visibility:visible!important;opacity:1!important;display:block!important;position:fixed!important;left:0!important;top:0!important;width:100vw!important;height:100vh!important;' +
+      de.style.cssText += ';visibility:hidden!important;background:#000!important;overflow:hidden!important;margin:0!important;padding:0!important;transform:none!important';
+      v.style.cssText += ';visibility:visible!important;opacity:1!important;display:block!important;position:fixed!important;left:0!important;top:0!important;right:0!important;bottom:0!important;width:100%!important;height:100%!important;' +
         'min-width:0!important;min-height:0!important;max-width:none!important;max-height:none!important;border:0!important;border-radius:0!important;padding:0!important;' +
         'z-index:2147483647!important;background:#000!important;object-fit:contain!important;transform:none!important;margin:0!important';
       home = [v.parentNode, v.nextSibling];

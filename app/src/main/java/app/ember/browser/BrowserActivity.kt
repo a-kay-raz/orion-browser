@@ -520,30 +520,51 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         return b.build()
     }
 
+    private fun videoAspectRatio(t: Tab?): Rational {
+        val w = t?.videoW ?: 0
+        val h = t?.videoH ?: 0
+        if (w <= 0 || h <= 0) return Rational(16, 9)
+        val r = (w.toFloat() / h).coerceIn(1 / 2.39f, 2.39f)
+        return if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
+    }
+
     override fun onUserLeaveHint() {
         super.onUserLeaveHint()
         if (Build.VERSION.SDK_INT < 26) return
         val km = getSystemService(android.app.KeyguardManager::class.java)
         if (km?.isKeyguardLocked == true) return
+        val t = current
         if (customView != null) {
-            runCatching { enterPictureInPictureMode(buildPipParams(Rational(16, 9))) }
+            runCatching { enterPictureInPictureMode(buildPipParams(videoAspectRatio(t))) }
             return
         }
         // Video tabs pop out into PiP; audio/music sites stay in background with the lock-screen media card.
-        val t = current ?: return
+        if (t == null) return
         if (Prefs.mediaPopup && mediaPlaying && mediaTab === t && !isAudioOnlyTab(t) && t.videoW > 0 && t.videoH > 0) {
-            val r = (t.videoW.toFloat() / t.videoH).coerceIn(1 / 2.39f, 2.39f)
-            val ratio = if (r >= 1f) Rational((r * 1000).toInt(), 1000) else Rational(1000, (1000 / r).toInt())
             t.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](true)", null)
-            runCatching { enterPictureInPictureMode(buildPipParams(ratio)) }
+            runCatching { enterPictureInPictureMode(buildPipParams(videoAspectRatio(t))) }
         }
     }
 
     override fun onPictureInPictureModeChanged(inPip: Boolean, config: android.content.res.Configuration) {
         super.onPictureInPictureModeChanged(inPip, config)
-        if (customView != null) return
-        island.visibility = if (inPip) View.INVISIBLE else View.VISIBLE
-        if (!inPip) current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
+        if (inPip) {
+            barInsetAnim?.cancel()
+            barInsetAnim = null
+            if (::bottomStrip.isInitialized) {
+                bottomStrip.translationY = 0f
+                bottomStrip.visibility = View.GONE
+            }
+            scrim.visibility = View.GONE
+            island.visibility = View.INVISIBLE
+        } else {
+            island.visibility = if (customView != null) View.INVISIBLE else View.VISIBLE
+            if (customView == null) {
+                current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
+            }
+            updateLift()
+        }
+        applyInsets(insetTop, insetBottom, insetNav)
     }
 
     private fun setupInsets() {
@@ -578,6 +599,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun applyInsets(top: Int, bottom: Int, nav: Int, left: Int = insetLeft, right: Int = insetRight) {
         insetTop = top; insetBottom = bottom; insetNav = nav; insetLeft = left; insetRight = right
+        val inPip = Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode
+        if (inPip) {
+            if (swipe.paddingLeft != 0 || swipe.paddingTop != 0 || swipe.paddingRight != 0 || swipe.paddingBottom != 0) {
+                swipe.setPadding(0, 0, 0, 0)
+            }
+            if (::bottomStrip.isInitialized && bottomStrip.visibility != View.GONE) {
+                bottomStrip.translationY = 0f
+                bottomStrip.visibility = View.GONE
+            }
+            return
+        }
         // Avoid resizing the WebView on every IME animation frame; reserve nav + barInsetPx when keyboard is open
         // unless IME is fully closed (island lifts above the keyboard either way).
         val swipeBottom = if (imeOpen) bottom else nav + barInsetPx
@@ -3411,6 +3443,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t.webView === view) t.webView = null
             if (t === peekTab) peek?.leave(0)
             if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
+            if (t === current && customView != null) exitFullscreen()
             if (t === current) { current = null; select(t) }
             return true
         }
@@ -3518,12 +3551,17 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         override fun onShowCustomView(view: View, callback: CustomViewCallback) {
             if (customView != null) { callback.onCustomViewHidden(); return }
             customView = view; customCallback = callback
+            fullscreen.removeAllViews()
             fullscreen.addView(view, FrameLayout.LayoutParams(-1, -1))
             fullscreen.visibility = View.VISIBLE
             island.visibility = View.INVISIBLE
             setSystemBars(false)
             updateLift()
-            requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            requestedOrientation = if (t.videoH > t.videoW && t.videoW > 0) {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+            } else {
+                ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+            }
         }
 
         override fun onHideCustomView() = exitFullscreen()
@@ -3573,6 +3611,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun exitFullscreen() {
         val v = customView ?: return
         fullscreen.removeView(v)
+        fullscreen.removeAllViews()
         fullscreen.visibility = View.GONE
         island.visibility = View.VISIBLE
         customView = null

@@ -195,8 +195,10 @@ object UserClient {
     fun applyToWebView(w: WebView, r: Resolved, defaultMeta: UserAgentMetadata? = null) {
         val s = w.settings
         if (s.userAgentString != r.userAgent) s.userAgentString = r.userAgent
-        s.useWideViewPort = true
-        s.loadWithOverviewMode = true
+        // Keep phone viewport width when Desktop site is OFF so desktop UAs on pages without
+        // a viewport meta tag (e.g. Google Search) don't fall back to a zoomed-out 980px layout.
+        s.useWideViewPort = r.desktopViewport
+        s.loadWithOverviewMode = r.desktopViewport
         w.setInitialScale(0)
         if (WebViewFeature.isFeatureSupported(WebViewFeature.USER_AGENT_METADATA)) {
             runCatching {
@@ -204,11 +206,9 @@ object UserClient {
                     defaultMeta
                 } else {
                     val base = defaultMeta ?: WebSettingsCompat.getUserAgentMetadata(s)
-                    val brands = when (r.preset) {
-                        Preset.MACOS, Preset.IPHONE, Preset.FIREFOX -> emptyList()
-                        Preset.WINDOWS, Preset.LINUX -> base.brandVersionList.filterNot { it.brand.contains("WebView", ignoreCase = true) }
-                        else -> base.brandVersionList
-                    }
+                    // Passing emptyList() makes AndroidX WebKit revert to the raw list including
+                    // "Android WebView". Strip WebView explicitly for every spoofed preset.
+                    val brands = base.brandVersionList.filterNot { it.brand.contains("WebView", ignoreCase = true) }
                     UserAgentMetadata.Builder(base)
                         .setBrandVersionList(brands)
                         .setPlatform(r.platform)
