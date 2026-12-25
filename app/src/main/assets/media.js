@@ -9,6 +9,7 @@
   var bridge = __emberMedia;
   if (!bridge) return;
   var last = null;
+  var waking = 0;
 
   // Background play: only spoof visibility/focus while media is actively playing or popped out.
   // Capture listeners live on `window` so they fire before any `document` listener.
@@ -19,7 +20,7 @@
       var origWHidden = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitHidden');
       var origWVis = Object.getOwnPropertyDescriptor(Document.prototype, 'webkitVisibilityState');
       var origHasFocus = Document.prototype.hasFocus;
-      var activeMedia = function () { return Boolean(popped) || anyPlaying(); };
+      var activeMedia = function () { return Boolean(popped) || anyPlaying() || Date.now() < waking; };
       Object.defineProperty(Document.prototype, 'hidden', { get: function () { return activeMedia() ? false : (origHidden && origHidden.get ? origHidden.get.call(this) : false); }, configurable: true });
       Object.defineProperty(Document.prototype, 'visibilityState', { get: function () { return activeMedia() ? 'visible' : (origVis && origVis.get ? origVis.get.call(this) : 'visible'); }, configurable: true });
       Object.defineProperty(Document.prototype, 'webkitHidden', { get: function () { return activeMedia() ? false : (origWHidden && origWHidden.get ? origWHidden.get.call(this) : false); }, configurable: true });
@@ -306,7 +307,11 @@
       return;
     }
     if (a === 'nexttrack' || a === 'previoustrack') { userPaused = false; allowPauseUntil = Date.now() + 2500; }
-    if (a === 'pause') userPaused = true;
+    if (a === 'pause') { waking = 0; userPaused = true; }
+    if (a === 'play') {
+      userPaused = false;
+      if (arg && bridge.bg && bridge.bg()) { waking = Date.now() + 2500; hold(true); }
+    }
     if (handlers[a]) { try { mine(function () { handlers[a]({ action: a }); }); return; } catch (_) {} }
     var m = activeEl();
     if (!m) return;
@@ -317,7 +322,7 @@
 
   // The video fills the window for the popup (picture-in-picture), and goes back after.
   var popped = null, oldCss = '', oldRoot = '', home = null;
-  function pop(on) {
+  function pop(on, keepHold) {
     if (on) {
       if (popped) return;
       var v = last instanceof HTMLVideoElement ? last : all().filter(function (x) { return x instanceof HTMLVideoElement && !x.paused; })[0];
@@ -334,7 +339,8 @@
       de.appendChild(v);
       if (was) [60, 500].forEach(function (d) { setTimeout(function () { if (popped === v && v.paused) v.play().catch(function () {}); }, d); });
     } else if (popped) {
-      var p = popped; popped = null; hold(false);
+      var p = popped; popped = null;
+      if (!keepHold) hold(false);
       var going = !p.paused;
       if (home && home[0]) home[0].insertBefore(p, home[1] && home[1].parentNode === home[0] ? home[1] : null);
       if (going) [60, 500].forEach(function (d) { setTimeout(function () { if (p.paused) p.play().catch(function () {}); }, d); });

@@ -186,6 +186,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var mediaDurMs = 0L
     private var mediaRate = 1f
     private var mediaNavStop: Runnable? = null
+    private var activityResumed = false
     private var incogDeleteRetried = false
 
     private var customView: View? = null
@@ -402,6 +403,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onResume() {
         super.onResume()
+        activityResumed = true
         holdMedia(false)
         applyFullscreen()
 
@@ -471,6 +473,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun onPause() {
         super.onPause()
+        activityResumed = false
         if (!isChangingConfigurations) holdMedia(true)
         spaceFan.dismiss()
         current?.let { captureThumb(it) }
@@ -591,7 +594,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         } else {
             island.visibility = if (customView != null) View.INVISIBLE else View.VISIBLE
             if (customView == null) {
-                current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false)", null)
+                // Keep background hold alive if PiP was dismissed (×) instead of expanded back into the app.
+                val keepHold = !activityResumed
+                current?.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](false,$keepHold)", null)
             }
             updateLift()
         }
@@ -723,7 +728,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (isDestroyed) return@runOnUiThread
             mediaTab?.webView?.let { w ->
                 wakeMediaView(w)
-                w.evaluateJavascript("window['${k}a']&&window['${k}a']('$action')", null)
+                val bgArg = if (action == "play") ",${!activityResumed}" else ""
+                w.evaluateJavascript("window['${k}a']&&window['${k}a']('$action'$bgArg)", null)
             }
         }
     }
