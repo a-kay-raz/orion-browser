@@ -19,7 +19,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import app.ember.browser.BrowserActivity
+import app.ember.browser.Spaces
 import app.ember.browser.EmberApp
 import app.ember.browser.R
 import app.ember.browser.UserClient
@@ -393,8 +397,33 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             .check("Cache", checked[2]) { checked[2] = it }
             .holdButtons("Cancel", "Hold to clear") {
                 if (checked[0]) Thread { Db.clearHistory() }.start()
-                if (checked[1]) { CookieManager.getInstance().apply { removeAllCookies(null); flush() }; WebStorage.getInstance().deleteAllData() }
+                if (checked[1]) {
+                    CookieManager.getInstance().apply { removeAllCookies(null); flush() }
+                    WebStorage.getInstance().deleteAllData()
+                }
                 if (checked[2]) runCatching { WebView(this).apply { clearCache(true); destroy() } }
+                if ((checked[1] || checked[2]) && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
+                    runCatching {
+                        val store = ProfileStore.getInstance()
+                        val spaceProfiles = store.allProfileNames.filter { it.startsWith(Spaces.SPACE_PROFILE_PREFIX) }
+                        for (name in spaceProfiles) {
+                            val prof = runCatching { store.getProfile(name) }.getOrNull() ?: continue
+                            if (checked[1]) {
+                                runCatching { prof.cookieManager.apply { removeAllCookies(null); flush() } }
+                                runCatching { prof.webStorage.deleteAllData() }
+                            }
+                            if (checked[2]) {
+                                runCatching {
+                                    WebView(this).apply {
+                                        WebViewCompat.setProfile(this, name)
+                                        clearCache(true)
+                                        destroy()
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 toast("Cleared")
             }.show()
     }
