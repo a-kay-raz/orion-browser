@@ -33,7 +33,7 @@ object Changelog {
                 Entry(
                     R.drawable.ic_sparkles,
                     "Toggle Squash & Hold to confirm",
-                    "New high-contrast spring-animated switches across Black, White, Paper, and Incognito, plus danger-red Hold-to-confirm buttons for clearing history/data and removing extensions or web apps.",
+                    "New high-contrast spring-animated switches across Black, White, and Incognito, plus danger-red Hold-to-confirm buttons for clearing history/data and removing extensions or web apps.",
                 ),
                 Entry(
                     R.drawable.ic_download,
