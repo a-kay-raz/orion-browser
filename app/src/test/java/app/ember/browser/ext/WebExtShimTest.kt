@@ -175,8 +175,8 @@ class WebExtShimTest {
         assertTrue(shim.contains("__osirisStreamChunk"))
         assertTrue(shim.contains("publicSuffix: _publicSuffix"))
         assertTrue(shim.contains("getDomain(domain, options, cb)"))
-        assertTrue(shim.contains("isPublicSuffix(domain, options, cb)"))
-        assertTrue(shim.contains("getPublicSuffix(domain, options, cb)"))
+        assertTrue(shim.contains("isKnownSuffix(domain, options, cb)"))
+        assertTrue(shim.contains("getKnownSuffix(domain, options, cb)"))
     }
 
     private fun assertEqualsRegex(expected: String, actual: String) {

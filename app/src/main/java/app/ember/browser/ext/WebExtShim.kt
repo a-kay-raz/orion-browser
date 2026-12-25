@@ -1401,9 +1401,11 @@ object WebExtShim {
     return '{}';
   };
 
-  // Firefox browser.publicSuffix over a compact embedded suffix list (common
-  // multi-part ICANN suffixes + well-known private suffixes, not the full
-  // PSL). Unknown TLDs follow the PSL default rule: last label is the suffix.
+  // browser.publicSuffix (Firefox 153+ / Chrome 153+) over a compact embedded
+  // suffix list (common multi-part ICANN suffixes + well-known private
+  // suffixes, not the full PSL). This API is SYNCHRONOUS: getDomain returns
+  // the registrable domain string (or null) directly, never a Promise —
+  // uBlock Origin calls it inline and treats the result as a string.
   const _pslIcann = new Set((
     'co.uk org.uk me.uk net.uk ac.uk gov.uk nhs.uk police.uk mod.uk sch.uk ' +
     'co.in org.in net.in gov.in ac.in edu.in res.in mil.in firm.in ind.in gen.in nic.in ' +
@@ -1455,42 +1457,100 @@ object WebExtShim {
     if (parts.some(part => !part || /\s|_/.test(part))) return '';
     return h;
   }
-  function _pslSuffix(domain, options) {
-    const host = _pslHost(domain);
-    if (!host) return null;
-    const opts = options || {};
-    const allowIcann = opts.allowIcann !== false;
-    const allowPrivate = opts.allowPrivate !== false;
+  const _pslTlds = new Set((
+    'com net org edu gov mil int io co ai app dev me tv cc info biz name pro ' +
+    'mobi asia tel travel xyz site online top club shop store blog news tech ' +
+    'art audio auto bank bar beer bid bike blue boo box builders business ' +
+    'buzz cafe camera camp capital cards care careers casa cash casino ' +
+    'catering center chat cheap city claims cleaning clinic clothing cloud ' +
+    'codes coffee college community company computer condos construction ' +
+    'consulting contact contractors cooking cool country coupons courses ' +
+    'credit cricket cruises dad dance date dating day deals degree delivery ' +
+    'democrat dental dentist design dev diamonds digital direct directory ' +
+    'discount diy docs dog domains download earth education email energy ' +
+    'engineer engineering enterprises equipment estate events exchange ' +
+    'expert exposed express fail faith family fans farm fashion feedback ' +
+    'finance financial fish fishing fit fitness flights florist flowers ' +
+    'football forsale forum foundation fun fund furniture futbol fyi gallery ' +
+    'games garden gay gifts gives glass global gmbh gold golf graphics ' +
+    'gratis green gripe group guide guitars guru hair haus health healthcare ' +
+    'help hiphop hockey holdings holiday homes horse hospital host hosting ' +
+    'house how icu immo immobilien industries ink institute insure ' +
+    'international investments jewelry jobs kim kitchen land lawyer lease ' +
+    'legal lgbt life lighting limited limo live living llc loan loans lol ' +
+    'love ltd luxe luxury maison management market marketing markets mba ' +
+    'media meet meme men menu mobi moda moe moi mom money monster mortgage ' +
+    'motorcycles movie nagoya name navy network news nexus nfl ngo nhk ninja ' +
+    'now observer okinawa one ong onl online organic page paris partners ' +
+    'parts party pet pharmacy photo photography photos physio pics pictures ' +
+    'pink pizza place plumbing plus poker porn post press pro productions ' +
+    'promo properties property protection pub qpon quebec racing radio ' +
+    'realty recipes red rehab reisen rentals repair report republican ' +
+    'restaurant review reviews rip rocks rodeo rugby run sale salon sarl ' +
+    'school schule science security select services sex sexy shoes shopping ' +
+    'show singles site ski soccer social software solar solutions soy space ' +
+    'storage store stream studio study style sucks supplies supply support ' +
+    'surf surgery systems tattoo tax taxi team tech technology tel tennis ' +
+    'theater theatre tickets tienda tips tires today tokyo tools top tours ' +
+    'town toys trade training travel tube university uno vacations vegas ' +
+    'ventures versicherung vet video villas vin vip vision vodka vote voting ' +
+    'voyage watch web webcam website wedding wiki win wine work works world ' +
+    'wtf xyz yoga zone'
+  ).split(' '));
+  function _pslKnownSuffix(host) {
     const parts = host.split('.');
     for (let n = Math.min(3, parts.length); n >= 2; n--) {
       const cand = parts.slice(parts.length - n).join('.');
-      if ((allowPrivate && _pslPrivate.has(cand)) ||
-          (allowIcann && _pslIcann.has(cand))) return cand;
+      if (_pslPrivate.has(cand) || _pslIcann.has(cand)) return cand;
     }
-    return parts[parts.length - 1];
+    const tld = parts[parts.length - 1];
+    // Two-letter last labels are ccTLDs; common gTLDs are listed above.
+    if (tld.length === 2 || _pslTlds.has(tld)) return tld;
+    return null;
+  }
+  function _pslCb(value, cb) {
+    if (typeof cb === 'function') { try { cb(value); } catch(_) {} }
+    return value;
   }
   const _publicSuffix = {
-    getPublicSuffix(domain, options, cb) {
-      if (typeof options === 'function') { cb = options; options = null; }
-      return _withCb(Promise.resolve(_pslSuffix(domain, options)), cb);
-    },
-    isPublicSuffix(domain, options, cb) {
-      if (typeof options === 'function') { cb = options; options = null; }
-      const host = _pslHost(domain);
-      return _withCb(
-        Promise.resolve(!!host && host === _pslSuffix(domain, options)), cb);
-    },
     getDomain(domain, options, cb) {
       if (typeof options === 'function') { cb = options; options = null; }
-      const host = _pslHost(domain);
-      const suffix = _pslSuffix(domain, options);
-      let out = null;
-      if (host && suffix && host !== suffix) {
-        const rest = host.substring(0, host.length - suffix.length - 1);
-        const label = rest.split('.').pop();
-        if (label) out = label + '.' + suffix;
+      const opts = options || {};
+      const raw = String(domain || '').trim().toLowerCase()
+        .replace(/^[a-z][a-z0-9+.-]*:\/\//, '').split('/')[0].split(':')[0];
+      if (new RegExp('^[0-9]+(\\.[0-9]+){3}' + _D).test(raw)) {
+        return _pslCb(opts.allowIPAddress ? raw : null, cb);
       }
-      return _withCb(Promise.resolve(out), cb);
+      const host = _pslHost(domain);
+      if (!host) return _pslCb(null, cb);
+      let suffix = _pslKnownSuffix(host);
+      if (!suffix) {
+        if (!opts.allowUnknownSuffix) return _pslCb(null, cb);
+        suffix = host.split('.').pop();
+      }
+      if (host === suffix) {
+        return _pslCb(opts.allowPlainSuffix ? host : null, cb);
+      }
+      const rest = host.substring(0, host.length - suffix.length - 1);
+      const label = rest.split('.').pop();
+      return _pslCb(label ? label + '.' + suffix : null, cb);
+    },
+    getKnownSuffix(domain, options, cb) {
+      if (typeof options === 'function') { cb = options; options = null; }
+      const host = _pslHost(domain);
+      return _pslCb(host ? _pslKnownSuffix(host) : null, cb);
+    },
+    isKnownSuffix(domain, options, cb) {
+      if (typeof options === 'function') { cb = options; options = null; }
+      const host = _pslHost(domain);
+      return _pslCb(!!host && host === _pslKnownSuffix(host), cb);
+    },
+    // Pre-standard names, kept as synchronous aliases.
+    getPublicSuffix(domain, options, cb) {
+      return _publicSuffix.getKnownSuffix(domain, options, cb);
+    },
+    isPublicSuffix(domain, options, cb) {
+      return _publicSuffix.isKnownSuffix(domain, options, cb);
     }
   };
 

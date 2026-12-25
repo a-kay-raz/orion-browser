@@ -131,7 +131,10 @@ object ExtCompat {
             "onAuthRequired", "onResponseStarted", "onBeforeRedirect", "onCompleted",
             "onErrorOccurred", "handlerBehaviorChanged", "ResourceType", "filterResponseData",
         ),
-        "publicSuffix" to setOf("getDomain", "isPublicSuffix", "getPublicSuffix"),
+        "publicSuffix" to setOf(
+            "getDomain", "getKnownSuffix", "isKnownSuffix",
+            "isPublicSuffix", "getPublicSuffix",
+        ),
         "declarativeNetRequest" to setOf(
             "updateDynamicRules", "getDynamicRules", "updateSessionRules", "getSessionRules",
             "updateEnabledRulesets", "getEnabledRulesets", "getAvailableStaticRuleCount",
@@ -168,7 +171,8 @@ object ExtCompat {
         // Buffered fetch-proxy path only (GET/HEAD, size-capped), not a true stream.
         "webRequest.filterResponseData",
         // Compact embedded suffix list, not the full Public Suffix List.
-        "publicSuffix.getDomain", "publicSuffix.isPublicSuffix", "publicSuffix.getPublicSuffix",
+        "publicSuffix.getDomain", "publicSuffix.getKnownSuffix",
+        "publicSuffix.isKnownSuffix",
         "identity.getAuthToken", "identity.launchWebAuthFlow", "identity.getProfileUserInfo",
         "offscreen.createDocument", "offscreen.closeDocument", "offscreen.hasDocument",
         "userScripts.register", "userScripts.unregister", "userScripts.update",
