@@ -242,6 +242,7 @@ object UserClient {
     ) {
         val cleanHost = host?.removePrefix("www.")
         val siteOverride = Prefs.userClientFor(host)
+        val globalPreset = Preset.fromId(Prefs.userClientId)
         var siteOnly = host != null
         val activePreset = Preset.fromId(siteOverride ?: Prefs.userClientId)
         val sub = if (cleanHost != null) {
@@ -260,12 +261,18 @@ object UserClient {
         )
         if (cleanHost != null) {
             s.check("Only for $cleanHost", siteOnly) { siteOnly = it }
+            if (siteOverride != null) {
+                s.option("Use global (${globalPreset.shortLabel})", "Clear override for $cleanHost", R.drawable.ic_phone, selected = false) {
+                    Prefs.setUserClientFor(host, null)
+                    Prefs.setCustomUserAgentFor(host, null)
+                    onApplied(true, globalPreset)
+                }
+            }
         }
         Preset.values().forEach { p ->
             val selected = p == activePreset
-            val label = if (p == Preset.DEFAULT && siteOverride != null && siteOnly) "Default (use global)" else p.label
             val icon = if (p.isDesktop) R.drawable.ic_desktop else R.drawable.ic_phone
-            s.option(label, p.summary, icon, selected = selected) {
+            s.option(p.label, p.summary, icon, selected = selected) {
                 if (p == Preset.CUSTOM) {
                     openCustomDialog(act, if (siteOnly) host else null) {
                         onApplied(siteOnly && host != null, Preset.CUSTOM)
@@ -281,13 +288,11 @@ object UserClient {
 
     private fun saveSelection(host: String?, siteOnly: Boolean, p: Preset, customUa: String?) {
         if (siteOnly && host != null) {
-            if (p == Preset.DEFAULT) {
-                Prefs.setUserClientFor(host, null)
-                Prefs.setCustomUserAgentFor(host, null)
-            } else {
-                Prefs.setUserClientFor(host, p.id)
-                if (customUa != null) Prefs.setCustomUserAgentFor(host, customUa)
-            }
+            // Persist explicit "default" override instead of null so picking Osiris (Android Chrome)
+            // for one site actually overrides a non-default global client (e.g. macOS Safari).
+            Prefs.setUserClientFor(host, p.id)
+            if (customUa != null) Prefs.setCustomUserAgentFor(host, customUa)
+            else if (p != Preset.CUSTOM) Prefs.setCustomUserAgentFor(host, null)
         } else {
             Prefs.userClientId = p.id
             if (customUa != null) Prefs.customUserAgent = customUa
