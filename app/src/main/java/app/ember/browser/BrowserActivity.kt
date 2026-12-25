@@ -1193,7 +1193,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 Prefs.useCmd("copy")
                 t?.let {
                     (getSystemService(CLIPBOARD_SERVICE) as android.content.ClipboardManager)
-                        .setPrimaryClip(android.content.ClipData.newPlainText("link", it.url))
+                        .setPrimaryClip(android.content.ClipData.newPlainText("link", UrlUtil.clean(it.url)))
                 }
                 return
             }
