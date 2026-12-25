@@ -4833,6 +4833,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
         w.webChromeClient = object : WebChromeClient() {
+            // Extension pages close themselves with window.close() — uBO's
+            // element picker/zapper tap sends its message then closes the
+            // popup; without this the sheet stayed up and the picker
+            // overlay opened hidden behind it.
+            override fun onCloseWindow(window: WebView) {
+                if (peekExtId == ext.row.id) peek?.leave(0)
+            }
+
             override fun onShowFileChooser(
                 view: WebView,
                 cb: ValueCallback<Array<Uri>>,
