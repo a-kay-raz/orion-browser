@@ -74,7 +74,15 @@ object KyantGlass {
 
     /** A captured region of the page, in screen coordinates. */
     class Sample(val bmp: Bitmap, val scale: Float, val originX: Int, val originY: Int) {
-        /** The part of the sample under [v], or null when it falls outside. */
+        /** The part of the sample under [v], clamped to the sample, or null
+         *  when it misses entirely. Clamping (not rejecting) is what keeps
+         *  the bleed live while the pill grows: scrolling up expands the
+         *  reading-mini pill, so by the time a capture lands the card is
+         *  wider/taller than the strip sampled at mini size and the exact
+         *  region fell outside — every frame was rejected and the bleed
+         *  froze until the settle capture, while scrolling down (shrink)
+         *  always stayed inside and updated live. A clamped crop stretches
+         *  a touch mid-morph; the settle frame lands exact. */
         fun region(v: View): Rect? {
             if (v.width == 0 || v.height == 0) return null
             val loc = IntArray(2); v.getLocationOnScreen(loc)
@@ -82,8 +90,9 @@ object KyantGlass {
             val y = ((loc[1] - originY) * scale).toInt()
             val w = (v.width * scale).toInt().coerceAtLeast(1)
             val h = (v.height * scale).toInt().coerceAtLeast(1)
-            if (x < 0 || y < 0 || x + w > bmp.width || y + h > bmp.height) return null
-            return Rect(x, y, x + w, y + h)
+            val r = Rect(x, y, x + w, y + h)
+            if (!r.intersect(0, 0, bmp.width, bmp.height) || r.width() <= 0 || r.height() <= 0) return null
+            return r
         }
     }
 

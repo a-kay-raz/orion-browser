@@ -1266,14 +1266,22 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.width == 0 || island.height == 0) { cb(null); return }
         val dLoc = IntArray(2); decor.getLocationOnScreen(dLoc)
         val islLoc = IntArray(2); island.getLocationOnScreen(islLoc)
-        val x = islLoc[0] - dLoc[0]
-        var y = islLoc[1] - dLoc[1] - island.height
+        // Headroom for the pill growing back from reading-mini on scroll
+        // up: capture the full decor width (the card widens both ways from
+        // centre) and a strip taller than the island, mapped so the part
+        // just above the island still lands under the pill and the extra
+        // rows sit above it. Without this a capture taken at mini size no
+        // longer covered the expanded card when it landed, so the bleed
+        // froze on scroll up while scroll down (shrink) stayed live.
+        val head = dp(18)
+        val rectH = island.height + head
+        var y = islLoc[1] - dLoc[1] - rectH
         if (y < 0) y = islLoc[1] - dLoc[1] + island.height  // no room above: strip below
-        val rect = Rect(x, y, x + island.width, y + island.height)
+        val rect = Rect(0, y, decor.width, y + rectH)
         if (!rect.intersect(0, 0, decor.width, decor.height) ||
             rect.height() < island.height) { cb(null); return }
         app.ember.browser.ui.KyantGlass.captureWindow(
-            window, rect, 0.5f, islLoc[0], islLoc[1], main, cb)
+            window, rect, 0.5f, dLoc[0], islLoc[1] - head, main, cb)
     }
 
     override fun islandOpenActions() {
