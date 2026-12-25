@@ -896,7 +896,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             page1 = page1,
             page2 = page2,
             showReload = "reload" !in hidden,
-            showShareCopy = "share" !in hidden || "copy" !in hidden,
+            showShareCopy = "share" !in hidden,
             showNewTab = "newtab" !in hidden,
         )
     }
