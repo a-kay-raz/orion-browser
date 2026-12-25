@@ -152,7 +152,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun pickAutoClose() {
         val s = Sheet(act, "Auto-close old tabs", "Pinned tabs and your active tab are always kept")
         for ((days, label) in listOf(0 to "Off", 7 to "After 7 days", 14 to "After 14 days", 30 to "After 30 days")) {
-            s.choice(label, Prefs.autoCloseDays == days) { Prefs.autoCloseDays = days; build() }
+            s.option(label, null, R.drawable.ic_tabs, selected = Prefs.autoCloseDays == days) { Prefs.autoCloseDays = days; build() }
         }
         s.show()
     }

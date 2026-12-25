@@ -355,7 +355,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         mediaBtn.addView(mediaBtnIcon, FrameLayout.LayoutParams(dpi(16f), dpi(16f), Gravity.CENTER))
         mediaBtn.contentDescription = "Play or pause media"
         mediaBtn.visibility = GONE
-        mediaBtn.setOnTouchListener(pressSpring)
+        mediaBtn.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { v.spring(Spring.SCALE_X, 0.9f); v.spring(Spring.SCALE_Y, 0.9f) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f) }
+            }
+            false
+        }
         mediaBtn.setOnClickListener { Haptics.tap(it); host.islandMediaToggle() }
         mediaBtn.setOnLongClickListener { Haptics.long(it); host.islandMediaTap(); true }
         addView(mediaBtn, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginEnd = dpi(6f) })
