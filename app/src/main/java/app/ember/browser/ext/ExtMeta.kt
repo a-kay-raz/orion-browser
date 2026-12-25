@@ -418,11 +418,15 @@ object ExtMeta {
     }
 
     /** Chrome storage quotas: (total bytes, per-item bytes, max items) per area. */
-    fun wxStorageQuota(area: String): Triple<Int, Int, Int> = if (area == "sync") {
-        Triple(102_400, 8_192, 512)
-    } else {
-        Triple(EXT_MAX_TOTAL_BYTES, EXT_MAX_VAL_BYTES, 100_000)
-    }
+    fun wxStorageQuota(area: String, unlimited: Boolean = false): Triple<Int, Int, Int> =
+        when {
+            area == "sync" -> Triple(102_400, 8_192, 512)
+            // unlimitedStorage must actually lift the local cap: uBO's
+            // compiled/selfie cache lives in storage.local and rejecting it
+            // forced a full recompile (long boot window) on every start.
+            unlimited && area == "local" -> Triple(256 * 1024 * 1024, 64 * 1024 * 1024, 100_000)
+            else -> Triple(EXT_MAX_TOTAL_BYTES, EXT_MAX_VAL_BYTES, 100_000)
+        }
 
     fun validateKeyValueQuota(
         key: String,

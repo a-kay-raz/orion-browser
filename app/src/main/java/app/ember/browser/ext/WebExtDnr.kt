@@ -77,11 +77,10 @@ object WebExtDnr {
                 }
             }
         }
-        /** Always-bucket first (no copy), then host buckets deduped by identity.
-         *  Copying the always bucket into a LinkedHashSet per request was the
-         *  hot spot with uBO Lite-scale rulesets (tens of thousands of rules). */
+        /** Host buckets first, always-bucket last: the evaluation budget must
+         *  never expire inside thousands of generic rules before reaching the
+         *  specific ||host block rule. Buckets deduped by identity. */
         fun forEachCandidate(reqHost: String, initHost: String?, fn: (Rule) -> Boolean) {
-            for (r in always) if (!fn(r)) return
             val seen = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Rule, Boolean>())
             var h: String? = reqHost
             while (h != null) {
@@ -99,6 +98,7 @@ object WebExtDnr {
                 val dot = i.indexOf('.')
                 i = if (dot < 0) null else i.substring(dot + 1).takeIf { it.isNotEmpty() }
             }
+            for (r in always) if (!fn(r)) return
         }
     }
 

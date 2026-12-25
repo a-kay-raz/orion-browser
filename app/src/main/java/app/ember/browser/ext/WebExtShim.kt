@@ -1170,12 +1170,14 @@ object WebExtShim {
   // globalThis.__osirisWebRequest(stage, detailsJsonString) synchronously and expects a
   // JSON string back: {cancel, redirectUrl, requestHeaders, responseHeaders, authCredentials}.
   const _wrStages = {};
+  const _wrEverRegistered = {};
   function _wrEvent(stage) {
     const entries = [];
     _wrStages[stage] = entries;
     return {
       addListener(fn, filter, extraInfoSpec) {
         if (typeof fn !== 'function') return;
+        _wrEverRegistered[stage] = true;
         entries.push({ fn, filter: filter || {}, extraInfoSpec: extraInfoSpec || [] });
         _rpc('wx.webRequest.register', {
           stage, filter: filter || {}, extraInfoSpec: extraInfoSpec || []
@@ -1227,6 +1229,12 @@ object WebExtShim {
         ? JSON.parse(detailsJsonString) : (detailsJsonString || {});
     } catch (_) { details = {}; }
     const entries = _wrStages[stage] || [];
+    // Host has a registration for this stage but this background instance
+    // has not registered yet (still booting): tell the host to wait, not
+    // silently allow. Once registered (even if later removed) this stops.
+    if (!entries.length && !_wrEverRegistered[stage]) {
+      return JSON.stringify({ __notReady: true });
+    }
     const out = {};
     const promises = [];
     const ctx = { stage, requestId: String(details.requestId || ''), out };
@@ -1236,7 +1244,11 @@ object WebExtShim {
       for (const e of entries) {
         if (!_wrMatches(e.filter, details)) continue;
         let r;
-        try { r = e.fn(details); } catch (_) { continue; }
+        try { r = e.fn(details); } catch (err) {
+          try { console.error('[orion-wx] webRequest listener: ' +
+            String(err && err.message || err)); } catch (_) {}
+          continue;
+        }
         if (r && typeof r.then === 'function') {
           promises.push(Promise.resolve(r).then(v => _wrMerge(out, v), () => {}));
         } else {
@@ -1334,8 +1346,8 @@ object WebExtShim {
     const id = String(requestId);
     const ctx = (_wrCurrentCtx && _wrCurrentCtx.requestId === id)
       ? _wrCurrentCtx : _wrPendingCtx.get(id);
-    if (!ctx || ctx.stage !== 'onBeforeRequest') {
-      throw new Error('filterResponseData must be called from an onBeforeRequest listener');
+    if (!ctx || (ctx.stage !== 'onBeforeRequest' && ctx.stage !== 'onHeadersReceived')) {
+      throw new Error('filterResponseData must be called from a blocking webRequest listener');
     }
     let f = _streamFilters.get(id);
     if (!f) {
@@ -1581,6 +1593,29 @@ object WebExtShim {
     onActionIgnored: _makeEvent()
   };
 
+  // Mirrors the host DNR compiler's safety rule so isRegexSupported never
+  // promises a regex the host will drop (which used to reject whole batches).
+  function _hasNestedQuantifier(pattern) {
+    let inClass = false, escaped = false, curHasQuant = false;
+    const stack = [];
+    for (let i = 0; i < pattern.length; i++) {
+      const ch = pattern[i];
+      if (escaped) { escaped = false; continue; }
+      if (ch === '\\') { escaped = true; continue; }
+      if (inClass) { if (ch === ']') inClass = false; continue; }
+      if (ch === '[') inClass = true;
+      else if (ch === '(') { stack.push(curHasQuant); curHasQuant = false; }
+      else if (ch === ')') {
+        const inner = curHasQuant;
+        curHasQuant = stack.length ? stack.pop() : false;
+        const next = pattern[i + 1];
+        if (inner && (next === '*' || next === '+' || next === '{')) return true;
+        if (inner) curHasQuant = true;
+      }
+      else if (ch === '*' || ch === '+' || ch === '{') curHasQuant = true;
+    }
+    return false;
+  }
   const _dnr = {
     MAX_NUMBER_OF_STATIC_RULESETS: 100,
     MAX_NUMBER_OF_ENABLED_STATIC_RULESETS: 50,
@@ -1628,10 +1663,17 @@ object WebExtShim {
     isRegexSupported(opts, cb) {
       const rx = opts && opts.regex;
       let ok = typeof rx === 'string' && rx.length <= 512;
-      if (ok) { try { new RegExp(rx); } catch (_) { ok = false; } }
-      return _withCb(Promise.resolve({ isSupported: ok }), cb);
+      let reason = ok ? undefined : 'syntaxError';
+      if (ok && _hasNestedQuantifier(rx)) { ok = false; reason = 'syntaxError'; }
+      if (ok) { try { new RegExp(rx); } catch (_) { ok = false; reason = 'syntaxError'; } }
+      const out = { isSupported: ok };
+      if (!ok) out.reason = reason;
+      return _withCb(Promise.resolve(out), cb);
     },
-    setExtensionActionOptions(opts, cb) { return _withCb(Promise.resolve(), cb); },
+    setExtensionActionOptions(opts, cb) {
+      return _withCb(_rpc('wx.dnr.setExtensionActionOptions', opts || {})
+        .then(() => undefined), cb);
+    },
     testMatchOutcome(request, options, cb) {
       if (typeof options === 'function') cb = options;
       return _withCb(_rpc('wx.dnr.testMatchOutcome', { request: request || {} }), cb);
@@ -2500,6 +2542,32 @@ object WebExtShim {
     sidePanel: _sidePanel,
     offscreen: _offscreen,
     userScripts: _userScripts,
+    contentScripts: {
+      register(options) {
+        const o = options || {};
+        const id = 'ffcs-' + Math.random().toString(36).slice(2, 10);
+        const files = a => (Array.isArray(a) ? a : [])
+          .map(x => x && x.file).filter(Boolean);
+        const inline = (Array.isArray(o.js) ? o.js : [])
+          .map(x => x && x.code).filter(Boolean).join('\n;\n');
+        const script = {
+          id,
+          matches: o.matches || ['<all_urls>'],
+          excludeMatches: o.excludeMatches || [],
+          js: files(o.js), css: files(o.css),
+          inlineCode: inline,
+          runAt: o.runAt || 'document_idle',
+          allFrames: !!o.allFrames,
+          persistAcrossSessions: false
+        };
+        return _rpc('wx.scripting.register', { scripts: [script] }).then(() => ({
+          unregister() {
+            return _rpc('wx.scripting.unregister', { ids: [id] })
+              .then(() => undefined);
+          }
+        }));
+      }
+    },
     extension: _extension,
     fontSettings: _fontSettings,
     debugger: _debugger,
@@ -2598,8 +2666,9 @@ object WebExtShim {
       ev.addListener = (fn) => { add(fn); _reportWake(); };
       ev.removeListener = (fn) => { rem(fn); _reportWake(); };
     }
-    // Learn the empty set too, after module imports have had time to run.
-    setTimeout(_reportWake, 5000);
+    // No timed report: a set captured before module imports register their
+    // listeners would persist as authoritative and the sleeping background
+    // would never wake for the missing events. addListener reports only.
   }
 
   _B.onmessage = function(ev) {

@@ -66,6 +66,7 @@ object ExtCompat {
         "alarms" to setOf("create", "get", "getAll", "clear", "clearAll", "onAlarm"),
         "permissions" to setOf("contains", "getAll", "request", "remove", "onAdded", "onRemoved"),
         "commands" to setOf("getAll", "onCommand"),
+        "contentScripts" to setOf("register"),
         "contextMenus" to setOf("create", "update", "remove", "removeAll", "onClicked"),
         "fontSettings" to setOf(
             "getFontList", "getFont", "setFont", "clearFont", "getDefaultFontSize",
@@ -139,7 +140,7 @@ object ExtCompat {
             "updateDynamicRules", "getDynamicRules", "updateSessionRules", "getSessionRules",
             "updateEnabledRulesets", "getEnabledRulesets", "getAvailableStaticRuleCount",
             "getDisabledRuleIds", "updateStaticRules", "testMatchOutcome", "getMatchedRules",
-            "setExtensionActionOptions", "onRuleMatchedDebug",
+            "setExtensionActionOptions", "onRuleMatchedDebug", "isRegexSupported",
         ),
         "webNavigation" to setOf(
             "getFrame", "getAllFrames", "onBeforeNavigate", "onCommitted", "onDOMContentLoaded",

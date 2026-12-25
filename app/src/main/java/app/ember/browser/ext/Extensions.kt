@@ -292,6 +292,14 @@ object Extensions {
     private val wxWebRequestRegs = ConcurrentHashMap<String, ConcurrentHashMap<String, JSONArray>>()
     /** Blocking-webRequest circuit breaker: extId -> (consecutive timeouts, skip-until ms). */
     private val wxWrTimeouts = ConcurrentHashMap<String, Pair<Int, Long>>()
+    /** DNR action-count badge (setExtensionActionOptions): extId -> enabled,
+     *  and per-tab match counts. uBO Lite never calls setBadgeText; without
+     *  this its badge is always empty and blocking looks dead. */
+    private val dnrBadgeEnabled = ConcurrentHashMap.newKeySet<String>()
+    private val dnrBadgeCounts = ConcurrentHashMap<Pair<String, Long>, Int>()
+    /** Last time interceptWebRequest waited for a booting background's
+     *  listener registration (per extension), so the wait is once per window. */
+    private val wxWrWaitedAt = ConcurrentHashMap<String, Long>()
     private val wxContextMenuCache = ConcurrentHashMap<String, JSONArray>()
     private val wxRequestSeq = AtomicLong(0)
     /** DNR allowAllRequests winners: "tabId|pageHost" -> skip built-in adblock for subresources. */
@@ -329,8 +337,14 @@ object Extensions {
         return state.optJSONObject("global")?.takeIf { it.has(kind) }?.optString(kind)
     }
 
-    fun actionBadge(extId: String, tabId: Long = -1L): String =
-        actionSlotValue(extId, tabId, "badgeText") ?: wxActionBadges[extId].orEmpty()
+    fun actionBadge(extId: String, tabId: Long = -1L): String {
+        val explicit = actionSlotValue(extId, tabId, "badgeText")
+            ?: wxActionBadges[extId].orEmpty()
+        if (explicit.isNotEmpty() || extId !in dnrBadgeEnabled) return explicit
+        val count = if (tabId > 0L) dnrBadgeCounts[extId to tabId] ?: 0
+            else dnrBadgeCounts.entries.filter { it.key.first == extId }.sumOf { it.value }
+        return if (count > 0) count.toString() else ""
+    }
 
     fun actionTitle(extId: String, fallback: String, tabId: Long = -1L): String =
         actionSlotValue(extId, tabId, "title")?.takeIf(String::isNotBlank)
@@ -732,7 +746,14 @@ object Extensions {
             try {
                 do {
                     dnrRefreshAgain.set(false)
-                    runCatching { refreshDnrRulesNow() }
+                    runCatching { refreshDnrRulesNow() }.onFailure { err ->
+                        // Silent index failure = DNR blocking dead with no clue.
+                        loadedList.filter { it.kind == "webext" }.forEach {
+                            recordRuntimeError(it.row.id,
+                                "DNR rules failed to load: " + (err.message ?: "error"))
+                        }
+                        runCatching { Thread.sleep(500L); refreshDnrRulesNow() }
+                    }
                 } while (dnrRefreshAgain.get())
             } finally {
                 dnrRefreshPending.set(false)
@@ -777,6 +798,7 @@ object Extensions {
 
     private fun recordDnrMatch(extId: String, ruleId: Int, rulesetId: String, tabId: Long) {
         val ext = byId[extId] ?: return
+        if (tabId > 0L) dnrBadgeCounts.merge(extId to tabId, 1, Int::plus)
         val perms = ext.webExt?.permissions.orEmpty()
         if ("declarativeNetRequestFeedback" !in perms) return
         // onRuleMatchedDebug: only delivered/woken for a known listener
@@ -1119,21 +1141,26 @@ object Extensions {
             ?.filter { it.tabId < 0L && (!it.incognito || ext.row.incognito) }
             ?.map { it.proxy }.orEmpty()
         val msg = payload.toString()
+        val bgAlive = proxies[ext.row.id]?.values
+            ?.any { it.tabId == ExtMeta.BG_HOST_TAB_ID } == true
         if (targets.isNotEmpty()) {
-            if (proxies[ext.row.id]?.values?.any { it.tabId == ExtMeta.BG_HOST_TAB_ID } == true) {
-                WebExtBgHost.touch(ext.row.id)
-            }
+            if (bgAlive) WebExtBgHost.touch(ext.row.id)
             main.post { targets.forEach { runCatching { it.postMessage(msg) } } }
-            return
+            if (bgAlive) return
+            // Only popup/options alive: still queue + wake the background
+            // below, or tab events never reach it while a popup is open.
         }
         // Sleeping background: Chrome wakes the worker for events it listens
         // to. Queue the push (order kept) and wake; the queue flushes on the
         // background's hello, and the shim buffers until listeners register.
         if (ext.kind != "webext" || ext.webExt?.background == null || !running(ext)) return
         val push = payload.optString("push")
-        val interests = wakeInterests[ext.row.id] ?: run {
+        val interests = wakeInterests[ext.row.id]?.takeIf { it.isNotEmpty() } ?: run {
             val arr = readWxState(ext.row.id).optJSONArray("wakeEvents")
-            if (arr == null) null else (0 until arr.length()).map { arr.optString(it) }.toSet()
+            // An empty persisted set is a capture from before listeners
+            // registered, not proof of no interest: treat as unknown.
+            if (arr == null || arr.length() == 0) null
+            else (0 until arr.length()).map { arr.optString(it) }.toSet()
                 .also { wakeInterests[ext.row.id] = it }
         }
         // DNR matched-debug fires per request: only a known listener wakes for it.
@@ -1564,13 +1591,29 @@ object Extensions {
      */
     private fun evalWebRequestBlocking(ext: LoadedExt, stage: String, details: JSONObject): JSONObject? {
         val js = "__osirisWebRequest(${JSONObject.quote(stage)}, ${JSONObject.quote(details.toString())})"
-        val deadline = System.currentTimeMillis() + 700L
+        // A booting background (cold start, wake after sleep/crash) needs
+        // seconds to import its module graph and register listeners; the old
+        // flat 700 ms deadline fail-opened every first-load request and the
+        // circuit breaker then skipped blocking for 30 s more. Ready
+        // backgrounds keep a tight deadline so pages never crawl.
+        val bgWasRunning = WebExtBgHost.isRunning(ext.row.id)
+        val deadline = System.currentTimeMillis() + if (bgWasRunning) 900L else 4_000L
         var woke = false
         while (true) {
             val jsonText = evalBgSync(ext, js, deadline)
             if (jsonText != null) {
-                wxWrTimeouts.remove(ext.row.id)
                 val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
+                if (obj.optBoolean("__notReady", false)) {
+                    // Background instance up but listeners not registered yet.
+                    if (System.currentTimeMillis() >= deadline) {
+                        recordRuntimeError(ext.row.id,
+                            "webRequest listener not ready in time; request allowed")
+                        return null
+                    }
+                    Thread.sleep(50L)
+                    continue
+                }
+                wxWrTimeouts.remove(ext.row.id)
                 val token = obj.optString("__pending").takeIf(String::isNotEmpty) ?: return obj
                 while (System.currentTimeMillis() < deadline) {
                     Thread.sleep(25L)
@@ -1582,11 +1625,17 @@ object Extensions {
                         return runCatching { JSONObject(polled) }.getOrNull()
                     }
                 }
-                noteWrTimeout(ext.row.id)
+                if (bgWasRunning) noteWrTimeout(ext.row.id)
+                recordRuntimeError(ext.row.id,
+                    "webRequest listener did not reply in time; request allowed")
                 return null
             }
             if (woke || System.currentTimeMillis() >= deadline) {
-                if (System.currentTimeMillis() >= deadline) noteWrTimeout(ext.row.id)
+                if (System.currentTimeMillis() >= deadline) {
+                    if (bgWasRunning) noteWrTimeout(ext.row.id)
+                    recordRuntimeError(ext.row.id,
+                        "webRequest background not reachable; request allowed")
+                }
                 return null
             }
             woke = true
@@ -1598,9 +1647,10 @@ object Extensions {
     private fun noteWrTimeout(extId: String) {
         val (count, _) = wxWrTimeouts[extId] ?: (0 to 0L)
         val next = count + 1
-        // 3 straight timeouts: skip this extension's blocking stages for 30 s
-        // so one dead/slow background cannot crawl every subresource load.
-        wxWrTimeouts[extId] = next to if (next >= 3) System.currentTimeMillis() + 30_000L else 0L
+        // 3 straight timeouts from a ready background: skip its blocking
+        // stages briefly so one dead/slow background cannot crawl every
+        // subresource load. Boot-window timeouts never count here.
+        wxWrTimeouts[extId] = next to if (next >= 3) System.currentTimeMillis() + 5_000L else 0L
     }
 
     private fun evalWebRequestAsync(ext: LoadedExt, stage: String, details: JSONObject) {
@@ -1629,8 +1679,37 @@ object Extensions {
         profileName: String? = null,
     ): DnrOutcome {
         val popup = popupFrom != null && req.isForMainFrame
-        if (wxWebRequestRegs.isEmpty()) return DnrOutcome.None
         val urlStr = req.url?.toString() ?: return DnrOutcome.None
+        if (wxWebRequestRegs.isEmpty()) {
+            // No listener registered yet. If a running extension holds
+            // webRequestBlocking, its background is probably still booting:
+            // wake it and wait (once per 15 s window) for registration
+            // instead of silently allowing the whole first page load.
+            val candidate = loadedList.firstOrNull { e ->
+                e.kind == "webext" && running(e) &&
+                    (!incognito || e.row.incognito) &&
+                    "webRequestBlocking" in e.webExt?.permissions.orEmpty() &&
+                    !isPermRevoked(e, "webRequestBlocking") &&
+                    siteAllowed(e, hostOf(popupFrom ?: pageUrl) ?: hostOf(urlStr))
+            } ?: return DnrOutcome.None
+            val now = System.currentTimeMillis()
+            if (now - (wxWrWaitedAt[candidate.row.id] ?: 0L) < 15_000L) {
+                WebExtBgHost.ensureStarted(candidate)
+                return DnrOutcome.None
+            }
+            wxWrWaitedAt[candidate.row.id] = now
+            WebExtBgHost.ensureStarted(candidate)
+            val waitDeadline = now + 4_000L
+            while (wxWebRequestRegs.isEmpty() &&
+                System.currentTimeMillis() < waitDeadline) {
+                Thread.sleep(50L)
+            }
+            if (wxWebRequestRegs.isEmpty()) {
+                recordRuntimeError(candidate.row.id,
+                    "webRequest listener not registered in time; request allowed")
+                return DnrOutcome.None
+            }
+        }
         if (!urlStr.startsWith("http://", true) && !urlStr.startsWith("https://", true)) return DnrOutcome.None
         val resType = guessDnrResourceType(req, urlStr)
         val requestId = wxRequestSeq.incrementAndGet().toString()
@@ -3094,6 +3173,16 @@ object Extensions {
             dnrStaticCache.keys.removeIf { it.startsWith("$id|") }
             registeredMatchCache.remove(id)
             configCache.remove(id)
+            if (existing != null) {
+                // Chrome clears session state on update; stale session made
+                // uBO Lite skip startSession and half-apply the new version.
+                wxSessionStorage.remove(id to false)
+                wxSessionStorage.remove(id to true)
+                dnrSessionRules.remove(id)
+                wxWebRequestRegs.remove(id)
+                wakeInterests.remove(id)
+                dnrBadgeCounts.keys.removeIf { it.first == id }
+            }
             reloadFromDb()
             val loaded = byId[id] ?: error("Package vanished after reload")
             // An update must run the new background code, not the old host.
@@ -4337,7 +4426,8 @@ object Extensions {
                         // quota, then persist it as one batch: a mid-batch
                         // failure must not leave half the keys written with
                         // no onChanged ever fired.
-                        val (maxTotal, maxItem, maxItems) = ExtMeta.wxStorageQuota(area)
+                        val (maxTotal, maxItem, maxItems) = ExtMeta.wxStorageQuota(
+                            area, "unlimitedStorage" in ext.webExt?.permissions.orEmpty())
                         val currentAll = readWxStorage(ext.row.id, area, incognito, null).toMutableMap()
                         for ((k, pair) in staged) {
                             ExtMeta.validateInMemoryStorageQuota(
@@ -4895,6 +4985,15 @@ object Extensions {
                 }
             } else replyErr(replyProxy, callId, "Not a WebExtension")
 
+            "wx.dnr.setExtensionActionOptions" -> if (ext.kind == "webext") {
+                if (args.optBoolean("displayActionCountAsBadgeText", false)) {
+                    dnrBadgeEnabled += ext.row.id
+                } else {
+                    dnrBadgeEnabled -= ext.row.id
+                }
+                replyOk(replyProxy, callId, JSONObject().put("ok", true))
+            } else replyErr(replyProxy, callId, "Not a WebExtension")
+
             "wx.dnr.getMatchedRules" -> if (ext.kind == "webext") {
                 val tabFilter = if (args.has("tabId")) args.optLong("tabId") else null
                 val entries = dnrMatched[ext.row.id]?.let { list ->
@@ -5271,7 +5370,8 @@ object Extensions {
         entries: Map<String, String>,
     ) {
         if (entries.isEmpty()) return
-        val (maxTotal, maxItem, maxItems) = ExtMeta.wxStorageQuota(area)
+        val (maxTotal, maxItem, maxItems) = ExtMeta.wxStorageQuota(
+            area, "unlimitedStorage" in byId[extId]?.webExt?.permissions.orEmpty())
         if (area == "session") {
             val map = wxSessionStorage.getOrPut(extId to incognito) { ConcurrentHashMap() }
             synchronized(map) {
