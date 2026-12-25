@@ -185,6 +185,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var mediaPosMs = 0L
     private var mediaDurMs = 0L
     private var mediaRate = 1f
+    private var mediaNavStop: Runnable? = null
     private var incogDeleteRetried = false
 
     private var customView: View? = null
@@ -507,6 +508,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onDownloadRequest = null
         app.ember.browser.ext.Extensions.onNotificationRequest = null
         // All WebViews are destroyed below (even during recreate()/theme changes), so stop any notification owned by this instance.
+        mediaNavStop?.let(main::removeCallbacks)
+        mediaNavStop = null
         if (!MediaService.isOwnedByOther(this)) { MediaService.onAction = null; MediaService.onSeek = null }
         MediaService.stop(this, owner = this)
         main.removeCallbacks(liftRetry)
@@ -739,6 +742,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun updateMediaIsland() {
         val m = mediaTab
         if (m == null || tabs.indexOf(m) < 0) {
+            mediaNavStop?.let(main::removeCallbacks); mediaNavStop = null
             mediaTab = null; mediaPosMs = 0L; mediaDurMs = 0L; mediaRate = 1f
             island.setMedia(null, false, 0, "", null); MediaService.stop(this, owner = this); return
         }
@@ -3237,6 +3241,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             runOnUiThread {
                 if (tabs.indexOf(t) < 0) return@runOnUiThread
                 if (playing) {
+                    mediaNavStop?.let(main::removeCallbacks); mediaNavStop = null
                     if (mediaTab !== t) { mediaPosMs = 0L; mediaDurMs = 0L; mediaRate = 1f }
                     mediaTab = t; mediaTitle = title; mediaPlaying = true
                 } else if (mediaTab === t) {
@@ -3380,7 +3385,23 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 t.bottomBarColor = null
                 if (t === current) updateLift()
             }
-            if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
+            if (t === mediaTab) {
+                mediaPlaying = false
+                mediaTitle = ""
+                mediaPosMs = 0L
+                mediaDurMs = 0L
+                mediaRate = 1f
+                mediaNavStop?.let(main::removeCallbacks)
+                val stop = Runnable {
+                    if (mediaTab === t && !mediaPlaying) {
+                        mediaNavStop = null
+                        mediaTab = null
+                        updateMediaIsland()
+                    }
+                }
+                mediaNavStop = stop
+                main.postDelayed(stop, 5_000L)
+            }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
                 app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
             if (t === current) { readAccumPx = 0; island.setReading(false); updateIsland(); updateLift() }
