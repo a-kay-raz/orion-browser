@@ -672,7 +672,7 @@ fun rippleRounded(c: Context, col: Kit.Colors) = android.graphics.drawable.Rippl
  */
 class HoldButton(
     ctx: Context,
-    private val label: String,
+    private var label: String,
     col: Kit.Colors,
     private val durationMs: Long = 800L,
     private val iconRes: Int? = null,
@@ -710,6 +710,13 @@ class HoldButton(
     }
     private val completePost = Runnable {
         if (fired && isAttachedToWindow) onConfirm()
+    }
+
+    /** Update button text dynamically (e.g. "Clear" vs "Filtered"). */
+    fun setLabel(text: String) {
+        if (label == text) return
+        label = text
+        invalidate()
     }
 
     /** Reset fill & latch so a persistent HoldButton (e.g. History Clear) can be used again. */

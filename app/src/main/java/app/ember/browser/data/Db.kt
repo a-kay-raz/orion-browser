@@ -150,6 +150,23 @@ object Db {
     fun deleteHistory(id: Long) = h.writableDatabase.delete("history", "id=?", arrayOf(id.toString()))
     fun clearHistory() = h.writableDatabase.delete("history", null, null)
 
+    /** Delete history rows matching the active search [filter] and/or [spaceId]. */
+    fun clearHistoryFiltered(filter: String = "", spaceId: String? = null): Int {
+        if (filter.isBlank() && spaceId == null) return clearHistory()
+        val like = likeArg(filter)
+        return if (spaceId == null) {
+            h.writableDatabase.delete("history", "url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'", arrayOf(like))
+        } else if (filter.isBlank()) {
+            h.writableDatabase.delete("history", "space_id=?", arrayOf(spaceId))
+        } else {
+            h.writableDatabase.delete(
+                "history",
+                "space_id=?2 AND (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\')",
+                arrayOf(like, spaceId),
+            )
+        }
+    }
+
     // ---------- bookmarks ----------
     fun bookmarks(filter: String = ""): List<Entry> = query(
         "SELECT id,url,title,created FROM bookmarks WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY title COLLATE NOCASE",

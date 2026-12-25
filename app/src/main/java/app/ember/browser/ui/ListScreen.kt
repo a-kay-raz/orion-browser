@@ -135,12 +135,15 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
                     cornerRadiusPx = dp(16f),
                 ) {
                     if (io.isShutdown) return@HoldButton
+                    val qNow = search.text.toString()
+                    val spNow = selectedSpaceId
+                    val scope = historyClearScope(qNow, spNow)
                     io.execute {
-                        Db.clearHistory()
+                        val n = Db.clearHistoryFiltered(qNow, spNow)
                         main.post {
                             if (act.isFinishing || act.isDestroyed) return@post
                             clearAllBtn?.reset()
-                            toast("History cleared")
+                            toast(if (qNow.isBlank() && spNow == null) "History cleared" else "Cleared $n from $scope")
                             reload()
                         }
                     }
@@ -426,7 +429,10 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
                 }
                 empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
                 clearAllBtn?.let { btn ->
-                    val hasAny = items.isNotEmpty() && q.isBlank()
+                    val hasAny = items.isNotEmpty()
+                    val filtered = q.isNotBlank() || spFilter != null
+                    btn.setLabel(if (filtered) "Filtered" else "Clear")
+                    btn.contentDescription = "Hold to clear ${historyClearScope(q, spFilter)}"
                     btn.isEnabled = hasAny
                     btn.alpha = if (hasAny) 1f else 0.42f
                 }
@@ -479,12 +485,32 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
                     .setType("text/html"), REQ_IMPORT)
             }
         } else {
-            s.option("Clear all history", null, R.drawable.ic_trash) {
-                Sheet(act, "Clear all history?", "This can't be undone.")
-                    .holdButtons("Cancel", "Hold to clear") { Db.clearHistory(); reload() }.show()
+            val qNow = search.text.toString()
+            val spNow = selectedSpaceId
+            val scope = historyClearScope(qNow, spNow)
+            val filtered = qNow.isNotBlank() || spNow != null
+            val title = if (filtered) "Clear $scope?" else "Clear all history?"
+            val sub = if (filtered) "Only matching entries shown here will be deleted. This can't be undone." else "This can't be undone."
+            s.option(title.removeSuffix("?"), null, R.drawable.ic_trash) {
+                Sheet(act, title, sub)
+                    .holdButtons("Cancel", "Hold to clear") {
+                        Db.clearHistoryFiltered(qNow, spNow); reload()
+                    }.show()
             }
         }
         s.show()
+    }
+
+    private fun historyClearScope(q: String, spaceId: String?): String {
+        val spName = spaceId?.let { id ->
+            app.ember.browser.Spaces.decodeJson(app.ember.browser.data.Prefs.spacesJson).firstOrNull { it.id == id }?.name
+        }
+        return when {
+            spName != null && q.isNotBlank() -> "\"$q\" in $spName"
+            spName != null -> "$spName history"
+            q.isNotBlank() -> "matches for \"$q\""
+            else -> "all history"
+        }
     }
 
     private fun toast(msg: String) = Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
