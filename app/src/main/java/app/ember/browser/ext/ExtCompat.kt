@@ -141,6 +141,7 @@ object ExtCompat {
             "updateEnabledRulesets", "getEnabledRulesets", "getAvailableStaticRuleCount",
             "getDisabledRuleIds", "updateStaticRules", "testMatchOutcome", "getMatchedRules",
             "setExtensionActionOptions", "onRuleMatchedDebug", "isRegexSupported",
+            "RuleActionType", "ResourceType", "DomainType", "RuleConditionKeys",
         ),
         "webNavigation" to setOf(
             "getFrame", "getAllFrames", "onBeforeNavigate", "onCommitted", "onDOMContentLoaded",

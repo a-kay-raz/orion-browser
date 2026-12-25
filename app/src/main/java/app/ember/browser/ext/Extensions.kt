@@ -3854,7 +3854,7 @@ object Extensions {
         val initiatorUrl = popupFrom ?: req.requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Referer", true) }?.value
             ?.takeIf { it.startsWith("http") } ?: pageUrl
-        fun judge(type: String) = WebExtDnr.evaluate(rules, urlStr, initiatorUrl, type, req.method, tabId.toInt()) { extId ->
+        fun judge(type: String) = WebExtDnr.evaluate(rules, urlStr, initiatorUrl, type, req.method, tabId.toInt(), topUrl = pageUrl) { extId ->
             // Another extension's allowAllRequests must not silence this one's
             // rules; only the granting extension is skipped for the frame.
             // Site access for a popup is judged on the opener site.

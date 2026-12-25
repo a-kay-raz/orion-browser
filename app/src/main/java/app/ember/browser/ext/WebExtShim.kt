@@ -1628,6 +1628,9 @@ object WebExtShim {
     RuleActionType: { BLOCK: 'block', REDIRECT: 'redirect', ALLOW: 'allow', UPGRADE_SCHEME: 'upgradeScheme', MODIFY_HEADERS: 'modifyHeaders', ALLOW_ALL_REQUESTS: 'allowAllRequests' },
     ResourceType: { MAIN_FRAME: 'main_frame', SUB_FRAME: 'sub_frame', STYLESHEET: 'stylesheet', SCRIPT: 'script', IMAGE: 'image', FONT: 'font', OBJECT: 'object', XMLHTTPREQUEST: 'xmlhttprequest', PING: 'ping', CSP_REPORT: 'csp_report', MEDIA: 'media', WEBSOCKET: 'websocket', OTHER: 'other' },
     DomainType: { FIRST_PARTY: 'firstParty', THIRD_PARTY: 'thirdParty' },
+    // Chrome 145 feature-detection enum; only keys the host engine actually
+    // honours (responseHeaders conditions are ignored, so they stay absent).
+    RuleConditionKeys: { URL_FILTER: 'urlFilter', REGEX_FILTER: 'regexFilter', IS_URL_FILTER_CASE_SENSITIVE: 'isUrlFilterCaseSensitive', INITIATOR_DOMAINS: 'initiatorDomains', EXCLUDED_INITIATOR_DOMAINS: 'excludedInitiatorDomains', REQUEST_DOMAINS: 'requestDomains', EXCLUDED_REQUEST_DOMAINS: 'excludedRequestDomains', TOP_DOMAINS: 'topDomains', EXCLUDED_TOP_DOMAINS: 'excludedTopDomains', DOMAINS: 'domains', EXCLUDED_DOMAINS: 'excludedDomains', RESOURCE_TYPES: 'resourceTypes', EXCLUDED_RESOURCE_TYPES: 'excludedResourceTypes', REQUEST_METHODS: 'requestMethods', EXCLUDED_REQUEST_METHODS: 'excludedRequestMethods', DOMAIN_TYPE: 'domainType', TAB_IDS: 'tabIds', EXCLUDED_TAB_IDS: 'excludedTabIds' },
     getEnabledRulesets(cb) { return _withCb(_rpc('wx.dnr.getEnabledRulesets', {}), cb); },
     updateEnabledRulesets(opts, cb) {
       return _withCb(_rpc('wx.dnr.updateEnabledRulesets', opts || {}).then(() => undefined), cb);

@@ -38,6 +38,9 @@ object WebExtDnr {
         val urlRegex: Regex? = null,
         val initiatorDomains: Set<String> = emptySet(),
         val excludedInitiatorDomains: Set<String> = emptySet(),
+        /** Chrome 145 `topDomains`: match only under these top-frame domains. */
+        val topDomains: Set<String> = emptySet(),
+        val excludedTopDomains: Set<String> = emptySet(),
         val requestDomains: Set<String> = emptySet(),
         val excludedRequestDomains: Set<String> = emptySet(),
         val resourceTypes: Set<String> = emptySet(),
@@ -186,6 +189,8 @@ object WebExtDnr {
 
             val initDoms = (strSet(cond["initiatorDomains"]) + strSet(cond["domains"]))
             val exclInitDoms = (strSet(cond["excludedInitiatorDomains"]) + strSet(cond["excludedDomains"]))
+            val topDoms = strSet(cond["topDomains"])
+            val exclTopDoms = strSet(cond["excludedTopDomains"])
             val reqDoms = strSet(cond["requestDomains"])
             val exclReqDoms = strSet(cond["excludedRequestDomains"])
             val resTypes = strSet(cond["resourceTypes"])
@@ -214,6 +219,8 @@ object WebExtDnr {
                 urlRegex = compiledRegex,
                 initiatorDomains = initDoms,
                 excludedInitiatorDomains = exclInitDoms,
+                topDomains = topDoms,
+                excludedTopDomains = exclTopDoms,
                 requestDomains = reqDoms,
                 excludedRequestDomains = exclReqDoms,
                 resourceTypes = resTypes,
@@ -252,6 +259,8 @@ object WebExtDnr {
         resourceType: String,
         method: String? = null,
         tabId: Int = -1,
+        /** Top-frame URL for `topDomains` conditions; defaults to the initiator. */
+        topUrl: String? = null,
         extAllowed: (String) -> Boolean = { true },
     ): Decision {
         if (index.all.isEmpty()) return Decision.None
@@ -261,6 +270,9 @@ object WebExtDnr {
         val reqHost = reqUri.host?.lowercase(Locale.US)
             ?: authorityHost(requestUrl) ?: return Decision.None
         val initHost = initiatorUrl?.let {
+            runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() ?: authorityHost(it)
+        }
+        val topHost = (topUrl ?: initiatorUrl)?.let {
             runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() ?: authorityHost(it)
         }
         val isThirdParty = initHost != null && !sameSite(reqHost, initHost)
@@ -275,7 +287,7 @@ object WebExtDnr {
             if (!extAllowed(r.extId)) return@forEachCandidate true
             if ((++checked and 0xF) == 0 && System.nanoTime() > deadline) return@forEachCandidate false
             if (r.requiredLiteral != null && r.requiredLiteral !in urlLower) return@forEachCandidate true
-            if (matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId, deadline)) {
+            if (matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId, deadline, topHost)) {
                 matched += r
             }
             true
@@ -408,6 +420,7 @@ object WebExtDnr {
         method: String? = null,
         tabId: Int = -1,
         deadline: Long = System.nanoTime() + 25_000_000L,
+        topHost: String? = null,
     ): Boolean {
         val m = method?.lowercase(Locale.US)
         if (r.requestMethods.isNotEmpty() && (m == null || m !in r.requestMethods)) return false
@@ -424,6 +437,12 @@ object WebExtDnr {
             if (initHost == null || !domainMatchesAny(initHost, r.initiatorDomains)) return false
         }
         if (r.excludedInitiatorDomains.isNotEmpty() && initHost != null && domainMatchesAny(initHost, r.excludedInitiatorDomains)) {
+            return false
+        }
+        if (r.topDomains.isNotEmpty()) {
+            if (topHost == null || !domainMatchesAny(topHost, r.topDomains)) return false
+        }
+        if (r.excludedTopDomains.isNotEmpty() && topHost != null && domainMatchesAny(topHost, r.excludedTopDomains)) {
             return false
         }
         if (r.urlRegex != null) {
