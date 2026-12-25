@@ -539,7 +539,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // back from "install unknown apps" settings: reopen the APK that sent us there
         Downloads.retryPendingInstall(this) { island.flash(it) }
         holdMedia(false)
-        applyFullscreen()
 
         // Settings → Appearance (or the system dark mode) changed: rebuild with the new colours.
         EmberApp.applyTheme(this)
@@ -549,6 +548,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!wallet.showing) {
             if (incog) Kit.lightBars(this, false) else Kit.syncSystemBars(this)
         }
+        // after the polarity sync, so Full screen's hide is the last word
+        applyFullscreen()
         // ask once for notifications (update alerts); a fresh install asks after the intro instead
         if (!introOpen) askNotifications()
         // widgets may have been switched on/off in Settings
@@ -840,8 +841,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             root.setOnApplyWindowInsetsListener { _, insets ->
                 val bars = insets.getInsets(WindowInsets.Type.systemBars())
                 val ime = insets.getInsets(WindowInsets.Type.ime())
-                // full screen hides the status bar, but pages still keep clear of the camera hole
+                // Full screen is full immersive: the page runs over the notification
+                // bar and the camera hole too, no reserved top strip. Otherwise the
+                // page keeps clear of the bars and the cutout.
                 val cut = insets.getInsets(WindowInsets.Type.displayCutout())
+                val immersive = Prefs.fullscreen || customView != null
                 val kb = ime.bottom > bars.bottom
                 if (kb != imeOpen) {
                     imeOpen = kb
@@ -851,7 +855,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     }
                     updateLift()
                 }
-                applyInsets(max(bars.top, cut.top), max(bars.bottom, ime.bottom), bars.bottom, max(bars.left, cut.left), max(bars.right, cut.right))
+                applyInsets(if (immersive) 0 else max(bars.top, cut.top), max(bars.bottom, ime.bottom), bars.bottom, max(bars.left, cut.left), max(bars.right, cut.right))
                 insets
             }
         } else {
@@ -4667,7 +4671,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     @Suppress("DEPRECATION")
     /** Settings → Full screen: the bars stay hidden (an edge swipe brings them for a moment). */
-    fun applyFullscreen() { if (customView == null) setSystemBars(!Prefs.fullscreen) }
+    fun applyFullscreen() {
+        if (customView == null) setSystemBars(!Prefs.fullscreen)
+        // reclaim (or hand back) the notification-bar strip at once
+        if (::root.isInitialized) root.requestApplyInsets()
+    }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
         super.onWindowFocusChanged(hasFocus)
@@ -4680,8 +4688,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             window.insetsController?.let {
                 if (show) it.show(WindowInsets.Type.systemBars())
                 else {
-                    it.hide(WindowInsets.Type.systemBars())
+                    // behavior first: set after hide, some OEM builds show the
+                    // bars again instead of keeping them transient-by-swipe
                     it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    it.hide(WindowInsets.Type.systemBars())
                 }
             }
         } else {

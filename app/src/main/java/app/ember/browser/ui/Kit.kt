@@ -621,6 +621,14 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
                 }
             }
             setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            // Full screen stays immersive over sheets too: a dialog window
+            // otherwise brings the notification bar back while it is open
+            if (app.ember.browser.data.Prefs.fullscreen && Build.VERSION.SDK_INT >= 30) {
+                insetsController?.let {
+                    it.systemBarsBehavior = WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+                    it.hide(WindowInsets.Type.systemBars())
+                }
+            }
         }
         // Content clears the navigation bar (gesture or 3-button, either orientation) and
         // the keyboard by bottomPad. Insets are relative to the window frame, so this
