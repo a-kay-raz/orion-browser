@@ -4888,20 +4888,25 @@ object Extensions {
                             // Only what the manifest declared optional may be granted at
                             // runtime, and a permission the user revoked in Settings is
                             // never silently un-revoked by the extension asking again.
+                            // What is already effectively granted (required manifest
+                            // permission/host, not revoked) counts as granted, like
+                            // Chrome answering request() true without a prompt —
+                            // uBO Lite asks for <all_urls> it already holds as a
+                            // required host permission when switching filtering mode.
                             val perms = args.optJSONObject("perms") ?: JSONObject()
                             val cfg0 = config(ext.row.id)
-                            val reqP = perms.optJSONArray("permissions")?.let { a ->
+                            val askedP = perms.optJSONArray("permissions")?.let { a ->
                                 (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
-                            }.orEmpty().filter {
+                            }.orEmpty()
+                            val askedO = perms.optJSONArray("origins")?.let { a ->
+                                (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+                            }.orEmpty()
+                            val reqP = askedP.filter {
                                 it in (ext.webExt?.optionalPermissions ?: emptyList()) && it !in cfg0.revokedPerms
                             }
-                            val reqO = perms.optJSONArray("origins")?.let { a ->
-                                (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
-                            }.orEmpty().filter {
+                            val reqO = askedO.filter {
                                 it in (ext.webExt?.optionalHostPermissions ?: emptyList()) && it !in cfg0.revokedOrigins
                             }
-                            val askedP = perms.optJSONArray("permissions")?.length() ?: 0
-                            val askedO = perms.optJSONArray("origins")?.length() ?: 0
                             if (reqP.isNotEmpty() || reqO.isNotEmpty()) {
                                 updateWxState(ext.row.id) { st ->
                                     st.put("grantedPerms", JSONArray((grantedP + reqP).distinct()))
@@ -4913,7 +4918,16 @@ object Extensions {
                                             .put("origins", JSONArray(reqO))),
                                 )
                             }
-                            replyOkAny(replyProxy, callId, reqP.size == askedP && reqO.size == askedO)
+                            val granted = askedP.all { it in allP || it in reqP } &&
+                                askedO.all { o ->
+                                    o in reqO || o in allO || "<all_urls>" in allO ||
+                                        allO.any {
+                                            ExtMeta.matchPattern(
+                                                it, o.replace("*://", "https://").replace("/*", "/"),
+                                            )
+                                        }
+                                }
+                            replyOkAny(replyProxy, callId, granted)
                         }
                     }
                 } else replyErr(replyProxy, callId, "Not a WebExtension")
