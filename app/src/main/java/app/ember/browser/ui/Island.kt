@@ -2078,9 +2078,18 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         headerWrap.addView(headerRow)
         actionBody.addView(headerWrap)
 
-        // 2) Compact zoom control bar (Webpage only)
+        // 2) Scrollable middle section (zoom bar + pager/grid + tab bar) so header and Thumb Dock stay pinned in landscape/split-screen
+        val middleWrap = LinearLayout(context).apply { orientation = VERTICAL }
+        val middleScroll = android.widget.ScrollView(context).apply {
+            isVerticalScrollBarEnabled = false
+            overScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS
+            addView(middleWrap, LayoutParams(-1, -2))
+        }
+        actionBody.addView(middleScroll, LayoutParams(-1, 0, 1f))
+
+        // Compact zoom control bar (Webpage only)
         if (hasZoom) {
-            actionBody.addView(
+            middleWrap.addView(
                 textStepper(spec.textZoom!!, dark),
                 LayoutParams(-1, dpi(44f)).apply { bottomMargin = dpi(10f) },
             )
@@ -2160,31 +2169,37 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             tabBar.addView(indicatorWrap)
             styleTabs(curPage.coerceIn(0, 1))
 
-            actionBody.addView(pager, LayoutParams(-1, -2))
-            actionBody.addView(tabBar, LayoutParams(-1, dpi(30f)).apply { topMargin = dpi(6f) })
+            middleWrap.addView(pager, LayoutParams(-1, -2))
+            middleWrap.addView(tabBar, LayoutParams(-1, dpi(30f)).apply { topMargin = dpi(6f) })
         } else {
             val grid = buildGridPage(spec.page1, tileH, dark, accent, animatedItems, collectAnim = true)
-            actionBody.addView(grid, LayoutParams(-1, -2))
+            middleWrap.addView(grid, LayoutParams(-1, -2))
         }
 
         // 4) Pinned Thumb Dock (Bottom Row, higher contrast, Webpage only)
+        var dockWrap: LinearLayout? = null
         if (hasDock) {
+            dockWrap = LinearLayout(context).apply { orientation = VERTICAL }
             val dockDivider = View(context).apply {
                 setBackgroundColor(if (dark) 0x0FFFFFFF else 0x10000000)
             }
-            actionBody.addView(dockDivider, LayoutParams(-1, dpi(1f)).apply {
+            dockWrap.addView(dockDivider, LayoutParams(-1, dpi(1f)).apply {
                 topMargin = dpi(7f); marginStart = dpi(4f); marginEnd = dpi(4f)
             })
-            actionBody.addView(buildThumbDock(spec, dark, accent), LayoutParams(-1, dpi(54f)).apply { topMargin = dpi(8f) })
+            dockWrap.addView(buildThumbDock(spec, dark, accent), LayoutParams(-1, dpi(54f)).apply { topMargin = dpi(8f) })
+            actionBody.addView(dockWrap, LayoutParams(-1, -2))
         }
 
-        // Measure the real rendered height (including actual font metrics & border) so the dock is never cropped.
+        // Measure header, scrollable middle, and pinned dock separately because ScrollView uses weight=1f.
         val sheetW = min(resources.displayMetrics.widthPixels - dp(24f), dp(440f)).toInt()
-        actionBody.measure(
-            MeasureSpec.makeMeasureSpec(sheetW, MeasureSpec.EXACTLY),
-            MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED),
-        )
-        menuTargetH = actionBody.measuredHeight.toFloat() + dp(4f)
+        val innerW = (sheetW - actionBody.paddingLeft - actionBody.paddingRight).coerceAtLeast(1)
+        val wSpec = MeasureSpec.makeMeasureSpec(innerW, MeasureSpec.EXACTLY)
+        val hSpec = MeasureSpec.makeMeasureSpec(0, MeasureSpec.UNSPECIFIED)
+        headerWrap.measure(wSpec, hSpec)
+        middleWrap.measure(wSpec, hSpec)
+        val dockH = if (dockWrap != null) { dockWrap.measure(wSpec, hSpec); dockWrap.measuredHeight } else 0
+        menuTargetH = (actionBody.paddingTop + actionBody.paddingBottom +
+            headerWrap.measuredHeight + middleWrap.measuredHeight + dockH).toFloat() + dp(4f)
 
         if (animate) {
             animatedItems.forEachIndexed { i, v ->
