@@ -153,7 +153,21 @@ function tick(){
 /* ---------- the big clock ---------- */
 const STYLES=['stack','bubble','breathe','neon','serif','mono','retro'];
 const FONT={stack:'900 40px Unb',bubble:'700 40px Fred',breathe:'800 40px Bric',neon:'40px Neon',serif:'40px Serif',mono:'40px Mono',retro:'40px Retro'};
-let clockStyle=localStorage.getItem('clock')||'stack', lastClock='';
+let clockStyle='stack', lastClock='', migratedHome=false, noteText='';
+function migrateHomePrefs(){
+  if(migratedHome||D.incognito) return;
+  migratedHome=true;
+  try{
+    const lc=localStorage.getItem('clock');
+    if(!D.clock && lc && STYLES.indexOf(lc)>=0){ D.clock=lc; B&&B.setClock&&B.setClock(lc); }
+    if(lc!=null) localStorage.removeItem('clock');
+  }catch(_){}
+  try{
+    const ln=localStorage.getItem('note');
+    if(!D.note && ln){ D.note=ln; B&&B.setNote&&B.setNote(ln); }
+    if(ln!=null) localStorage.removeItem('note');
+  }catch(_){}
+}
 // text-friendly colours that follow the sky: night, dawn, morning, day, dusk, evening
 function skyInk(h){
   if(D.theme==='paper' && !D.incognito) return ['#111','#111']; // paper: black ink only
@@ -192,7 +206,8 @@ function drawDate(d){
 }
 
 $('pclock').addEventListener('click',()=>{
-  clockStyle=STYLES[(STYLES.indexOf(clockStyle)+1)%STYLES.length]; localStorage.setItem('clock',clockStyle);
+  clockStyle=STYLES[(STYLES.indexOf(clockStyle)+1)%STYLES.length];
+  if(!D.incognito && B && B.setClock) B.setClock(clockStyle);
   lastClock=''; lastDate=''; const el=$('pclock'); el.classList.remove('pop'); tick(); void el.offsetWidth; el.classList.add('pop');
   if(B) B.tick();
 });
@@ -237,6 +252,12 @@ function countUp(el,to){ const t0=performance.now(), dur=900;
   (function f(now){ const k=Math.min(1,(now-t0)/dur), e=1-Math.pow(1-k,3); el.textContent=Math.round(to*e).toLocaleString(); if(k<1) requestAnimationFrame(f) })(t0) }
 function render(){
   load();
+  migrateHomePrefs();
+  if(!D.incognito){
+    const nextClock=D.clock && STYLES.indexOf(D.clock)>=0 ? D.clock : 'stack';
+    if(nextClock!==clockStyle){ clockStyle=nextClock; lastClock=''; lastDate=''; }
+    noteText=D.note||'';
+  }
   document.documentElement.classList.toggle('incog',!!D.incognito);
   const W=(D.widgets||[]), F=D.incognito?[]:(D.favs||[]);
   const t0=(D.tabs||[])[0];
@@ -258,14 +279,16 @@ function render(){
         '<div class="t" style="background:'+f.c+'">'+esc(f.l)+'</div><span>'+esc(f.n)+'</span></a>' }).join('');
   }
   const crush=$('crush'); if(crush) countUp(crush, D.blocked||0);
+  const taLive=$('ta');
+  if(taLive && !D.incognito && document.activeElement!==taLive && taLive.textContent!==noteText) taLive.textContent=noteText;
   // the hint only while the home is bare
   $('phint').style.display=(W.length||F.length)?'none':'flex';
   $('pht').textContent='Hold anywhere to add sites & widgets';
 }
 /* ---------- sticky note: lifts above the keyboard while writing; ⬜ lines are checkboxes ---------- */
 function setupNote(ta){
-  const save=()=>localStorage.setItem('note',ta.textContent);
-  ta.textContent=localStorage.getItem('note')||'';
+  const save=()=>{ noteText=ta.textContent; if(!D.incognito && B && B.setNote) B.setNote(noteText); };
+  ta.textContent=D.incognito?noteText:(D.note||'');
   ta.addEventListener('input',save);
   const tell=on=>{ try{ B&&B.noting&&B.noting(on) }catch(_){} };
   ta.addEventListener('focus',()=>{ document.body.classList.add('noting'); tell(true) });

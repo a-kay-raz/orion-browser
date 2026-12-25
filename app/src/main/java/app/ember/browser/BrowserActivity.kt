@@ -3044,6 +3044,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val o = JSONObject()
             o.put("incognito", t.incognito)
             o.put("theme", Palette.theme.name.lowercase())
+            o.put("clock", if (t.incognito) "" else Prefs.homeClock)
+            o.put("note", if (t.incognito) "" else Prefs.homeNote)
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
             o.put("later", JSONArray(Prefs.readLater.take(3).map { JSONObject().put("u", it.first).put("t", it.second) }))
             o.put("laterN", Prefs.readLater.size)
@@ -3098,6 +3100,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             island.animate().alpha(if (on) 0f else 1f).setDuration(160).withEndAction { island.visibility = if (on) View.INVISIBLE else View.VISIBLE }.start()
             if (!on) island.visibility = View.VISIBLE
         } }
+
+        @JavascriptInterface
+        fun setClock(style: String) {
+            if (!ok() || t.incognito) return
+            if (style !in setOf("stack", "bubble", "breathe", "neon", "serif", "mono", "retro")) return
+            Prefs.homeClock = style
+        }
+
+        @JavascriptInterface
+        fun setNote(text: String) {
+            if (!ok() || t.incognito) return
+            Prefs.homeNote = text.take(20_000)
+        }
 
         /** A read-later page tapped on the home widget: open it here and take it off the list. */
         @JavascriptInterface

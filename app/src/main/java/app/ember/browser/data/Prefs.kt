@@ -373,6 +373,15 @@ object Prefs {
         get() = p.getString("webAppsJson", "") ?: ""
         set(v) = p.edit().putString("webAppsJson", v).apply()
 
+    /** Home screen clock style and sticky note, shared across tabs/Spaces and safe from site-data clears. */
+    var homeClock: String
+        get() = p.getString("homeClock", "") ?: ""
+        set(v) = p.edit().putString("homeClock", v).apply()
+
+    var homeNote: String
+        get() = p.getString("homeNote", "") ?: ""
+        set(v) = p.edit().putString("homeNote", v).apply()
+
     fun isValidCustomSearch(raw: String): Boolean {
         val v = raw.trim()
         if (!v.contains("%s")) return false
