@@ -947,6 +947,8 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
             MediaService.stop(this, owner = this)
             return
         }
+        // Never let a paused web app steal the notification from another active player.
+        if (!mediaPlaying && MediaService.isOwnedByOther(this)) return
         MediaService.update(
             c = this,
             title = mediaTitle.ifBlank { app.name },

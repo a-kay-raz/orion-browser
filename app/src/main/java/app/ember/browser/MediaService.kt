@@ -57,6 +57,9 @@ class MediaService : Service() {
         private var fgStarted = false
         private var stopRequested = false
 
+        /** True when another live [Controller] currently owns the media notification. */
+        fun isOwnedByOther(owner: Any?): Boolean = isOtherOwner(owner)
+
         private fun isOtherOwner(owner: Any?): Boolean {
             if (owner == null) return false
             val cur = activeController?.get() ?: return false

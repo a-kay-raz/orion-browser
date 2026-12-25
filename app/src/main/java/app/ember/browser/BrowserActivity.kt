@@ -715,13 +715,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         val title = (Kit.cleanTitle(mediaTitle) ?: mediaTitle).ifBlank { m.displayTitle }
         island.setMedia(title, mediaPlaying, m.color, m.letter, m.favicon, m.art)
-        // incognito stays off the lock screen
+        // incognito stays off the lock screen; never let paused browser media steal a playing web app's notification
         if (Prefs.mediaPopup && !m.incognito) {
-            MediaService.update(
-                this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon,
-                mediaPosMs, mediaDurMs, mediaRate,
-                owner = this,
-            )
+            if (mediaPlaying || !MediaService.isOwnedByOther(this)) {
+                MediaService.update(
+                    this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon,
+                    mediaPosMs, mediaDurMs, mediaRate,
+                    owner = this,
+                )
+            }
         } else MediaService.stop(this, owner = this)
         if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode) {
             val r = if (m.videoW > 0 && m.videoH > 0) (m.videoW.toFloat() / m.videoH).coerceIn(1 / 2.39f, 2.39f) else 16f / 9f
