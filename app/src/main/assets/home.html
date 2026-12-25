@@ -156,7 +156,7 @@ const FONT={stack:'900 40px Unb',bubble:'700 40px Fred',breathe:'800 40px Bric',
 let clockStyle=localStorage.getItem('clock')||'stack', lastClock='';
 // text-friendly colours that follow the sky: night, dawn, morning, day, dusk, evening
 function skyInk(h){
-  if(D.theme==='paper') return ['#111','#111']; // paper: black ink only
+  if(D.theme==='paper' && !D.incognito) return ['#111','#111']; // paper: black ink only
   if(h<5||h>=21) return ['#C4B5FF','#6E8BFF'];
   if(h<7) return ['#FFB199','#FF5E8E'];
   if(h<10) return ['#FFD36E','#FF7A45'];
