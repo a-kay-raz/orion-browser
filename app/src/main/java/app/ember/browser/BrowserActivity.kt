@@ -567,8 +567,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         // Video tabs pop out into PiP; audio/music sites stay in background with the lock-screen media card.
         if (t == null) return
         if (Prefs.mediaPopup && mediaPlaying && mediaTab === t && !isAudioOnlyTab(t) && t.videoW > 0 && t.videoH > 0) {
-            t.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](true)", null)
-            runCatching { enterPictureInPictureMode(buildPipParams(videoAspectRatio(t))) }
+            val entered = runCatching { enterPictureInPictureMode(buildPipParams(videoAspectRatio(t))) }.getOrDefault(false)
+            if (entered) {
+                t.webView?.evaluateJavascript("window['${PageScripts.TOGGLE}p']&&window['${PageScripts.TOGGLE}p'](true)", null)
+            }
         }
     }
 
