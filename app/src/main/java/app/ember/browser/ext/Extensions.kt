@@ -478,6 +478,7 @@ object Extensions {
                 return
             }
 
+            attached[w] = state
             for ((ext, js) in isoBundles) {
                 runCatching {
                     val world = WebViewCompat.getExecutionWorld(w, "osiris_ext_${ext.row.id}")
@@ -489,8 +490,10 @@ object Extensions {
 
             if (combinedPageJs != null) {
                 if (pageSpecs.isNotEmpty()) {
-                    WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, profileName, expectedExt = null))
-                    state.pageBridgeBound = true
+                    runCatching {
+                        WebViewCompat.addWebMessageListener(w, PAGE_BRIDGE, setOf("*"), makeListener(tab.id, tab.incognito, profileName, expectedExt = null))
+                        state.pageBridgeBound = true
+                    }
                 }
                 if (docStartSupported) {
                     runCatching {
@@ -500,7 +503,6 @@ object Extensions {
                     w.evaluateJavascript(combinedPageJs, null)
                 }
             }
-            attached[w] = state
         }
     }
 
