@@ -280,6 +280,14 @@ object ExtUi {
                 ),
             )
 
+    private fun runIo(io: java.util.concurrent.Executor, task: () -> Unit) {
+        if ((io as? java.util.concurrent.ExecutorService)?.isShutdown == true) return
+        try {
+            io.execute(task)
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+        }
+    }
+
     /** Shared read -> prepareInstall -> install preview -> commit flow for local URIs (.user.js/.user.css). */
     fun importFromUri(
         act: Activity,
@@ -289,13 +297,13 @@ object ExtUi {
         onError: (String) -> Unit,
         onInstalled: (Extensions.LoadedExt) -> Unit,
     ) {
-        io.execute {
+        runIo(io) {
             val pickedName = queryDisplayName(act, uri)
             if (isUnsupportedPackageName(pickedName)) {
                 main.post {
                     if (!act.isFinishing && !act.isDestroyed) onError(WEBEXT_UNSUPPORTED_MSG)
                 }
-                return@execute
+                return@runIo
             }
             val picked = runCatching { readPickedBytes(act, uri, pickedName) }
             picked.onFailure { err ->
@@ -304,21 +312,21 @@ object ExtUi {
                         onError("Install failed: ${err.message ?: "invalid file"}")
                     }
                 }
-                return@execute
+                return@runIo
             }
             val (name, bytes) = picked.getOrThrow()
             if (looksLikeArchive(bytes)) {
                 main.post {
                     if (!act.isFinishing && !act.isDestroyed) onError(WEBEXT_UNSUPPORTED_MSG)
                 }
-                return@execute
+                return@runIo
             }
             run {
                 if (bytes.size > MAX_IMPORT_BYTES) {
                     main.post {
                         if (!act.isFinishing && !act.isDestroyed) onError("Install failed: File exceeds 2 MB limit")
                     }
-                    return@execute
+                    return@runIo
                 }
                 val text = bytes.toString(Charsets.UTF_8)
                 val isStyle = name.endsWith(".user.css", ignoreCase = true) || name.endsWith(".css", ignoreCase = true)
@@ -335,7 +343,7 @@ object ExtUi {
                     res.onFailure { onError("Install failed: ${it.message ?: "invalid script"}") }
                         .onSuccess { preview ->
                             openInstallPreview(act, preview) { allowIncog ->
-                                io.execute {
+                                runIo(io) {
                                     val saved = runCatching { Extensions.commitInstall(preview, incognito = allowIncog) }
                                     main.post {
                                         if (act.isFinishing || act.isDestroyed) return@post
@@ -406,14 +414,14 @@ object ExtUi {
         onInstalled: (Extensions.LoadedExt) -> Unit,
         loader: () -> Extensions.InstallPreview,
     ) {
-        io.execute {
+        runIo(io) {
             val res = runCatching(loader)
             main.post {
                 if (act.isFinishing || act.isDestroyed) return@post
                 res.onFailure { onError("Install failed: ${it.message ?: "invalid script"}") }
                     .onSuccess { preview ->
                         openInstallPreview(act, preview) { allowIncog ->
-                            io.execute {
+                            runIo(io) {
                                 val saved = runCatching { Extensions.commitInstall(preview, incognito = allowIncog) }
                                 main.post {
                                     if (act.isFinishing || act.isDestroyed) return@post
