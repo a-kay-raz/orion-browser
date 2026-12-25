@@ -1923,6 +1923,21 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
      */
     fun openActions(spec: MenuSpec) {
         menuCopyReset?.let { main.removeCallbacks(it); menuCopyReset = null }
+        main.removeCallbacks(longPress)
+        main.removeCallbacks(fanDwell)
+        main.removeCallbacks(fanDetentCheck)
+        main.removeCallbacks(navHold)
+        removeCallbacks(neckFollow); neckFollowTicks = 0
+        stopJellyImmediately()
+        vt?.recycle(); vt = null
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        moved = false; crossed = false; dragAxis = 0
+        fanArmed = false; fanActive = false; navTouch = false; navHoldFired = false; navCrossedDir = 0
+        brL.hot = false; brR.hot = false
+        card.spring(Spring.SCALE_X, 1f, 480f, 0.72f)
+        card.spring(Spring.SCALE_Y, 1f, 480f, 0.72f)
+        card.spring(Spring.TX, 0f, 480f, 0.72f)
+        card.spring(Spring.TY, 0f, 480f, 0.72f)
         buildMenu(spec, animate = true)
         setFace(Face.ACTIONS)
     }
