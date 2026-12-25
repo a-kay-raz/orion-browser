@@ -47,6 +47,9 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val main = android.os.Handler(android.os.Looper.getMainLooper())
     @Volatile private var loadGen = 0
+    private val historyPageSize = 500
+    private var historyHasMore = false
+    private var historyLoadingMore = false
 
     override fun onShow() {
         if (mode != "bookmarks") {
@@ -174,6 +177,16 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
             }
         }
         list.adapter = adapter
+        if (!isBm) {
+            list.setOnScrollListener(object : android.widget.AbsListView.OnScrollListener {
+                override fun onScrollStateChanged(view: android.widget.AbsListView, scrollState: Int) {}
+                override fun onScroll(view: android.widget.AbsListView, first: Int, visible: Int, total: Int) {
+                    if (historyHasMore && !historyLoadingMore && total > 0 && first + visible >= total - 30) {
+                        loadMoreHistory()
+                    }
+                }
+            })
+        }
         list.setOnItemClickListener { _, _, p, _ ->
             val e = (rows[p] as? Row.Visit)?.e ?: return@setOnItemClickListener
             openUrl(e.url)
@@ -399,45 +412,83 @@ class ListScreen(act: Activity, host: ScreenHost, private val startMode: String)
         spaces.forEach { addChip(it.name, it.id, it.color) }
     }
 
+    private fun buildHistoryRows(list: List<Entry>): ArrayList<Row> {
+        val built = ArrayList<Row>()
+        val zone = java.time.ZoneId.systemDefault()
+        val today = java.time.LocalDate.now(zone)
+        list.groupBy { java.time.Instant.ofEpochMilli(it.time).atZone(zone).toLocalDate() }
+            .forEach { (date, dayItems) ->
+                built += Row.Day(dayLabel(date, today), dayItems.size)
+                buildTree(dayItems, built)
+            }
+        return built
+    }
+
+    private fun loadMoreHistory() {
+        if (mode == "bookmarks" || !historyHasMore || historyLoadingMore || io.isShutdown) return
+        historyLoadingMore = true
+        val q = search.text.toString()
+        val spFilter = selectedSpaceId
+        val offset = items.size
+        val baseSnapshot = ArrayList(items)
+        val g = loadGen
+        try {
+            io.execute {
+                val extra = Db.history(q, limit = historyPageSize, spaceId = spFilter, offset = offset)
+                val merged = ArrayList<Entry>(baseSnapshot.size + extra.size)
+                merged.addAll(baseSnapshot)
+                merged.addAll(extra)
+                val built = buildHistoryRows(merged)
+                main.post {
+                    historyLoadingMore = false
+                    if (g != loadGen || act.isFinishing || act.isDestroyed) return@post
+                    historyHasMore = extra.size >= historyPageSize
+                    if (extra.isNotEmpty()) {
+                        items.addAll(extra)
+                        rows.clear(); rows.addAll(built)
+                        adapter.notifyDataSetChanged()
+                    }
+                }
+            }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {
+            historyLoadingMore = false
+        }
+    }
+
     private fun reload() {
         val q = search.text.toString()
         val m = mode
         val spFilter = if (m == "bookmarks") null else selectedSpaceId
         val g = ++loadGen
-        io.execute {
-            val loaded = if (m == "bookmarks") Db.bookmarks(q) else Db.history(q, spaceId = spFilter)
-            val built = ArrayList<Row>()
-            if (m == "bookmarks") loaded.forEach { built += Row.Visit(it) }
-            else {
-                val zone = java.time.ZoneId.systemDefault()
-                val today = java.time.LocalDate.now(zone)
-                loaded.groupBy { java.time.Instant.ofEpochMilli(it.time).atZone(zone).toLocalDate() }
-                    .forEach { (date, list) ->
-                        built += Row.Day(dayLabel(date, today), list.size)
-                        buildTree(list, built)
+        historyLoadingMore = false
+        if (io.isShutdown) return
+        try {
+            io.execute {
+                val loaded = if (m == "bookmarks") Db.bookmarks(q) else Db.history(q, limit = historyPageSize, spaceId = spFilter, offset = 0)
+                val built = if (m == "bookmarks") ArrayList<Row>().apply { loaded.forEach { this += Row.Visit(it) } } else buildHistoryRows(loaded)
+                main.post {
+                    if (g != loadGen || act.isFinishing || act.isDestroyed) return@post
+                    historyHasMore = m != "bookmarks" && loaded.size >= historyPageSize
+                    items.clear(); items.addAll(loaded)
+                    rows.clear(); rows.addAll(built)
+                    adapter.notifyDataSetChanged()
+                    empty.text = when {
+                        q.isNotBlank() -> "No matches for \"$q\""
+                        m == "bookmarks" -> "No bookmarks yet.\nHold the pill and tap Bookmark to save a page."
+                        else -> "Nothing here yet."
                     }
-            }
-            main.post {
-                if (g != loadGen || act.isFinishing || act.isDestroyed) return@post
-                items.clear(); items.addAll(loaded)
-                rows.clear(); rows.addAll(built)
-                adapter.notifyDataSetChanged()
-                empty.text = when {
-                    q.isNotBlank() -> "No matches for \"$q\""
-                    m == "bookmarks" -> "No bookmarks yet.\nHold the pill and tap Bookmark to save a page."
-                    else -> "Nothing here yet."
-                }
-                empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
-                clearAllBtn?.let { btn ->
-                    val hasAny = items.isNotEmpty()
-                    val filtered = q.isNotBlank() || spFilter != null
-                    btn.setLabel(if (filtered) "Filtered" else "Clear")
-                    btn.contentDescription = "Hold to clear ${historyClearScope(q, spFilter)}"
-                    btn.isEnabled = hasAny
-                    btn.alpha = if (hasAny) 1f else 0.42f
+                    empty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+                    clearAllBtn?.let { btn ->
+                        val hasAny = items.isNotEmpty()
+                        val filtered = q.isNotBlank() || spFilter != null
+                        btn.setLabel(if (filtered) "Filtered" else "Clear")
+                        btn.contentDescription = "Hold to clear ${historyClearScope(q, spFilter)}"
+                        btn.isEnabled = hasAny
+                        btn.alpha = if (hasAny) 1f else 0.42f
+                    }
                 }
             }
-        }
+        } catch (_: java.util.concurrent.RejectedExecutionException) {}
     }
 
     private fun itemMenu(e: Entry) {

@@ -132,16 +132,18 @@ object Db {
 
     private fun likeArg(s: String) = "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
-    fun history(filter: String = "", limit: Int = 500, spaceId: String? = null): List<Entry> {
+    fun history(filter: String = "", limit: Int = 500, spaceId: String? = null, offset: Int = 0): List<Entry> {
         val like = likeArg(filter)
+        val safeLimit = limit.coerceAtLeast(1)
+        val safeOffset = offset.coerceAtLeast(0)
         return if (spaceId == null) {
             query(
-                "SELECT id,url,title,last,parent,space_id FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $limit",
+                "SELECT id,url,title,last,parent,space_id FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $safeLimit OFFSET $safeOffset",
                 arrayOf(like),
             )
         } else {
             query(
-                "SELECT id,url,title,last,parent,space_id FROM history WHERE space_id=?2 AND (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') ORDER BY last DESC LIMIT $limit",
+                "SELECT id,url,title,last,parent,space_id FROM history WHERE space_id=?2 AND (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') ORDER BY last DESC LIMIT $safeLimit OFFSET $safeOffset",
                 arrayOf(like, spaceId),
             )
         }
