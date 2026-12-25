@@ -3,16 +3,28 @@
 // the WebView's own scrollY stays 0 and pull-to-refresh fired while scrolling. On every touch we
 // check whether anything under the finger is scrolled.
 // Also samples the bottom-edge background color so the docked pill strip matches the page.
-(function(){if(window.top!==window)return;var last=null;
-function send(v){if(v!==last){last=v;try{__emberScroll.top(v)}catch(_){}}}
-function topOf(n){if((window.scrollY||0)>0)return false;while(n&&n.nodeType===1){if(n.scrollTop>0)return false;n=n.parentElement}
+(function(){var isTop=window.top===window,last=null;
+function send(v,force){if(force||v!==last){last=v;try{__emberScroll.top(v)}catch(_){}}}
+function topOf(n){if((window.scrollY||0)>0)return false;while(n&&n.nodeType===1){if(n.scrollTop>0)return false;n=n.parentElement||(n.parentNode&&n.parentNode.host)||null}
 var s=document.scrollingElement;return !(s&&s.scrollTop>0)}
-var scrollRaf=0,scrollTarget=null;
-addEventListener('touchstart',function(e){send(topOf(e.target))},{capture:true,passive:true});
+var scrollRaf=0,scrollTarget=null,prevEl=null,prevY=0;
+function isRootScroller(n){return !n||n===document.scrollingElement||n===document.documentElement||n===document.body}
+addEventListener('touchstart',function(e){send(topOf(e.target),true)},{capture:true,passive:true});
 addEventListener('scroll',function(e){
 var t=e.target;scrollTarget=t&&t.nodeType===1?t:document.scrollingElement;
-if(!scrollRaf)scrollRaf=requestAnimationFrame(function(){scrollRaf=0;var n=scrollTarget&&scrollTarget.isConnected?scrollTarget:document.scrollingElement;send(topOf(n));});
+if(!scrollRaf)scrollRaf=requestAnimationFrame(function(){
+scrollRaf=0;
+var n=scrollTarget&&scrollTarget.isConnected?scrollTarget:document.scrollingElement;
+send(topOf(n),false);
+if(n&&(!isTop||!isRootScroller(n))&&n.scrollHeight>n.clientHeight+40&&__emberScroll.scroll){
+var y=n.scrollTop||0,max=Math.max(1,n.scrollHeight-n.clientHeight);
+var dy=n===prevEl?(y-prevY):0;
+prevEl=n;prevY=y;
+if(Math.abs(dy)>0.5){try{__emberScroll.scroll(y,dy,Math.max(0,Math.min(1,y/max)))}catch(_){}}
+}
+});
 },{capture:true,passive:true});
+if(!isTop)return;
 // ---- bottom-edge color sampling ------------------------------------------
 var lc='',qt=0;
 function opaqueBg(c){if(!c||c==='transparent')return false;var m=c.match(/rgba?\(\s*\d+\s*,\s*\d+\s*,\s*\d+(?:\s*,\s*([0-9.]+))?\s*\)/);return m?(m[1]===undefined||parseFloat(m[1])>=0.85):true}

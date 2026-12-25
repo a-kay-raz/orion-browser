@@ -103,6 +103,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         private const val REQ_EXT_IMPORT = 3
         private const val PERM_WEB = 10
         private const val PERM_GEO = 11
+        private class RecreateSnapshot(
+            val tabs: List<Tab>,
+            val currentId: Long?,
+            val activeSpaceId: String,
+        )
+        private var recreateSnapshot: RecreateSnapshot? = null
         private const val PERM_STORAGE = 12
         private const val PERM_NOTIF = 13
         private const val PERM_CAMERA_FILE = 14
@@ -499,27 +505,40 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         app.ember.browser.ext.Extensions.profileNameResolver = { tab -> profileNameFor(tab) }
         spaces = Spaces.decodeJson(Prefs.spacesJson)
-        activeSpaceId = Spaces.resolveSpaceId(Prefs.activeSpaceId, spaces)
-        deleteIncognitoProfile()
-        sweepOrphanSpaceProfiles()
-        runIo { File(cacheDir, "pdfs").listFiles()?.forEach { it.delete() } }
+        val snap = recreateSnapshot
+        recreateSnapshot = null
+        activeSpaceId = Spaces.resolveSpaceId(snap?.activeSpaceId ?: Prefs.activeSpaceId, spaces)
+        if (snap == null) {
+            deleteIncognitoProfile()
+            sweepOrphanSpaceProfiles()
+            runIo { File(cacheDir, "pdfs").listFiles()?.forEach { it.delete() } }
+        }
 
         // Opened fresh: start on the home screen, keeping the tabs. "Fresh" also covers Android
         // bringing back a closed Orion (after an update, or when it was cleared from memory),
         // unless the user came back through the recent-apps screen. A rotation / theme change
-        // in the same process keeps the current tab.
+        // in the same process keeps the exact in-memory tab list (including incognito tabs).
         val newProcess = !EmberApp.browserCreated
         EmberApp.browserCreated = true
         val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-        val fresh = Prefs.homeOnStart && (savedInstanceState == null || (newProcess && !fromRecents))
-        restoreTabs(select = !fresh)
-        // A link is opened once. When Android re-creates Orion (rotation, theme change, or from
-        // recent apps) savedInstanceState != null or fromRecents is set, so we skip re-opening it.
-        // A fresh cold start with an external link should open it even if it matches the last one.
-        val handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent) else false
-        if (!handled) {
-            if (fresh) spaceTabs().lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
-            else if (spaceTabs().isEmpty()) openTab(HOME_URL, parent = null)
+        val handled: Boolean
+        if (snap != null) {
+            tabs.addAll(snap.tabs)
+            val target = tabs.firstOrNull { it.id == snap.currentId } ?: spaceTabs().lastOrNull() ?: tabs.lastOrNull()
+            if (target != null) select(target)
+            else openTab(HOME_URL, parent = null)
+            handled = true
+        } else {
+            val fresh = Prefs.homeOnStart && (savedInstanceState == null || (newProcess && !fromRecents))
+            restoreTabs(select = !fresh)
+            // A link is opened once. When Android re-creates Orion (rotation, theme change, or from
+            // recent apps) savedInstanceState != null or fromRecents is set, so we skip re-opening it.
+            // A fresh cold start with an external link should open it even if it matches the last one.
+            handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent) else false
+            if (!handled) {
+                if (fresh) spaceTabs().lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
+                else if (spaceTabs().isEmpty()) openTab(HOME_URL, parent = null)
+            }
         }
         if (current == null) select(spaceTabs().lastOrNull() ?: tabs.last())
         introOpen = Prefs.seenVersion.isEmpty() // maybe a fresh install: hold the notification ask for the intro
@@ -665,6 +684,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         tabs.forEach { it.webView?.let { w -> applyDarkPages(w) } }
     }
 
+    /** Refresh pill swipe-bracket visibility live after toggling pill gestures. */
+    fun applyPillGestures() = island.refreshGestureSetting()
+
     /** Android is short of memory: put every tab but the one on screen (and playing media) to sleep. */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)
@@ -750,9 +772,25 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         main.removeCallbacksAndMessages(null)
         suggestions.destroy()
         downloads.destroy()
-        tabs.forEach {
-            it.screen?.let { sc -> sc.onHide(); sc.onDestroy() }
-            it.webView?.let { w -> app.ember.browser.ext.Extensions.detach(w); w.destroy() }
+        if (isChangingConfigurations && tabs.isNotEmpty()) {
+            tabs.forEach { t ->
+                t.webView?.let { w ->
+                    if (!t.isHome && t.internal == null && t.pdfFile == null && t.pdfUri == null) {
+                        t.saved = Bundle().also { b -> runCatching { w.saveState(b) } }
+                    }
+                    app.ember.browser.ext.Extensions.detach(w)
+                    w.destroy()
+                    t.webView = null
+                }
+                t.screen?.let { sc -> sc.onHide(); sc.onDestroy(); t.screen = null }
+            }
+            recreateSnapshot = RecreateSnapshot(tabs.toList(), current?.id, activeSpaceId)
+        } else {
+            recreateSnapshot = null
+            tabs.forEach {
+                it.screen?.let { sc -> sc.onHide(); sc.onDestroy() }
+                it.webView?.let { w -> app.ember.browser.ext.Extensions.detach(w); w.destroy() }
+            }
         }
         io.shutdown()  // queued writes finish; no new work after this
         scriptletHandles.clear()
@@ -1557,7 +1595,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandMediaToggle() {
         val m = mediaTab ?: return
-        m.webView?.evaluateJavascript(PageScripts.toggleMediaJs(), null)
+        val k = PageScripts.TOGGLE
+        val bg = m !== current || !activityResumed
+        m.webView?.let { w ->
+            wakeMediaView(w)
+            w.evaluateJavascript("window['$k']&&window['$k']($bg)", null)
+        }
     }
 
     override fun islandMediaTap() {
@@ -2200,9 +2243,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             captureThumb(p)
             p.screen?.let { sc -> if (p !== t) { sc.onHide(); webContainer.removeView(sc.root) } }
             p.webView?.let { w ->
-                // Keep a tab that is playing media running in the background.
-                if (p !== mediaTab) w.onPause()
-                webContainer.removeView(w)
+                if (p === mediaTab && Prefs.mediaPopup && !p.incognito) {
+                    // Keep the media WebView attached (INVISIBLE) and held so switching/opening a
+                    // tab never triggers Chromium's detach-pause or the site's visibility pause.
+                    w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h'](true)", null)
+                    w.visibility = View.INVISIBLE
+                } else {
+                    if (p !== mediaTab) w.onPause()
+                    w.visibility = View.VISIBLE
+                    webContainer.removeView(w)
+                }
+            }
+        }
+        // Clean up any previously parked background WebView that is no longer the active media tab.
+        for (i in webContainer.childCount - 1 downTo 0) {
+            val child = webContainer.getChildAt(i)
+            if (child is WebView && child !== t.webView && child !== mediaTab?.webView) {
+                child.visibility = View.VISIBLE
+                webContainer.removeViewAt(i)
             }
         }
         current = t
@@ -2212,12 +2270,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         saveTabs()
         if (t.internal != null || t.pdfFile != null || t.pdfUri != null) { showScreen(t); return }
         val w = ensureWebView(t, loadUrl = true)
+        w.visibility = View.VISIBLE
         if (w.parent !== webContainer) {
             (w.parent as? ViewGroup)?.removeView(w)
             webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+        } else {
+            w.bringToFront()
         }
-        w.visibility = View.VISIBLE
-        webContainer.bringChildToFront(w)
+        if (t === mediaTab && activityResumed) {
+            w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h'](false)", null)
+        }
         if (!wallet.showing) webContainer.alpha = 1f
         w.onResume()
         if (prev !== t) app.ember.browser.ext.Extensions.onTabActivated(t)
@@ -2480,10 +2542,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
             }
             Thumbs.keepOnly(this, tabs.map { it.key }.toSet())
-            // Every saved tab comes back, however old: a restart must land where
-            // the app was left, with nothing quietly tidied away (the old
-            // week-untouched auto-close did exactly that).
+            // Every saved tab comes back, however old, unless the user turned
+            // Auto-close tabs on in Settings (default Off: a restart must land
+            // where the app was left, nothing quietly tidied away).
             val cur = curTab ?: tabs.filter { it.lastUsed > 0 }.maxByOrNull { it.lastUsed } ?: tabs.lastOrNull()
+            val maxDays = Prefs.autoCloseDays
+            val old = if (maxDays > 0) {
+                val cutoff = maxDays * 86_400_000L
+                tabs.filter { it !== cur && !it.pinned && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > cutoff }
+            } else emptyList()
+            if (old.isNotEmpty() && old.size < tabs.size) {
+                tabs.removeAll(old)
+                val ageText = if (maxDays == 7) "a week" else "$maxDays days"
+                main.postDelayed({
+                    island.ask("🧹", "Closed ${old.size} old tab" + (if (old.size > 1) "s" else ""), "Not opened for $ageText", "OK", "Undo", timeoutMs = 7000) { undo ->
+                        if (undo) { tabs.addAll(old); saveTabs(); island.flash("✓ Tabs are back") }
+                    }
+                }, 1200)
+            }
             if (select) cur?.let {
                 if (activeSpaceId != it.spaceId) { activeSpaceId = it.spaceId; Prefs.activeSpaceId = activeSpaceId }
                 select(it)
@@ -2944,8 +3020,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val contentH = w.contentHeight * resources.displayMetrics.density
         val max = (contentH - w.height).coerceAtLeast(1f)
         val p = (y / max).coerceIn(0f, 1f)
+        onScrollDelta(t, w, y, y - oldY, p)
+    }
+
+    private fun onScrollDelta(t: Tab, w: WebView, y: Int, dy: Int, p: Float) {
+        if (t !== current || t.isHome) return
         island.setReadProgress(p)
-        val dy = y - oldY
         if (island.face.big || !Prefs.shrinkWhileReading) return
         val atBottom = p >= 0.985f
         val now = SystemClock.uptimeMillis()
@@ -2973,7 +3053,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         readAccumPx += dy
         if (!island.isReading) {
             if (readAccumPx < 0) readAccumPx = 0
-            val canShrink = w.progress >= 100 &&
+            val canShrink = (t.pageCommitted || w.progress >= 100) &&
                 now - lastReadToggleAt >= 1200L &&
                 now - lastLiftFlipAt >= 1000L
             if (canShrink && readAccumPx > dp(56) && y > dp(140) && !atBottom) {
@@ -3794,6 +3874,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             val o = JSONObject()
             o.put("incognito", t.incognito)
             o.put("theme", Palette.theme.name.lowercase())
+            o.put("is24h", android.text.format.DateFormat.is24HourFormat(this@BrowserActivity))
+            o.put("clock", if (t.incognito) "" else Prefs.homeClock)
+            o.put("note", if (t.incognito) "" else Prefs.homeNote)
             o.put("widgets", JSONArray(Prefs.WIDGETS.map { it.first }.filter { Prefs.widgetOn(it) }))
             // read-later is saved browsing, like favourites: never shown in incognito
             o.put("later", JSONArray(if (t.incognito) emptyList<JSONObject>() else Prefs.readLater.take(3).map { JSONObject().put("u", it.first).put("t", it.second) }))
@@ -3853,6 +3936,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (!on) island.visibility = View.VISIBLE
         } }
 
+        @JavascriptInterface
+        fun setClock(style: String) {
+            if (!ok() || t.incognito) return
+            if (style !in setOf("stack", "bubble", "breathe", "neon", "serif", "mono", "retro")) return
+            Prefs.homeClock = style
+        }
+
+        @JavascriptInterface
+        fun setNote(text: String) {
+            if (!ok() || t.incognito) return
+            Prefs.homeNote = text.take(20_000)
+        }
+
         /** A read-later page tapped on the home widget: open it here and take it off the list. */
         @JavascriptInterface
         fun later(url: String) { if (ok() && !t.incognito) runOnUiThread {
@@ -3866,6 +3962,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private inner class ScrollBridge(val t: Tab) {
         @JavascriptInterface fun top(b: Boolean) { t.atTop = b }
+        @JavascriptInterface fun scroll(yCss: Double, dyCss: Double, progress: Double) {
+            if (!yCss.isFinite() || !dyCss.isFinite() || !progress.isFinite()) return
+            runOnUiThread {
+                val w = t.webView ?: return@runOnUiThread
+                val d = resources.displayMetrics.density
+                onScrollDelta(t, w, (yCss * d).toInt(), (dyCss * d).toInt(), progress.toFloat().coerceIn(0f, 1f))
+            }
+        }
         @JavascriptInterface fun barColor(css: String) {
             val col = parseCssColor(css) ?: return
             runOnUiThread {
@@ -4235,7 +4339,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (!t.incognito && t in tabs) saveTabs()
             app.ember.browser.ext.Extensions.onPageStarted(t)
             t.blocked.set(0)
-            t.atTop = view.scrollY <= 0
+            t.atTop = true
+            t.pageCommitted = false
             t.art = null; t.artUrl = null
             if (!sameHost) { t.favicon = favicon; view.settings.textZoom = Prefs.textZoomFor(t.host) }
             t.reader = false
@@ -4270,6 +4375,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageCommitVisible(view: WebView, url: String) {
+            t.pageCommitted = true
             // Once a popup tab commits a real page, treat further navigation as normal browsing.
             if (url.startsWith("http")) { t.popupOpenerUrl = null; t.expectedPopupUrl = null }
             // Pages that don't paint a background are meant to be on white (like any browser);
@@ -4294,6 +4400,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
 
         override fun onPageFinished(view: WebView, url: String) {
+            t.pageCommitted = true
             if (url.startsWith("http")) { t.popupOpenerUrl = null; t.expectedPopupUrl = null }
             // window.open('about:blank') + document.write(ad iframe): no navigation
             // ever reaches the gate. If the written page embeds a list-matched

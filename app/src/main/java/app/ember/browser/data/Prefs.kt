@@ -215,6 +215,11 @@ object Prefs {
         get() = p.getBoolean("restoreTabs", true)
         set(v) { p.edit().putBoolean("restoreTabs", v).commit() }
 
+    /** Auto-close untouched tabs after this many days (0 = Off). */
+    var autoCloseDays: Int
+        get() = p.getInt("autoCloseDays", 0) // Off by default: remember-tab wins until the user opts in
+        set(v) = p.edit().putInt("autoCloseDays", v).apply()
+
     /** Downloads screen layout: true = horizontal rows, false = 2-column card grid. */
     var downloadsListView: Boolean
         get() = p.getBoolean("downloadsListView", false)
@@ -318,6 +323,11 @@ object Prefs {
     var shrinkWhileReading: Boolean
         get() = p.getBoolean("shrinkReading", true)
         set(v) { p.edit().putBoolean("shrinkReading", v).commit() }
+
+    /** Allow horizontal/vertical swipe and pull gestures on the bottom pill (tap & hold remain active). */
+    var pillGestures: Boolean
+        get() = p.getBoolean("pillGestures", true)
+        set(v) = p.edit().putBoolean("pillGestures", v).apply()
 
     /** Translate target language (ISO code); empty = the phone's language. */
     var translateTo: String
@@ -465,6 +475,15 @@ object Prefs {
     var webAppsJson: String
         get() = p.getString("webAppsJson", "") ?: ""
         set(v) = p.edit().putString("webAppsJson", v).apply()
+
+    /** Home screen clock style and sticky note, shared across tabs/Spaces and safe from site-data clears. */
+    var homeClock: String
+        get() = p.getString("homeClock", "") ?: ""
+        set(v) = p.edit().putString("homeClock", v).apply()
+
+    var homeNote: String
+        get() = p.getString("homeNote", "") ?: ""
+        set(v) = p.edit().putString("homeNote", v).apply()
 
     fun isValidCustomSearch(raw: String): Boolean {
         val v = raw.trim()

@@ -18,7 +18,11 @@ import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
+import androidx.webkit.ProfileStore
+import androidx.webkit.WebViewCompat
+import androidx.webkit.WebViewFeature
 import app.ember.browser.BrowserActivity
+import app.ember.browser.Spaces
 import app.ember.browser.EmberApp
 import app.ember.browser.R
 import app.ember.browser.UserClient
@@ -98,6 +102,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         if (Prefs.theme == Theme.GLASS) clarityRow()
         toggle(R.drawable.ic_reader, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
         toggle(R.drawable.ic_lift_up, "Lift page above pill", Prefs.pillUp ?: Prefs.liftPage) { Prefs.liftPage = it; Prefs.pillUp = null; (act as? app.ember.browser.BrowserActivity)?.applyLift() }
+        toggle(R.drawable.ic_sparkles, "Pill swipe gestures", Prefs.pillGestures) { Prefs.pillGestures = it; (act as? BrowserActivity)?.applyPillGestures() }
         toggle(R.drawable.ic_play, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
         toggle(R.drawable.ic_moon, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it; (act as? app.ember.browser.BrowserActivity)?.applyDarkPagesAll() }
         toggle(R.drawable.ic_fullscreen, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }
@@ -132,6 +137,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         section()
         toggle(R.drawable.ic_home, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
         toggle(R.drawable.ic_tabs, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
+        row(R.drawable.ic_tabs, "Auto-close tabs", autoCloseLabel()) { pickAutoClose() }
         row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
         row(R.drawable.ic_globe, "Web apps", webAppsSummary()) { openWebApps() }
         row(R.drawable.ic_sparkles, "Gesture guide", "Replay the pill tour") { (act as? BrowserActivity)?.replayGestureGuide() }
@@ -150,6 +156,16 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     private fun appVersion(): String =
         runCatching { act.packageManager.getPackageInfo(act.packageName, 0).versionName }.getOrNull() ?: "?"
+
+    private fun autoCloseLabel() = if (Prefs.autoCloseDays <= 0) "Off" else "${Prefs.autoCloseDays} days"
+
+    private fun pickAutoClose() {
+        val s = Sheet(act, "Auto-close old tabs", "Pinned tabs and your active tab are always kept")
+        for ((days, label) in listOf(0 to "Off", 7 to "After 7 days", 14 to "After 14 days", 30 to "After 30 days")) {
+            s.option(label, null, R.drawable.ic_tabs, selected = Prefs.autoCloseDays == days) { Prefs.autoCloseDays = days; build() }
+        }
+        s.show()
+    }
 
     private fun webAppsSummary(): String {
         val count = app.ember.browser.WebApps.decodeJson(Prefs.webAppsJson).size
@@ -516,16 +532,30 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 if (checked[1]) {
                     CookieManager.getInstance().apply { removeAllCookies(null); flush() }
                     WebStorage.getInstance().deleteAllData()
-                    // Isolated Space + incognito profiles keep their own
-                    // cookies: clear every profile, not just the default.
+                }
+                if (checked[2]) runCatching { WebView(this).apply { clearCache(true); destroy() } }
+                if ((checked[1] || checked[2]) && WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) {
                     runCatching {
-                        val store = androidx.webkit.ProfileStore.getInstance()
-                        for (name in store.allProfileNames) {
-                            runCatching { store.getProfile(name)?.cookieManager?.apply { removeAllCookies(null); flush() } }
+                        val store = ProfileStore.getInstance()
+                        val spaceProfiles = store.allProfileNames.filter { it.startsWith(Spaces.SPACE_PROFILE_PREFIX) }
+                        for (name in spaceProfiles) {
+                            val prof = runCatching { store.getProfile(name) }.getOrNull() ?: continue
+                            if (checked[1]) {
+                                runCatching { prof.cookieManager.apply { removeAllCookies(null); flush() } }
+                                runCatching { prof.webStorage.deleteAllData() }
+                            }
+                            if (checked[2]) {
+                                runCatching {
+                                    WebView(this).apply {
+                                        WebViewCompat.setProfile(this, name)
+                                        clearCache(true)
+                                        destroy()
+                                    }
+                                }
+                            }
                         }
                     }
                 }
-                if (checked[2]) runCatching { WebView(this).apply { clearCache(true); destroy() } }
                 toast("Cleared")
             }.show()
     }

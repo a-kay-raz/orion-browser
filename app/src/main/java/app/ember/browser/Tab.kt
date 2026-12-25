@@ -98,6 +98,8 @@ class Tab(
     var artUrl: String? = null
     /** Reported by the page: true when nothing under the finger is scrolled (pull-to-refresh allowed). */
     @Volatile var atTop = true
+    /** True once the current document has painted its first visible frame (`onPageCommitVisible`/`onPageFinished`). */
+    @Volatile var pageCommitted = false
     /** Background color reported for the page bottom edge. */
     var bottomBarColor: Int? = null
     /** Small screenshot for the tab cards. */

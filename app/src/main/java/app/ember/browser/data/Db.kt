@@ -139,16 +139,18 @@ object Db {
     /** A LIKE pattern matching the search text literally: %, _ and \ are not wildcards. */
     private fun likeArg(s: String) = "%" + s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
 
-    fun history(filter: String = "", limit: Int = 500, spaceId: String? = null): List<Entry> {
+    fun history(filter: String = "", limit: Int = 500, spaceId: String? = null, offset: Int = 0): List<Entry> {
         val like = likeArg(filter)
+        val safeLimit = limit.coerceAtLeast(1)
+        val safeOffset = offset.coerceAtLeast(0)
         return if (spaceId == null) {
             query(
-                "SELECT id,url,title,last,parent,visits,space_id FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $limit",
+                "SELECT id,url,title,last,parent,visits,space_id FROM history WHERE url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\' ORDER BY last DESC LIMIT $safeLimit OFFSET $safeOffset",
                 arrayOf(like),
             )
         } else {
             query(
-                "SELECT id,url,title,last,parent,visits,space_id FROM history WHERE space_id=?2 AND (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') ORDER BY last DESC LIMIT $limit",
+                "SELECT id,url,title,last,parent,visits,space_id FROM history WHERE space_id=?2 AND (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\') ORDER BY last DESC LIMIT $safeLimit OFFSET $safeOffset",
                 arrayOf(like, spaceId),
             )
         }
@@ -156,6 +158,23 @@ object Db {
 
     fun deleteHistory(id: Long) = h.writableDatabase.delete("history", "id=?", arrayOf(id.toString()))
     fun clearHistory() = h.writableDatabase.delete("history", null, null)
+
+    /** Delete history rows matching the active search [filter] and/or [spaceId]. */
+    fun clearHistoryFiltered(filter: String = "", spaceId: String? = null): Int {
+        if (filter.isBlank() && spaceId == null) return clearHistory()
+        val like = likeArg(filter)
+        return if (spaceId == null) {
+            h.writableDatabase.delete("history", "url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\'", arrayOf(like))
+        } else if (filter.isBlank()) {
+            h.writableDatabase.delete("history", "space_id=?", arrayOf(spaceId))
+        } else {
+            h.writableDatabase.delete(
+                "history",
+                "space_id=?2 AND (url LIKE ?1 ESCAPE '\\' OR title LIKE ?1 ESCAPE '\\')",
+                arrayOf(like, spaceId),
+            )
+        }
+    }
 
     // ---------- bookmarks ----------
     fun bookmarks(filter: String = ""): List<Entry> = query(

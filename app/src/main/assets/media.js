@@ -287,10 +287,20 @@
     if (on) held = true; else letGo = setTimeout(function () { held = false; }, 1500);
   }
 
-  function toggle() {
+  function toggle(bg) {
     var playing = all().filter(function (m) { return !m.paused && !m.ended; });
-    if (playing.length) { userPaused = true; mine(function () { playing.forEach(function (m) { m.pause(); }); }); }
-    else { var m = last || all()[0]; if (m) m.play(); }
+    if (playing.length) {
+      userPaused = true;
+      waking = 0;
+      if (handlers['pause']) { try { mine(function () { handlers['pause']({ action: 'pause' }); }); return; } catch (_) {} }
+      mine(function () { playing.forEach(function (m) { m.pause(); }); });
+    } else {
+      userPaused = false;
+      if (bg && bridge.bg && bridge.bg()) { waking = Date.now() + 2500; hold(true); }
+      if (handlers['play']) { try { mine(function () { handlers['play']({ action: 'play' }); }); return; } catch (_) {} }
+      var m = last || all()[0];
+      if (m) m.play();
+    }
   }
   function act(a, arg) {
     if (a === 'seekto' && typeof arg === 'number' && isFinite(arg)) {

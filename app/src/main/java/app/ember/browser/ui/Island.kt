@@ -183,6 +183,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             }
             clipToOutline = true
             elevation = c.dp(8f)
+            if (Build.VERSION.SDK_INT >= 28 && Palette.light) {
+                outlineAmbientShadowColor = Color.TRANSPARENT
+                outlineSpotShadowColor = Color.TRANSPARENT
+            }
         }
 
         override fun onDetachedFromWindow() {
@@ -285,6 +289,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val cardBackdrop = KyantBackdrop(ctx)
     private val bubbleBackdrop = KyantBackdrop(ctx)
     private val plusBackdrop = KyantBackdrop(ctx)
+    private val mediaBackdrop = KyantBackdrop(ctx)
     private var backdropActive = false
     private var backdropBusy = false
     private var backdropDirty = false
@@ -329,7 +334,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (Palette.glass) {
                 cardBackdrop.fadeToAlpha(backdropAlpha())
                 bubbleBackdrop.fadeToAlpha(pillBackdropAlpha())
-                plusBackdrop.fadeToAlpha(pillBackdropAlpha())
+                plusBackdrop.fadeToAlpha(pillBackdropAlpha()); mediaBackdrop.fadeToAlpha(pillBackdropAlpha())
             }
             scheduleBackdrop(60)  // fresh frame at the settled pill size
         }
@@ -354,6 +359,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
     private val brL = BracketView(ctx, true)
     private val brR = BracketView(ctx, false)
+    private val mediaBtn = FrameLayout(ctx)
+    private val mediaBtnThumb = FavView(ctx, PILL_H - 8f, (PILL_H - 8f) / 2f, 13f)
+    private val mediaBtnScrim = View(ctx).apply {
+        background = GradientDrawable().apply { shape = GradientDrawable.OVAL; setColor(0x66000000) }
+    }
+    private val mediaBtnIcon = icon(R.drawable.ic_play, 16f, Color.WHITE)
     private val bubbleRing = RingView(ctx)
     private val bubble = FrameLayout(ctx)
     /** New tab: a small round twin of the pill on its right (hold = incognito). */
@@ -574,6 +585,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val shToggle = pillButton("Turn off here", false)
     private val shUpdate = pillButton("Update lists", true)
 
+    private fun clearLightShadow(v: View) {
+        if (Build.VERSION.SDK_INT >= 28 && Palette.light) {
+            v.outlineAmbientShadowColor = Color.TRANSPARENT
+            v.outlineSpotShadowColor = Color.TRANSPARENT
+        }
+    }
+
     init {
         orientation = HORIZONTAL
         gravity = Gravity.CENTER
@@ -583,10 +601,30 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         pinRow.orientation = HORIZONTAL; pinRow.gravity = Gravity.CENTER_VERTICAL
         pinRow.visibility = GONE
         addView(pinRow, LayoutParams(-2, dpi(PILL_H)))
+        mediaBtn.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }
+        mediaBtn.elevation = dp(8f); mediaBtn.clipRound(dp(PILL_H / 2))
+        clearLightShadow(mediaBtn)
+        mediaBtn.addView(mediaBackdrop, FrameLayout.LayoutParams(-1, -1))
+        mediaBtn.addView(mediaBtnThumb, FrameLayout.LayoutParams(dpi(PILL_H - 8f), dpi(PILL_H - 8f), Gravity.CENTER))
+        mediaBtn.addView(mediaBtnScrim, FrameLayout.LayoutParams(dpi(PILL_H - 8f), dpi(PILL_H - 8f), Gravity.CENTER))
+        mediaBtn.addView(mediaBtnIcon, FrameLayout.LayoutParams(dpi(16f), dpi(16f), Gravity.CENTER))
+        mediaBtn.contentDescription = "Play or pause media"
+        mediaBtn.visibility = GONE
+        mediaBtn.setOnTouchListener { v, e ->
+            when (e.actionMasked) {
+                MotionEvent.ACTION_DOWN -> { v.spring(Spring.SCALE_X, 0.9f); v.spring(Spring.SCALE_Y, 0.9f) }
+                MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> { v.spring(Spring.SCALE_X, 1f); v.spring(Spring.SCALE_Y, 1f) }
+            }
+            false
+        }
+        mediaBtn.setOnClickListener { Haptics.tap(it); host.islandMediaToggle() }
+        mediaBtn.setOnLongClickListener { Haptics.long(it); host.islandMediaTap(); true }
+        addView(mediaBtn, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginEnd = dpi(8f) })
         card.addView(cardBackdrop, FrameLayout.LayoutParams(-1, -1))
         addView(card, LayoutParams(dpi(280f), dpi(PILL_H)))
         bubble.contentDescription = "Downloads"
         bubble.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; bubble.elevation = dp(8f); bubble.clipRound(dp(PILL_H / 2))
+        clearLightShadow(bubble)
         bubble.addView(bubbleBackdrop, FrameLayout.LayoutParams(-1, -1))
         bubble.addView(bubbleRing, FrameLayout.LayoutParams(dpi(30f), dpi(30f), Gravity.CENTER))
         bubble.visibility = GONE
@@ -594,6 +632,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         addView(bubble, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = dpi(8f) })
         // just under the pill (elevation 7 < 8), so the drop is born from inside the pill's end
         plus.background = pillBg(ctx).apply { cornerRadius = dp(PILL_H / 2) }; plus.elevation = dp(7f); plus.clipRound(dp(PILL_H / 2))
+        clearLightShadow(plus)
         plus.addView(plusBackdrop, FrameLayout.LayoutParams(-1, -1))
         plusIcon.imageTintList = android.content.res.ColorStateList.valueOf(Palette.INK)
         plus.visibility = INVISIBLE
@@ -895,7 +934,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun target(f: Face): Pair<Float, Float> {
         val sw = resources.displayMetrics.widthPixels.toFloat()
-        val small = min(sw - dp(70f), dp(300f)) - if (plusOn(f)) dp(PILL_H + plusGap) + pinWidth() else 0f
+        val mediaW = if (mediaOn && f == Face.IDLE) dp(PILL_H + plusGap) else 0f
+        val small = min(sw - dp(70f), dp(300f)) - (if (plusOn(f)) dp(PILL_H + plusGap) + pinWidth() else 0f) - mediaW
         val big = min(sw - dp(24f), dp(440f))
         return when (f) {
             Face.IDLE -> idleWidth(small) to dp(PILL_H)
@@ -936,7 +976,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** One UI pill: only as wide as tile + text. */
     private fun idleWidth(max: Float): Float {
         val text = idleText.paint.measureText(idleText.text?.toString() ?: "")
-        return (dp(TEXT_L + textR()) + text + dp(4f)).coerceIn(min(dp(220f), max), max)
+        val minW = if (mediaOn) dp(150f) else dp(220f)
+        return (dp(TEXT_L + textR()) + text + dp(4f)).coerceIn(min(minW, max), max)
     }
 
     private fun setFace(f: Face) {
@@ -969,6 +1010,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         resize()
         updateBrackets()
+        updateMediaBtn()
         updateBubble()
         updatePlus()
         updatePinRow()
@@ -1009,6 +1051,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (p != hasPrev || n != hasNext) { hasPrev = p; hasNext = n; updateBrackets() }
     }
 
+    fun refreshGestureSetting() = updateBrackets()
+
     private fun resize() {
         val (w, h) = target(face)
         val damping = if (face.big) Spring.SMOOTH else Spring.BOUNCY
@@ -1018,11 +1062,30 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun updateBrackets() {
         val big = face.big
+        val gesturesOn = app.ember.browser.data.Prefs.pillGestures
         for (b in arrayOf(brL, brR)) {
-            val present = if (b === brL) hasPrev else hasNext
+            val present = gesturesOn && (if (b === brL) hasPrev else hasNext)
             b.spring(Spring.ALPHA, if (big || !present) 0f else if (face == Face.MINI) 0.7f else 1f, Spring.SOFT, Spring.SMOOTH)
             b.spring(Spring.SCALE_X, if (big) 0.4f else 1f)
             b.spring(Spring.SCALE_Y, if (big) 0.4f else if (face == Face.MINI) 0.65f else 1f)
+        }
+    }
+
+    private fun updateMediaBtn() {
+        val show = mediaOn && face == Face.IDLE
+        if (show) {
+            (mediaBtn.layoutParams as? LayoutParams)?.let { lp ->
+                val m = dpi(plusGap)
+                if (lp.marginEnd != m) { lp.marginEnd = m; mediaBtn.layoutParams = lp }
+            }
+        }
+        if (show && mediaBtn.visibility != VISIBLE) {
+            mediaBtn.visibility = VISIBLE
+            mediaBtn.spring(Spring.SCALE_X, 1f, from = 0.3f)
+            mediaBtn.spring(Spring.SCALE_Y, 1f, from = 0.3f)
+            mediaBtn.spring(Spring.ALPHA, 1f, from = 0f)
+        } else if (!show && mediaBtn.visibility == VISIBLE) {
+            mediaBtn.visibility = GONE
         }
     }
 
@@ -1111,7 +1174,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (key == homeKey) return
         homeKey = key
         val gap = if (key >= 0) 8f else 5f
-        if (gap != plusGap) { plusGap = gap; applyDrop(); if (!face.big) resize() }
+        if (gap != plusGap) {
+            plusGap = gap
+            (mediaBtn.layoutParams as? LayoutParams)?.let { lp ->
+                val m = dpi(plusGap)
+                if (lp.marginEnd != m) { lp.marginEnd = m; mediaBtn.layoutParams = lp }
+            }
+            applyDrop()
+            if (!face.big) resize()
+        }
         if (mediaOn && !face.big && face != Face.FLASH) setFace(restingFace())
         if (key < 0 || dropWant == 0f) return
         if (dropT < 0.05f) { spring(DROP, 0f, from = 0f); emerge() }
@@ -1236,11 +1307,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         c.restore()
     }
 
-    private fun restingFace() = when {
-        readingMini -> Face.MINI
-        mediaOn && homeKey < 0 -> Face.MEDIA   // the home page stays a plain pill, even with music on
-        else -> Face.IDLE
-    }
+    private fun restingFace() = if (readingMini) Face.MINI else Face.IDLE
 
     // ------------------------------------------------------------------ gestures (small faces)
 
@@ -1397,7 +1464,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         buildJellyVerts()
         val bx = jellyBlurX
         val by = jellyBlurY
-        val shadow = !Palette.light || abs(jellyPullY) > 0.5f || abs(jellyPullX) > 0.5f
+        val shadow = !Palette.light
         if (Build.VERSION.SDK_INT >= 31 && c.isHardwareAccelerated && (bx > 0.25f || by > 0.25f)) {
             val pad = dpi(64f)
             val node = (jellyNode as? RenderNode) ?: RenderNode("jelly").also { jellyNode = it }
@@ -1638,7 +1705,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     val dx = curX - sx; val dy = curY - sy
                     if (!moved && hypot(dx, dy) > slop) {
                         main.removeCallbacks(navHold)
-                        if (abs(dy) > abs(dx) * 0.8f) {
+                        if (app.ember.browser.data.Prefs.pillGestures && abs(dy) > abs(dx) * 0.8f) {
                             // Vertical drag starting on the right nav chevron: hand off to pill drag
                             // (Wallet / Space fan / Save) instead of swallowing the upward swipe.
                             navTouch = false
@@ -1651,6 +1718,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                         }
                     }
                     if (navTouch) {
+                        if (!app.ember.browser.data.Prefs.pillGestures) return
                         val maxDrag = dp(18f)
                         navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
                         val wantDir = when {
@@ -1682,6 +1750,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     return
                 }
                 val dx = curX - sx; val dy = curY - sy
+                if (!app.ember.browser.data.Prefs.pillGestures && takeover == null) {
+                    if (!moved && hypot(dx, dy) > slop) {
+                        moved = true
+                        main.removeCallbacks(longPress)
+                    }
+                    return
+                }
                 if (!moved && hypot(dx, dy) > slop) {
                     moved = true
                     dragAxis = if (abs(dy) > abs(dx) * 0.7f) 2 else 1
@@ -1776,6 +1851,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     }
                     brL.hot = false; brR.hot = false
                     if (kind >= 0 && f(kind)) { Haptics.open(card); return }
+                }
+                if (!app.ember.browser.data.Prefs.pillGestures) {
+                    brL.hot = false; brR.hot = false
+                    if (!moved) tap(e)
+                    return
                 }
                 when {
                     abs(dx) > abs(dy) && (abs(dx) > dp(56f) || (abs(vx) > fling && abs(dx) > dp(20f))) -> {
@@ -1969,9 +2049,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (v is android.view.ViewGroup) for (i in 0 until v.childCount) walk(v.getChildAt(i))
         }
         walk(this)  // card, bubble, plus and the address field all live under the island
-        cardBackdrop.applyClarity(); bubbleBackdrop.applyClarity(); plusBackdrop.applyClarity()
+        cardBackdrop.applyClarity(); bubbleBackdrop.applyClarity(); plusBackdrop.applyClarity(); mediaBackdrop.applyClarity()
         pinBackdrops.forEach { it.applyClarity(); it.targetAlpha = pillBackdropAlpha() }
-        cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = pillBackdropAlpha(); plusBackdrop.targetAlpha = pillBackdropAlpha()
+        cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = pillBackdropAlpha(); plusBackdrop.targetAlpha = pillBackdropAlpha(); mediaBackdrop.targetAlpha = pillBackdropAlpha()
         card.invalidate(); bubble.invalidate(); plus.invalidate(); pinRow.invalidate()
     }
 
@@ -1992,7 +2072,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         main.removeCallbacks(fanDwell); main.removeCallbacks(fanDetentCheck)
         removeCallbacks(neckFollow); neckFollowTicks = 0
         siteColorAnim?.cancel()
-        cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); pinBackdrops.forEach { it.clear() }
+        cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); mediaBackdrop.clear(); pinBackdrops.forEach { it.clear() }
         backdropActive = false
         collapseGuard = false
         pendingCmd = null
@@ -2014,7 +2094,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun sampleBackdrop() {
         if (!Palette.glass || !KyantGlass.supported || incognito || !isShown) {
             if (backdropActive) {
-                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); pinBackdrops.forEach { it.clear() }
+                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); mediaBackdrop.clear(); pinBackdrops.forEach { it.clear() }
                 backdropActive = false
             }
             return
@@ -2025,7 +2105,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         host.islandBackdrop(this) { sample ->
             backdropBusy = false
             if (!Palette.glass || incognito || !isShown) {
-                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); pinBackdrops.forEach { it.clear() }
+                cardBackdrop.clear(); bubbleBackdrop.clear(); plusBackdrop.clear(); mediaBackdrop.clear(); pinBackdrops.forEach { it.clear() }
                 backdropActive = false
                 KyantGlass.release(sample)
                 return@islandBackdrop
@@ -2037,6 +2117,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val pr = dp(PILL_H / 2)
             if (bubbleBackdrop.radii[0] != pr) bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
             if (plusBackdrop.radii[0] != pr) plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
+            if (mediaBackdrop.radii[0] != pr) mediaBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
             pinBackdrops.forEach {
                 if (it.radii[0] != pr) it.radii = floatArrayOf(pr, pr, pr, pr)
                 it.targetAlpha = pillBackdropAlpha()
@@ -2044,10 +2125,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             // Strength first, so a first frame fades to the right alpha.
             // Hidden bubble/plus keep their last frame: clearing them made
             // the backdrop pop back in when they reappeared.
-            cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = pillBackdropAlpha(); plusBackdrop.targetAlpha = pillBackdropAlpha()
+            cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = pillBackdropAlpha(); plusBackdrop.targetAlpha = pillBackdropAlpha(); mediaBackdrop.targetAlpha = pillBackdropAlpha()
             backdropActive = cardBackdrop.setSample(sample, card)
             if (bubble.isShown) bubbleBackdrop.setSample(sample, bubble)
             if (plus.isShown && plus.alpha > 0.5f) plusBackdrop.setSample(sample, plus)
+            if (mediaBtn.isShown) mediaBackdrop.setSample(sample, mediaBtn)
             if (pinRow.isShown) pinButtons.forEachIndexed { i, b -> pinBackdrops.getOrNull(i)?.setSample(sample, b) }
             KyantGlass.release(sample)
             if (backdropDirty) {
@@ -2185,10 +2267,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         mediaOn = title != null
         if (title != null) {
             mediaTitle.text = title
-            playIcon.setImageResource(if (playing) R.drawable.ic_pause else R.drawable.ic_play)
+            val res = if (playing) R.drawable.ic_pause else R.drawable.ic_play
+            playIcon.setImageResource(res)
+            mediaBtnIcon.setImageResource(res)
+            mediaBtn.contentDescription = "${if (playing) "Pause" else "Play"} $title"
             mediaThumb.set(color, letter, icon); mediaThumb.setArt(art)
+            mediaBtnThumb.set(color, letter, icon); mediaBtnThumb.setArt(art)
         }
-        if (was != mediaOn && !face.big && face != Face.FLASH) setFace(restingFace())
+        if (was != mediaOn && !face.big && face != Face.FLASH) {
+            updateMediaBtn()
+            resize()
+        }
     }
 
     private var dlDone = false
@@ -2353,6 +2442,21 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
      */
     fun openActions(spec: MenuSpec) {
         menuCopyReset?.let { main.removeCallbacks(it); menuCopyReset = null }
+        main.removeCallbacks(longPress)
+        main.removeCallbacks(fanDwell)
+        main.removeCallbacks(fanDetentCheck)
+        main.removeCallbacks(navHold)
+        removeCallbacks(neckFollow); neckFollowTicks = 0
+        stopJellyImmediately()
+        vt?.recycle(); vt = null
+        activePointerId = MotionEvent.INVALID_POINTER_ID
+        moved = false; crossed = false; dragAxis = 0
+        fanArmed = false; fanActive = false; navTouch = false; navHoldFired = false; navCrossedDir = 0
+        brL.hot = false; brR.hot = false
+        card.spring(Spring.SCALE_X, 1f, 480f, 0.72f)
+        card.spring(Spring.SCALE_Y, 1f, 480f, 0.72f)
+        card.spring(Spring.TX, 0f, 480f, 0.72f)
+        card.spring(Spring.TY, 0f, 480f, 0.72f)
         buildMenu(spec, animate = true)
         setFace(Face.ACTIONS)
     }
