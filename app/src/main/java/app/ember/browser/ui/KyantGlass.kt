@@ -42,11 +42,20 @@ object KyantGlass {
     /** Off while an incognito tab is current: its page is never sampled. */
     var samplingAllowed = true
 
-    /** Navigation pill only: lighter, like the first Glass theme
-     *  (63% slate tint at the default, page showing through). Backdrop alpha
-     *  is 1-this: 42% at 0, 61% at 50, 80% at 100 — behind UI stays visible. */
+    /** Black-blur recipe (KING's exact values at the default slider 50):
+     *  black opacity 50%, blur 24dp, dim 20%. The clarity slider only
+     *  moves around those defaults: opacity 65/50/35%, blur 28/24/20dp,
+     *  dim 30/20/10% at slider 0/50/100. */
     fun pillTintAlpha(clarity: Int): Float =
-        (0.58f - 0.38f * clarity.coerceIn(0, 100) / 100f).coerceIn(0f, 1f)
+        (0.65f - 0.30f * clarity.coerceIn(0, 100) / 100f).coerceIn(0f, 1f)
+
+    /** Blur radius in dp for every Glass blur surface. */
+    fun blurDp(clarity: Int): Float = 28f - 8f * clarity.coerceIn(0, 100) / 100f
+
+    /** Dim amount for every Glass blur surface (sheet window dim, menu
+     *  scrim, and backdrop brightness where there is no window dim). */
+    fun dimAmount(clarity: Int): Float =
+        (0.30f - 0.20f * clarity.coerceIn(0, 100) / 100f).coerceIn(0f, 1f)
 
     fun withAlpha(color: Int, alpha: Float): Int =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
@@ -142,13 +151,14 @@ object KyantGlass {
     }
 
     // Kyant0 colorControls matrix (effects/ColorFilter.kt), reshaped for black
-    // blur: saturation eased to 1.15 and the sampled page scaled down to a
-    // smoked-black brightness (0.34 at slider 0, 0.47 at 50, 0.60 at 100) so a
-    // bright page behind the pill reads as black glass, never milky frost.
-    // The slider still lightens/clears as it rises; only the frost is gone.
+    // blur: saturation eased to 1.15 and the sampled page dimmed by
+    // dimAmount (brightness 0.70 at slider 0, 0.80 at 50, 0.90 at 100).
+    // The 50% black opacity itself comes from the tint/backdrop alpha
+    // balance (pillTintAlpha), so a bright page reads as black glass,
+    // never milky frost.
     private fun vibrancyFilter(clarity: Int): ColorMatrixColorFilter {
         val saturation = 1.15f
-        val dim = 0.34f + 0.26f * clarity.coerceIn(0, 100) / 100f
+        val dim = 1f - dimAmount(clarity)
         val invSat = 1f - saturation
         val r = 0.213f * invSat; val g = 0.715f * invSat; val b = 0.072f * invSat
         val s = saturation
@@ -170,12 +180,9 @@ object KyantGlass {
 
     /**
      * The Kyant0 chain as one RenderEffect: vibrancy, then blur, then lens.
-     * Navigation pill only (dialogs are drawn blur theme, no sample):
-     * halka blur (7dp at 0, 5dp at 50, 3dp at 100, clearer as the slider
-     * rises) so the UI behind the pill stays visible, as in the first
-     * Glass theme. [hard] is the expanded menu face: 36-28dp, so the
-     * frozen frame behind the menu is dissolved colour and page text
-     * shapes never form, at any slider setting. [radii] is Kyant0
+     * Every Glass backdrop surface (pill, bubble, plus, pinned icons and
+     * the expanded menu/dialog face) runs the same blur: 24dp at the
+     * default slider 50 (28dp at 0, 20dp at 100). [radii] is Kyant0
      * cornerRadii order: TL, TR, BR, BL.
      */
     @SuppressLint("NewApi")
@@ -183,7 +190,7 @@ object KyantGlass {
         if (!supported || w <= 0 || h <= 0) return null
         return runCatching {
             val c = clarity.coerceIn(0, 100) / 100f
-            val blurPx = ctx.dp(if (hard) 36f - 8f * c else 7f - 4f * c)
+            val blurPx = ctx.dp(blurDp(clarity))
             var e = android.graphics.RenderEffect.createColorFilterEffect(vibrancyFilter(clarity))
             e = android.graphics.RenderEffect.createChainEffect(
                 android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP), e)

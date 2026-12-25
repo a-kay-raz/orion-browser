@@ -510,16 +510,16 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
         val root = LinearLayout(a).apply {
             orientation = LinearLayout.VERTICAL
             // Glass theme: drawn blur-theme surface, NOT live blur — no page
-            // sample/capture loop runs for a dialog. Hard blur only: the
-            // fill is the dark glassBig tint at 96-92% (slider) with the
-            // Glass reflection + hairline, the window's own blur-behind is
-            // 64dp (below) and the dim 0.55, so what shows through is
-            // dissolved colour — page text shapes never form. Below API 31
-            // there is no blur-behind, so the fill is opaque there rather
-            // than showing sharp page text. Other themes keep the official
-            // plain Settings-page card, dim and blur-behind as upstream.
+            // sample/capture loop runs for a dialog. The fill is the dark
+            // glassBig tint at the black-blur opacity (50% at the default
+            // slider 50) with the Glass reflection + hairline, the window's
+            // own blur-behind is 24dp (below) and the dim 20%, so what
+            // shows through is dissolved colour. Below API 31 there is no
+            // blur-behind, so the fill is opaque there rather than showing
+            // sharp page text. Other themes keep the official plain
+            // Settings-page card, dim and blur-behind as upstream.
             background = if (Palette.glass) Glass(a.dp(1f)).apply {
-                val alpha = if (Build.VERSION.SDK_INT >= 31) 0.96f - 0.04f * Palette.clarity / 100f else 1f
+                val alpha = if (Build.VERSION.SDK_INT >= 31) KyantGlass.pillTintAlpha(Palette.clarity) else 1f
                 setColor(KyantGlass.withAlpha(Palette.glassBig(), alpha))
                 val r = a.dp(Kit.R_SHEET); cornerRadii = floatArrayOf(r, r, r, r, 0f, 0f, 0f, 0f)  // top only: bottom flush
             } else GradientDrawable().apply {
@@ -590,13 +590,13 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
             setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             setLayout(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT)
             setGravity(Gravity.BOTTOM)
-            setDimAmount(if (Palette.glass) 0.55f else 0.45f)
+            setDimAmount(if (Palette.glass) KyantGlass.dimAmount(Palette.clarity) else 0.45f)
             addFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
             // Upstream blur-behind, every theme (official dialog effect);
-            // Glass runs it hard (64dp) so no page text shows through.
+            // Glass runs the black-blur recipe: 24dp at the default.
             if (Build.VERSION.SDK_INT >= 31) {
                 addFlags(WindowManager.LayoutParams.FLAG_BLUR_BEHIND)
-                attributes = attributes.apply { blurBehindRadius = a.dp(if (Palette.glass) 64f else 24f).toInt() }
+                attributes = attributes.apply { blurBehindRadius = a.dp(if (Palette.glass) KyantGlass.blurDp(Palette.clarity) else 24f).toInt() }
             }
             setWindowAnimations(0)  // the sheet springs up itself (show)
             // Edge-to-edge dialog: without this the decor fits (and consumes) the system

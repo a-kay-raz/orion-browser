@@ -1279,7 +1279,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             // Reopening mid fade-out: drop the old end action, or it hid the
             // scrim again under the open menu (dim flicker).
             scrim.visibility = View.VISIBLE
-            scrim.animate().withEndAction(null).alpha(1f).setDuration(200).start()
+            // Glass dim is 20% at the default: the scrim colour is 40%
+            // black, so view alpha 0.5 lands the dim on 20% (slider moves
+            // it around that). Other themes keep the upstream full scrim.
+            val scrimAlpha = if (app.ember.browser.ui.Palette.glass)
+                app.ember.browser.ui.KyantGlass.dimAmount(app.ember.browser.ui.Palette.clarity) / 0.4f else 1f
+            scrim.animate().withEndAction(null).alpha(scrimAlpha).setDuration(200).start()
         } else if (scrim.visibility == View.VISIBLE) {
             scrim.animate().alpha(0f).setDuration(180).withEndAction { scrim.visibility = View.GONE }.start()
         }
@@ -1308,9 +1313,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             startDelay = if (Palette.glass && !on) 240 else 0
             addUpdateListener {
                 blurT = it.animatedValue as Float
-                // Glass: hard black blur, page text behind the menu never
-                // forms and the page around it is smoked black, not frost.
-                val r = dp(if (Palette.glass) 40 else 22) * blurT
+                // Glass: black blur at the recipe radius (24dp at the
+                // default), page around the menu smoked black, not frost.
+                val r = dp(if (Palette.glass) app.ember.browser.ui.KyantGlass.blurDp(Palette.clarity) else 22f) * blurT
                 webContainer.setRenderEffect(when {
                     r < 0.5f -> null
                     Palette.glass -> app.ember.browser.ui.KyantGlass.blackBlurEffect(r, Palette.clarity)

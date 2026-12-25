@@ -1869,13 +1869,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun pillFill(big: Boolean = false): Int =
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 
-    /** Pill backdrop strength: lighter than sheets so the UI behind shows
-     *  through (42% at slider 0, 61% at 50, 80% at 100). Expanded menu/dialog
-     *  faces run at about a third of that over the darker glassBig tint
-     *  with hard blur: frozen frame, dissolved colour only, page text
-     *  behind the menu never forms. */
-    private fun backdropAlpha() =
-        (1f - KyantGlass.pillTintAlpha(Palette.clarity)) * if (face.big || collapseGuard) 0.35f else 1f
+    /** Backdrop strength over the black tint: 1 - black opacity, so the
+     *  surface reads as 50% black at the default slider 50 (35% page at
+     *  slider 0, 65% at 100). Same on the pill and the expanded
+     *  menu/dialog face — one recipe everywhere. */
+    private fun backdropAlpha() = 1f - KyantGlass.pillTintAlpha(Palette.clarity)
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {
