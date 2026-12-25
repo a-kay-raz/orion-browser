@@ -235,8 +235,10 @@ object Kit {
         "📹" to R.drawable.ic_camera, "🔐" to R.drawable.ic_lock,
     )
 
-    /** Sync window background, status/nav bar colors, and light-bar icon polarity from the active Orion theme. */
-    fun syncSystemBars(a: Activity, bgColor: Int? = null, light: Boolean = Palette.theme != Theme.BLACK) {
+    /** Sync window background, status/nav bar colors, and light-bar icon polarity from the active Orion theme.
+     *  Palette.light is the polarity: false on Black/Glass (white icons on the black bar),
+     *  true on White/Paper (dark icons). Glass is a dark theme — never light bars. */
+    fun syncSystemBars(a: Activity, bgColor: Int? = null, light: Boolean = Palette.light) {
         val col = bgColor ?: Colors(a).bg
         a.window.setBackgroundDrawable(android.graphics.drawable.ColorDrawable(col))
         @Suppress("DEPRECATION")

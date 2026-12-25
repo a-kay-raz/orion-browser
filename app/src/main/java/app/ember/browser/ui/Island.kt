@@ -259,10 +259,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         return Color.HSVToColor(hsv)
     }
 
-    /** Wash colour + alpha in one place; refreshed on site change and ink flip. */
+    /** Wash colour + alpha in one place; refreshed on site change and ink flip.
+     *  Glass runs it far softer with a feathered edge: at full strength the
+     *  neutral wash read as a solid grey half-pill with a hard vertical
+     *  split and killed the text bleed under it. */
     private fun refreshProgressColor() {
         val c = progressColor()
-        idleFill.color = Color.argb(0xA6, Color.red(c), Color.green(c), Color.blue(c))
+        idleFill.color = Color.argb(if (Palette.glass) 0x59 else 0xA6, Color.red(c), Color.green(c), Color.blue(c))
+        idleFill.featherPx = if (Palette.glass) dp(36f) else 0f
     }
 
     val card = Card(ctx)
@@ -324,8 +328,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             tintCard()
             if (Palette.glass) {
                 cardBackdrop.fadeToAlpha(backdropAlpha())
-                bubbleBackdrop.fadeToAlpha(backdropAlpha())
-                plusBackdrop.fadeToAlpha(backdropAlpha())
+                bubbleBackdrop.fadeToAlpha(pillBackdropAlpha())
+                plusBackdrop.fadeToAlpha(pillBackdropAlpha())
             }
             scheduleBackdrop(60)  // fresh frame at the settled pill size
         }
@@ -1869,11 +1873,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun pillFill(big: Boolean = false): Int =
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 
-    /** Backdrop strength over the black tint: 1 - black opacity, so the
-     *  surface reads as 50% black at the default slider 50 (35% page at
-     *  slider 0, 65% at 100). Same on the pill and the expanded
-     *  menu/dialog face — one recipe everywhere. */
-    private fun backdropAlpha() = 1f - KyantGlass.pillTintAlpha(Palette.clarity)
+    /** Backdrop strength over the black tint. The expanded menu/dialog
+     *  face keeps KING's recipe: 1 - black opacity, 50% page at the
+     *  default slider 50 (35% at 0, 65% at 100) under the 24dp hard blur.
+     *  The navigation pill family runs stronger ([KyantGlass.pillBackdropAlpha],
+     *  61% at 50) under its halka blur, so the page text behind bleeds
+     *  through as shapes over the black tint. The collapse guard keeps
+     *  the card on the menu strength until it is pill-sized again. */
+    private fun backdropAlpha() =
+        if (face.big || collapseGuard) 1f - KyantGlass.pillTintAlpha(Palette.clarity)
+        else KyantGlass.pillBackdropAlpha(Palette.clarity)
+    private fun pillBackdropAlpha() = KyantGlass.pillBackdropAlpha(Palette.clarity)
 
     private fun recolor(v: View, from: IntArray, to: IntArray) {
         if (v is TextView) {
@@ -1960,8 +1970,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         walk(this)  // card, bubble, plus and the address field all live under the island
         cardBackdrop.applyClarity(); bubbleBackdrop.applyClarity(); plusBackdrop.applyClarity()
-        pinBackdrops.forEach { it.applyClarity(); it.targetAlpha = backdropAlpha() }
-        cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = backdropAlpha(); plusBackdrop.targetAlpha = backdropAlpha()
+        pinBackdrops.forEach { it.applyClarity(); it.targetAlpha = pillBackdropAlpha() }
+        cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = pillBackdropAlpha(); plusBackdrop.targetAlpha = pillBackdropAlpha()
         card.invalidate(); bubble.invalidate(); plus.invalidate(); pinRow.invalidate()
     }
 
@@ -2025,11 +2035,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val pr = dp(PILL_H / 2)
             bubbleBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
             plusBackdrop.radii = floatArrayOf(pr, pr, pr, pr)
-            pinBackdrops.forEach { it.radii = floatArrayOf(pr, pr, pr, pr); it.targetAlpha = backdropAlpha() }
+            pinBackdrops.forEach { it.radii = floatArrayOf(pr, pr, pr, pr); it.targetAlpha = pillBackdropAlpha() }
             // Strength first, so a first frame fades to the right alpha.
             // Hidden bubble/plus keep their last frame: clearing them made
             // the backdrop pop back in when they reappeared.
-            cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = backdropAlpha(); plusBackdrop.targetAlpha = backdropAlpha()
+            cardBackdrop.targetAlpha = backdropAlpha(); bubbleBackdrop.targetAlpha = pillBackdropAlpha(); plusBackdrop.targetAlpha = pillBackdropAlpha()
             backdropActive = cardBackdrop.setSample(sample, card)
             if (bubble.isShown) bubbleBackdrop.setSample(sample, bubble)
             if (plus.isShown && plus.alpha > 0.5f) plusBackdrop.setSample(sample, plus)

@@ -57,6 +57,18 @@ object KyantGlass {
     fun dimAmount(clarity: Int): Float =
         (0.30f - 0.20f * clarity.coerceIn(0, 100) / 100f).coerceIn(0f, 1f)
 
+    /** Navigation pill family only (pill, bubble, plus, pinned icons):
+     *  the page text behind must bleed through as shapes, so the blur is
+     *  halka (8dp at slider 0, 5.25dp at 50, 2.5dp at 100) and the
+     *  backdrop stronger (44/61/78%) than the menu/sheet recipe above,
+     *  which keeps KING's 50% opacity / 24dp blur / 20% dim untouched.
+     *  The tint under it stays near-black and neutral, so the bleed reads
+     *  as smoked black glass, never milky frost. */
+    fun pillBackdropAlpha(clarity: Int): Float =
+        (0.44f + 0.34f * clarity.coerceIn(0, 100) / 100f).coerceIn(0f, 1f)
+
+    fun pillBlurDp(clarity: Int): Float = 8f - 5.5f * clarity.coerceIn(0, 100) / 100f
+
     fun withAlpha(color: Int, alpha: Float): Int =
         Color.argb((alpha.coerceIn(0f, 1f) * 255).toInt(), Color.red(color), Color.green(color), Color.blue(color))
 
@@ -155,10 +167,12 @@ object KyantGlass {
     // dimAmount (brightness 0.70 at slider 0, 0.80 at 50, 0.90 at 100).
     // The 50% black opacity itself comes from the tint/backdrop alpha
     // balance (pillTintAlpha), so a bright page reads as black glass,
-    // never milky frost.
-    private fun vibrancyFilter(clarity: Int): ColorMatrixColorFilter {
-        val saturation = 1.15f
-        val dim = 1f - dimAmount(clarity)
+    // never milky frost. The pill family ([pill]) runs half the dim
+    // (brightness 0.85/0.90/0.95) and a touch more saturation so the
+    // bleeding page text keeps its shape and colour over the black tint.
+    private fun vibrancyFilter(clarity: Int, pill: Boolean = false): ColorMatrixColorFilter {
+        val saturation = if (pill) 1.25f else 1.15f
+        val dim = 1f - dimAmount(clarity) * if (pill) 0.5f else 1f
         val invSat = 1f - saturation
         val r = 0.213f * invSat; val g = 0.715f * invSat; val b = 0.072f * invSat
         val s = saturation
@@ -180,18 +194,19 @@ object KyantGlass {
 
     /**
      * The Kyant0 chain as one RenderEffect: vibrancy, then blur, then lens.
-     * Every Glass backdrop surface (pill, bubble, plus, pinned icons and
-     * the expanded menu/dialog face) runs the same blur: 24dp at the
-     * default slider 50 (28dp at 0, 20dp at 100). [radii] is Kyant0
-     * cornerRadii order: TL, TR, BR, BL.
+     * The expanded menu/dialog face ([hard]) runs KING's black blur: 24dp
+     * at the default slider 50 (28dp at 0, 20dp at 100), page text behind
+     * never forms. The navigation pill family runs the halka pill blur
+     * ([pillBlurDp]) so the page text bleeds through as shapes.
+     * [radii] is Kyant0 cornerRadii order: TL, TR, BR, BL.
      */
     @SuppressLint("NewApi")
     fun effect(ctx: Context, clarity: Int, w: Int, h: Int, radii: FloatArray, hard: Boolean = false): android.graphics.RenderEffect? {
         if (!supported || w <= 0 || h <= 0) return null
         return runCatching {
             val c = clarity.coerceIn(0, 100) / 100f
-            val blurPx = ctx.dp(blurDp(clarity))
-            var e = android.graphics.RenderEffect.createColorFilterEffect(vibrancyFilter(clarity))
+            val blurPx = ctx.dp(if (hard) blurDp(clarity) else pillBlurDp(clarity))
+            var e = android.graphics.RenderEffect.createColorFilterEffect(vibrancyFilter(clarity, pill = !hard))
             e = android.graphics.RenderEffect.createChainEffect(
                 android.graphics.RenderEffect.createBlurEffect(blurPx, blurPx, android.graphics.Shader.TileMode.CLAMP), e)
             if (lensSupported) {

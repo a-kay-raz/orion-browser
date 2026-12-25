@@ -430,6 +430,9 @@ class FillView(ctx: Context) : View(ctx) {
     var p = 0f; set(v) { field = v; invalidate() }
     /** Corner radius of the box this fill sits in; the wash is drawn inside it, never square. */
     var radius = 0f; set(v) { if (field != v) { field = v; invalidate() } }
+    /** Soft leading edge: the wash fades out over this many px instead of
+     *  ending in a hard vertical split (Glass pill loading wash). */
+    var featherPx = 0f; set(v) { if (field != v) { field = v; invalidate() } }
     private val clip = Path()
     var color = if (!Palette.light && Palette.ACCENT == 0xFF2C2C2E.toInt()) 0x33FFFFFF else Palette.ACCENT; set(v) { field = v; invalidate() }
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
@@ -461,7 +464,12 @@ class FillView(ctx: Context) : View(ctx) {
         val r = radius.coerceAtMost(h / 2)
         clip.reset(); clip.addRoundRect(0f, 0f, width.toFloat(), h, r, r, Path.Direction.CW)
         c.save(); c.clipPath(clip)
-        c.drawRect(0f, 0f, width * p, h, paint)
+        val edge = width * p
+        paint.shader = if (featherPx > 0f) android.graphics.LinearGradient(
+            (edge - featherPx).coerceAtLeast(0f), 0f, edge, 0f,
+            color, color and 0x00FFFFFF, android.graphics.Shader.TileMode.CLAMP) else null
+        c.drawRect(0f, 0f, edge, h, paint)
+        paint.shader = null
         c.restore()
     }
 }
