@@ -43,11 +43,11 @@ object KyantGlass {
     var samplingAllowed = true
 
     /** Black-blur recipe (KING's exact values at the default slider 50):
-     *  black opacity 50%, blur 24dp, dim 20%. The clarity slider only
-     *  moves around those defaults: opacity 65/50/35%, blur 28/24/20dp,
+     *  black opacity 60%, blur 24dp, dim 20%. The clarity slider only
+     *  moves around those defaults: opacity 75/60/45%, blur 28/24/20dp,
      *  dim 30/20/10% at slider 0/50/100. */
     fun pillTintAlpha(clarity: Int): Float =
-        (0.65f - 0.30f * clarity.coerceIn(0, 100) / 100f).coerceIn(0f, 1f)
+        (0.75f - 0.30f * clarity.coerceIn(0, 100) / 100f).coerceIn(0f, 1f)
 
     /** Blur radius in dp for every Glass blur surface. */
     fun blurDp(clarity: Int): Float = 28f - 8f * clarity.coerceIn(0, 100) / 100f
@@ -61,7 +61,7 @@ object KyantGlass {
      *  the page text behind must bleed through as shapes, so the blur is
      *  halka (8dp at slider 0, 5.25dp at 50, 2.5dp at 100) and the
      *  backdrop stronger (44/61/78%) than the menu/sheet recipe above,
-     *  which keeps KING's 50% opacity / 24dp blur / 20% dim untouched.
+     *  which keeps KING's 60% opacity / 24dp blur / 20% dim untouched.
      *  The tint under it stays near-black and neutral, so the bleed reads
      *  as smoked black glass, never milky frost. */
     fun pillBackdropAlpha(clarity: Int): Float =
@@ -165,7 +165,7 @@ object KyantGlass {
     // Kyant0 colorControls matrix (effects/ColorFilter.kt), reshaped for black
     // blur: saturation eased to 1.15 and the sampled page dimmed by
     // dimAmount (brightness 0.70 at slider 0, 0.80 at 50, 0.90 at 100).
-    // The 50% black opacity itself comes from the tint/backdrop alpha
+    // The 60% black opacity itself comes from the tint/backdrop alpha
     // balance (pillTintAlpha), so a bright page reads as black glass,
     // never milky frost. The pill family ([pill]) runs half the dim
     // (brightness 0.85/0.90/0.95) and a touch more saturation so the

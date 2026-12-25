@@ -1874,8 +1874,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (incognito) Palette.SOLID_INCOG else if (big) Palette.SOLID_BIG else Palette.SOLID
 
     /** Backdrop strength over the black tint. The expanded menu/dialog
-     *  face keeps KING's recipe: 1 - black opacity, 50% page at the
-     *  default slider 50 (35% at 0, 65% at 100) under the 24dp hard blur.
+     *  face keeps KING's recipe: 1 - black opacity, 40% page at the
+     *  default slider 50 (25% at 0, 55% at 100) under the 24dp hard blur.
      *  The navigation pill family runs stronger ([KyantGlass.pillBackdropAlpha],
      *  61% at 50) under its halka blur, so the page text behind bleeds
      *  through as shapes over the black tint. The collapse guard keeps

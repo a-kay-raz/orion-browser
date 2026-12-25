@@ -513,7 +513,7 @@ class Sheet(private val a: Activity, title: String, sub: String? = null, incogni
             orientation = LinearLayout.VERTICAL
             // Glass theme: drawn blur-theme surface, NOT live blur — no page
             // sample/capture loop runs for a dialog. The fill is the dark
-            // glassBig tint at the black-blur opacity (50% at the default
+            // glassBig tint at the black-blur opacity (60% at the default
             // slider 50) with the Glass reflection + hairline, the window's
             // own blur-behind is 24dp (below) and the dim 20%, so what
             // shows through is dissolved colour. Below API 31 there is no
