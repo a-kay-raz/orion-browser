@@ -478,6 +478,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         tabs.forEach { it.webView?.let { w -> applyDarkPages(w) } }
     }
 
+    /** Refresh pill swipe-bracket visibility live after toggling pill gestures. */
+    fun applyPillGestures() = island.refreshGestureSetting()
+
     /** Android is short of memory: put every tab but the one on screen (and playing media) to sleep. */
     override fun onTrimMemory(level: Int) {
         super.onTrimMemory(level)

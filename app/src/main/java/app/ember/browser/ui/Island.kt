@@ -759,6 +759,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (p != hasPrev || n != hasNext) { hasPrev = p; hasNext = n; updateBrackets() }
     }
 
+    fun refreshGestureSetting() = updateBrackets()
+
     private fun resize() {
         val (w, h) = target(face)
         val damping = if (face.big) Spring.SMOOTH else Spring.BOUNCY
@@ -768,8 +770,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun updateBrackets() {
         val big = face.big
+        val gesturesOn = app.ember.browser.data.Prefs.pillGestures
         for (b in arrayOf(brL, brR)) {
-            val present = if (b === brL) hasPrev else hasNext
+            val present = gesturesOn && (if (b === brL) hasPrev else hasNext)
             b.spring(Spring.ALPHA, if (big || !present) 0f else if (face == Face.MINI) 0.7f else 1f, Spring.SOFT, Spring.SMOOTH)
             b.spring(Spring.SCALE_X, if (big) 0.4f else 1f)
             b.spring(Spring.SCALE_Y, if (big) 0.4f else if (face == Face.MINI) 0.65f else 1f)
@@ -1395,7 +1398,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     val dx = curX - sx; val dy = curY - sy
                     if (!moved && hypot(dx, dy) > slop) {
                         main.removeCallbacks(navHold)
-                        if (abs(dy) > abs(dx) * 0.8f) {
+                        if (app.ember.browser.data.Prefs.pillGestures && abs(dy) > abs(dx) * 0.8f) {
                             // Vertical drag starting on the right nav chevron: hand off to pill drag
                             // (Wallet / Space fan / Save) instead of swallowing the upward swipe.
                             navTouch = false
@@ -1408,6 +1411,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                         }
                     }
                     if (navTouch) {
+                        if (!app.ember.browser.data.Prefs.pillGestures) return
                         val maxDrag = dp(18f)
                         navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
                         val wantDir = when {
@@ -1439,6 +1443,13 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     return
                 }
                 val dx = curX - sx; val dy = curY - sy
+                if (!app.ember.browser.data.Prefs.pillGestures && takeover == null) {
+                    if (!moved && hypot(dx, dy) > slop) {
+                        moved = true
+                        main.removeCallbacks(longPress)
+                    }
+                    return
+                }
                 if (!moved && hypot(dx, dy) > slop) {
                     moved = true
                     dragAxis = if (abs(dy) > abs(dx) * 0.7f) 2 else 1
@@ -1533,6 +1544,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     }
                     brL.hot = false; brR.hot = false
                     if (kind >= 0 && f(kind)) { Haptics.open(card); return }
+                }
+                if (!app.ember.browser.data.Prefs.pillGestures) {
+                    brL.hot = false; brR.hot = false
+                    if (!moved) tap(e)
+                    return
                 }
                 when {
                     abs(dx) > abs(dy) && (abs(dx) > dp(56f) || (abs(vx) > fling && abs(dx) > dp(20f))) -> {

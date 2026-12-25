@@ -101,6 +101,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         row(R.drawable.ic_palette, "Theme", Prefs.theme.label) { pickTheme() }
         toggle(R.drawable.ic_reader, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
         toggle(R.drawable.ic_lift_up, "Lift page above pill", Prefs.liftPage) { Prefs.liftPage = it; (act as? app.ember.browser.BrowserActivity)?.applyLift() }
+        toggle(R.drawable.ic_sparkles, "Pill swipe gestures", Prefs.pillGestures) { Prefs.pillGestures = it; (act as? BrowserActivity)?.applyPillGestures() }
         toggle(R.drawable.ic_play, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
         toggle(R.drawable.ic_moon, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it; (act as? app.ember.browser.BrowserActivity)?.applyDarkPagesAll() }
         toggle(R.drawable.ic_fullscreen, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }

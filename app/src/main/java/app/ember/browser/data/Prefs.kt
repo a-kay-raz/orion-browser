@@ -238,6 +238,11 @@ object Prefs {
         get() = p.getBoolean("shrinkReading", true)
         set(v) = p.edit().putBoolean("shrinkReading", v).apply()
 
+    /** Allow horizontal/vertical swipe and pull gestures on the bottom pill (tap & hold remain active). */
+    var pillGestures: Boolean
+        get() = p.getBoolean("pillGestures", true)
+        set(v) = p.edit().putBoolean("pillGestures", v).apply()
+
     /** Translate target language (ISO code); empty = the phone's language. */
     var translateTo: String
         get() = p.getString("translateTo", "") ?: ""
