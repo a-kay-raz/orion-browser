@@ -129,6 +129,9 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
     private val fadeChip = Runnable { menuChip.animate().alpha(0.25f).setDuration(320).start() }
     private val hideToast = Runnable { toastBar.animate().alpha(0f).setDuration(220).withEndAction { toastBar.visibility = View.GONE }.start() }
     private val splashTimeout = Runnable { dismissSplash() }
+    private val mediaNavStop = Runnable {
+        if (!mediaPlaying && mediaStarted) resetMediaState()
+    }
     private val engineListener: () -> Unit = {
         WebViewSetup.refreshScriptlets(listOfNotNull(mainWeb, popupWeb), docStartScripts, scriptletHandles)
     }
@@ -706,6 +709,19 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
             if (!isPopup) {
                 Extensions.onPageStarted(t)
                 updateScopeChrome(url)
+                // Clear old track metadata immediately, but defer stopping MediaService (~5 s)
+                // so full-page track navigations don't trigger a background foreground-service restart.
+                if (mediaStarted) {
+                    mediaPlaying = false
+                    mediaTitle = ""
+                    mediaArtUrl = ""
+                    mediaArtBmp = null
+                    mediaPosMs = 0L
+                    mediaDurMs = 0L
+                    mediaRate = 1f
+                    main.removeCallbacks(mediaNavStop)
+                    main.postDelayed(mediaNavStop, 5_000L)
+                }
             } else {
                 popupDomain.text = Uri.parse(url).host?.removePrefix("www.") ?: url
             }
@@ -767,6 +783,8 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
                 popupOverlay.visibility = View.GONE
                 return true
             }
+            if (customView != null) exitFullscreen()
+            resetMediaState()
             val next = createWebView(t, isPopup = false)
             mainWeb = next
             webHost.removeAllViews()
@@ -910,6 +928,19 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
         PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
 
+    private fun resetMediaState() {
+        main.removeCallbacks(mediaNavStop)
+        mediaPlaying = false
+        mediaStarted = false
+        mediaTitle = ""
+        mediaArtUrl = ""
+        mediaArtBmp = null
+        mediaPosMs = 0L
+        mediaDurMs = 0L
+        mediaRate = 1f
+        MediaService.stop(this, owner = this)
+    }
+
     private fun pushMediaService() {
         if (!Prefs.mediaPopup) {
             mediaStarted = false
@@ -1003,6 +1034,7 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
             mediaPlaying = playing
             mediaTitle = title.takeIf { it.isNotBlank() } ?: app.name
             if (playing) {
+                main.removeCallbacks(mediaNavStop)
                 mediaStarted = true
                 pushMediaService()
             } else if (mediaStarted && Prefs.mediaPopup) {
