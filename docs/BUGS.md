@@ -8,7 +8,16 @@ Remove an item once fixed (and update `docs/FEATURES.md` if behavior changes).
 
 ## Open
 
+### Media & Background Playback (Deferred Post-`v1.1.0`)
+- **Buffering reported as paused (`assets/media.js`, `MediaService.kt`)** — Review item #7: `media.js` calls `bridge.state(false, title())` during stalls/buffering, which releases the wake lock and skips `hold(true)` if the screen turns off mid-buffer. **Note:** raising the timeouts alone is not enough, because `watch()` reports a stall immediately when `readyState < 3`. *Proper fix:* add a distinct `STATE_BUFFERING` path (`speed = 0f`) that keeps the wake lock and background hold active until playback resumes (verify Samsung Now Bar handling on device).
+- **Paused media keeps tab/Web App forced-visible indefinitely (`BrowserActivity.kt`, `WebAppActivity.kt`)** — Review item #8: `onWindowVisibilityChanged` returns `View.VISIBLE` for the entire lifetime of a paused media notification to prevent Chromium from freezing `evaluateJavascript()`. *Fix:* test a bounded grace window (e.g. 2–5 min after pause) before dropping to `View.GONE`, confirming `wakeMediaView()` reliably wakes a long-paused WebView when Play is tapped.
+- **`media.js` `lastArtUrl` not cleared when `metadata = null` (`assets/media.js`)** — If a site resets `navigator.mediaSession.metadata = null` and later reuses an artwork URL after `mediaArtBmp` was cleared on reload, `sendArt()` suppresses re-sending it.
+- **`BrowserActivity.onMediaAction()` action allowlist parity (`BrowserActivity.kt`)** — `WebAppActivity.onMediaAction()` validates actions against `play`/`pause`/`nexttrack`/`previoustrack`; mirror the same guard in `BrowserActivity` for consistency.
+
 ### UI & Layout
+- **Redesigned menu pager & stuck page state (`ui/Island.kt`)** — `actionBody.tag` stays on page `1` ("Tools") after reopening on a page where `page2` is empty and returning to a normal page; reset `actionBody.tag = 0` when `!hasPager` or on `openActions()`. Also, `HorizontalScrollView.onTouchEvent()` posts `snapTo()` immediately after `super.onTouchEvent()`, which can fight a fast fling.
+- **History `Clear` button active when empty (`ui/ListScreen.kt`)** — Unlike `DownloadsScreen.selectToggleBtn`, History's danger-red `Clear` button stays bright/clickable with 0 visits and clears all history silently while a search filter is active.
+- **Downloads `deleteHoldBtn` width & Grid/Row scroll reset (`ui/DownloadsScreen.kt`)** — Fixed `114dp` width on `deleteHoldBtn` can clip icon + `"Delete"` at large accessibility `fontScale` (`>= 1.3f`); `applyLayoutMode()` reassigns `grid.adapter`, resetting scroll position to the top when toggling Grid/Row.
 - **Paper-theme Incognito Home screen clock/date contrast (`assets/home.html:159`)** — `skyInk()` returns `['#111','#111']` for `D.theme === 'paper'` without checking `!D.incognito`, rendering black clock/date digits on the dark `#120E1A` Incognito Home background. *Fix:* change to `if(D.theme==='paper' && !D.incognito)`.
 - **Wallet Space chip count & pill lag after closing Incognito card (`ui/Wallet.kt`)** — After swiping away the Incognito card in Wallet, the header updates to `4 open` while the Space chip still reads `work 5` and the bottom pill shows the Incognito mask until Wallet closes.
 - **Settings row label truncation (`ui/SettingsScreen.kt`)** — On S25 width, `Background play & vid...` and `User cli...` truncate tightly inside the row container.
@@ -25,6 +34,17 @@ Remove an item once fixed (and update `docs/FEATURES.md` if behavior changes).
 - **Cross-site `Accept: */*` script fallback monitoring (`adblock/Adblock.kt`)** — `isAmbiguousCrossSiteScript()` re-checks extensionless cross-site `Accept: */*` `"other"` requests as `"script"` (fixed `dotmovies.pics`/`nexdrive.love` parity with Brave). Watch during daily driving for any legitimate cross-site `fetch()` blocked by a `$script,3p`-only rule.
 
 ---
+
+## Recently Fixed (`v1.1.0`)
+- **`WebAppActivity` stale media notification after navigation/crash (`WebAppActivity.kt`)** — Deferred `MediaService.stop` by ~5s on main-frame `onPageStarted` (cancelled if `state(true)` arrives) to avoid background FGS restarts between tracks; reset immediately and exit fullscreen on renderer crash.
+- **Paused tab or Web App stealing active media notification (`MediaService.kt`, `BrowserActivity.kt`, `WebAppActivity.kt`)** — Added `MediaService.isOwnedByOther()` and skipped paused `MediaService.update()` calls when another controller owns the notification.
+- **Zombie notification on `BrowserActivity.recreate()` (`BrowserActivity.kt`)** — Always stop owned `MediaService` in `onDestroy()` since all WebViews are destroyed even when `isChangingConfigurations` is true.
+- **Edit menu `"Share / Copy"` toggle & `copy_inline` URL cleaning (`BrowserActivity.kt`)** — Changed `showShareCopy` to `"share" !in hidden` and routed `copy_inline` through `UrlUtil.clean()`.
+- **Downloads Back during multi-select (`ui/DownloadsScreen.kt`, `BrowserActivity.kt`)** — Added `cancelSelectIfActive()` and wired it into `onBackPressed()`.
+- **Mobile-preset viewport width with Desktop site off (`UserClient.kt`, `UserClientTest.kt`)** — Extracted `shouldUseWideViewport(r) = r.desktopViewport || !r.preset.isDesktop` so responsive `<meta name="viewport">` tags work on mobile presets while keeping desktop-UA `google.com` from falling back to `980px`.
+- **`MediaSession` polyfill, background keep-alive, album art & `WebView` Client Hints (`assets/media.js`, `MediaService.kt`, `WebAppActivity.kt`, `BrowserActivity.kt`, `UserClient.kt`)** — Polyfilled `MediaMetadata`/`navigator.mediaSession` at document start, kept media WebViews responsive in background + `wakeMediaView()`, added `WebAppActivity` album art and `contentIntent`, eliminated 2s `Bitmap` IPC in `updateProgress()`, replaced strong owner callbacks with weak `MediaService.Controller`, fixed Spotify `start_url` (`utm_source=pwa_install`), fixed half-cropped PiP, and stripped `"Android WebView"` from spoofed `Sec-CH-UA` brands.
+- **uBO `scriptletGlobals` compatibility (`assets/cosmetic.js`, `adblock/Lists.kt`, `adblock/Adblock.kt`)** — Defined isolated `scriptletGlobals` wrapper activating 87/204 uBO scriptlets and fixing `uswitch.com` scroll-lock.
+- **Toggle Squash, Hold-to-confirm, Downloads upgrade & redesigned menus (`ui/Kit.kt`, `ui/Island.kt`, `ui/DownloadsScreen.kt`, `ui/ListScreen.kt`, `ui/SettingsScreen.kt`, `ui/ExtUi.kt`, `ui/ExtStoreScreen.kt`)** — Landed unified high-contrast switches, danger-red Hold-to-confirm buttons, Downloads Grid/Row + search + multi-select, matching `16dp` search bars, redesigned Webpage & Home menus, and high-contrast Shield panel.
 
 ## Recently Fixed (`v1.0.1`)
 - **`+` droplet infinite wobble / neck re-join loop (`ui/Island.kt`)** — Fixed in `9a767b6` by computing `r2` in `drawNeck()` from the un-wobbled drop scale and adding a one-shot `wobbleFired` latch.
