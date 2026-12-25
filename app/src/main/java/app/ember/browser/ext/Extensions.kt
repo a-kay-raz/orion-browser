@@ -300,6 +300,17 @@ object Extensions {
     /** Last time interceptWebRequest waited for a booting background's
      *  listener registration (per extension), so the wait is once per window. */
     private val wxWrWaitedAt = ConcurrentHashMap<String, Long>()
+    /** Backgrounds that have answered a blocking webRequest stage at least
+     *  once in this host instance. Host-entry existence is NOT readiness:
+     *  the entry is created before the page even loads, and uBO's listener
+     *  stays suspended (pending Promise) until its whole boot sequence —
+     *  storage + filter compile, seconds on a phone — finishes. Until the
+     *  first real reply the background is booting: long deadline, and its
+     *  timeouts must never trip the circuit breaker. Cleared whenever the
+     *  host stops/crashes/sleeps (removeBgProxy). */
+    private val wxWrReady = ConcurrentHashMap.newKeySet<String>()
+    /** Last self-heal restart of a host that never said hello (per extension). */
+    private val wxBgRestartedAt = ConcurrentHashMap<String, Long>()
     private val wxContextMenuCache = ConcurrentHashMap<String, JSONArray>()
     private val wxRequestSeq = AtomicLong(0)
     /** DNR allowAllRequests winners: "tabId|pageHost" -> skip built-in adblock for subresources. */
@@ -1591,20 +1602,27 @@ object Extensions {
      */
     private fun evalWebRequestBlocking(ext: LoadedExt, stage: String, details: JSONObject): JSONObject? {
         val js = "__osirisWebRequest(${JSONObject.quote(stage)}, ${JSONObject.quote(details.toString())})"
-        // A booting background (cold start, wake after sleep/crash) needs
-        // seconds to import its module graph and register listeners; the old
-        // flat 700 ms deadline fail-opened every first-load request and the
-        // circuit breaker then skipped blocking for 30 s more. Ready
-        // backgrounds keep a tight deadline so pages never crawl.
-        val bgWasRunning = WebExtBgHost.isRunning(ext.row.id)
-        val deadline = System.currentTimeMillis() + if (bgWasRunning) 900L else 4_000L
+        // A booting background needs seconds: uBO registers its listener
+        // early but keeps it suspended (pending Promise) until storage +
+        // filter compile finish, so the first replies legitimately take
+        // seconds on a phone. Readiness is the first real reply in this
+        // host instance (wxWrReady) — host-entry existence is not, the
+        // entry is created before the page loads, so keying the deadline
+        // off isRunning gave every boot the tight 900 ms deadline, the
+        // boot timeouts tripped the circuit breaker, and blocking then
+        // skipped 5 s more. Ready backgrounds keep 900 ms so pages never
+        // crawl; booting ones get 4 s and never count toward the breaker.
+        val ready = ext.row.id in wxWrReady
+        val deadline = System.currentTimeMillis() + if (ready) 900L else 4_000L
         var woke = false
         while (true) {
             val jsonText = evalBgSync(ext, js, deadline)
             if (jsonText != null) {
                 val obj = runCatching { JSONObject(jsonText) }.getOrNull() ?: return null
                 if (obj.optBoolean("__notReady", false)) {
-                    // Background instance up but listeners not registered yet.
+                    // This instance has not registered listeners yet: any
+                    // stale ready mark belongs to a previous instance.
+                    wxWrReady.remove(ext.row.id)
                     if (System.currentTimeMillis() >= deadline) {
                         recordRuntimeError(ext.row.id,
                             "webRequest listener not ready in time; request allowed")
@@ -1613,28 +1631,35 @@ object Extensions {
                     Thread.sleep(50L)
                     continue
                 }
-                wxWrTimeouts.remove(ext.row.id)
-                val token = obj.optString("__pending").takeIf(String::isNotEmpty) ?: return obj
+                val token = obj.optString("__pending").takeIf(String::isNotEmpty)
+                if (token == null) {
+                    wxWrReady.add(ext.row.id)
+                    wxWrTimeouts.remove(ext.row.id)
+                    return obj
+                }
                 while (System.currentTimeMillis() < deadline) {
                     Thread.sleep(25L)
                     val polled = evalBgSync(
                         ext, "__osirisWebRequestPoll(${JSONObject.quote(token)})", deadline,
                     ) ?: continue
                     if (polled.isNotEmpty()) {
+                        wxWrReady.add(ext.row.id)
                         wxWrTimeouts.remove(ext.row.id)
                         return runCatching { JSONObject(polled) }.getOrNull()
                     }
                 }
-                if (bgWasRunning) noteWrTimeout(ext.row.id)
+                if (ready) noteWrTimeout(ext.row.id)
                 recordRuntimeError(ext.row.id,
                     "webRequest listener did not reply in time; request allowed")
                 return null
             }
             if (woke || System.currentTimeMillis() >= deadline) {
                 if (System.currentTimeMillis() >= deadline) {
-                    if (bgWasRunning) noteWrTimeout(ext.row.id)
+                    if (ready) noteWrTimeout(ext.row.id)
                     recordRuntimeError(ext.row.id,
                         "webRequest background not reachable; request allowed")
+                } else {
+                    maybeRestartDeadHost(ext)
                 }
                 return null
             }
@@ -1651,6 +1676,29 @@ object Extensions {
         // stages briefly so one dead/slow background cannot crawl every
         // subresource load. Boot-window timeouts never count here.
         wxWrTimeouts[extId] = next to if (next >= 3) System.currentTimeMillis() + 5_000L else 0L
+    }
+
+    /**
+     * Self-heal a host entry whose page never came up (load failure, dead
+     * renderer without a crash callback): the entry exists, so ensureStarted
+     * no-ops forever and every eval returns null — blocking silently dead
+     * until app restart, worst for MV2 persistent hosts which never idle
+     * sleep. Proof of death is narrow: host older than any boot, shim never
+     * said hello (no background proxy), eval answering null. Restart at
+     * most once per 30 s so a genuinely broken package cannot loop.
+     */
+    private fun maybeRestartDeadHost(ext: LoadedExt) {
+        val age = WebExtBgHost.hostAgeMs(ext.row.id) ?: return
+        if (age < 15_000L) return
+        val helloSeen = proxies[ext.row.id]?.values
+            ?.any { it.tabId == ExtMeta.BG_HOST_TAB_ID } == true
+        if (helloSeen) return
+        val now = System.currentTimeMillis()
+        if (now - (wxBgRestartedAt[ext.row.id] ?: 0L) < 30_000L) return
+        wxBgRestartedAt[ext.row.id] = now
+        recordRuntimeError(ext.row.id,
+            "webRequest background did not start; restarting it")
+        WebExtBgHost.restart(ext)
     }
 
     private fun evalWebRequestAsync(ext: LoadedExt, stage: String, details: JSONObject) {
@@ -3342,6 +3390,9 @@ object Extensions {
     }
 
     fun removeBgProxy(extId: String) {
+        // Host instance is gone (stop/sleep/crash): its readiness mark must
+        // not carry into the next instance's boot window.
+        wxWrReady.remove(extId)
         pruneProxies(extId) { it.tabId == ExtMeta.BG_HOST_TAB_ID }
     }
 

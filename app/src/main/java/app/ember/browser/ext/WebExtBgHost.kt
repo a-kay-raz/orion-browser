@@ -37,6 +37,8 @@ object WebExtBgHost {
         var idleRunnable: Runnable? = null,
         /** MV2 `background.persistent: true`: never idle-sleep. */
         val persistent: Boolean = false,
+        /** When this host instance was created (before its page loads). */
+        val startedAtMs: Long = System.currentTimeMillis(),
     )
 
     private data class OffEntry(val webView: WebView, val pageTabId: Long)
@@ -45,6 +47,7 @@ object WebExtBgHost {
     private val hosts = ConcurrentHashMap<String, HostEntry>()
     private val offscreens = ConcurrentHashMap<String, OffEntry>()
     private val crashCounts = ConcurrentHashMap<String, Int>()
+    private val lastCrashAt = ConcurrentHashMap<String, Long>()
     private val stableMs = 30_000L
     @Volatile private var appCtx: Context? = null
 
@@ -65,7 +68,14 @@ object WebExtBgHost {
         val bg = m.background ?: return
         if (!Extensions.running(ext)) return
         if (force) crashCounts.remove(ext.row.id)
-        if ((crashCounts[ext.row.id] ?: 0) > MAX_CRASH_RETRIES) return
+        if ((crashCounts[ext.row.id] ?: 0) > MAX_CRASH_RETRIES) {
+            // Crash cap must not be a dead-until-tap state: after a cooldown
+            // allow one more try (a further crash re-caps and restarts the
+            // cooldown, so a crash loop stays bounded).
+            val sinceCrash = System.currentTimeMillis() - (lastCrashAt[ext.row.id] ?: 0L)
+            if (sinceCrash < 60_000L) return
+            crashCounts[ext.row.id] = MAX_CRASH_RETRIES
+        }
         if (hosts.containsKey(ext.row.id)) {
             touch(ext.row.id)
             return
@@ -125,6 +135,7 @@ object WebExtBgHost {
         for (id in hosts.keys.toList()) stop(id)
         for (id in offscreens.keys.toList()) closeOffscreen(id)
         crashCounts.clear()
+        lastCrashAt.clear()
     }
 
     /** Evaluate JS in the background host (webRequest blocking stages). False if not running. */
@@ -139,6 +150,11 @@ object WebExtBgHost {
     }
 
     fun isRunning(extId: String): Boolean = hosts.containsKey(extId)
+
+    /** Age of the current host instance, or null if none. Entry existence
+     *  alone never proved the page loaded or listeners registered. */
+    fun hostAgeMs(extId: String): Long? =
+        hosts[extId]?.let { System.currentTimeMillis() - it.startedAtMs }
 
     /** `chrome.runtime.reload()`: restart the background host. */
     fun restart(ext: Extensions.LoadedExt) {
@@ -277,6 +293,12 @@ object WebExtBgHost {
                 runCatching { view.destroy() }
                 val retries = (crashCounts[ext.row.id] ?: 0) + 1
                 crashCounts[ext.row.id] = retries
+                lastCrashAt[ext.row.id] = System.currentTimeMillis()
+                Extensions.recordRuntimeError(ext.row.id,
+                    if (retries <= MAX_CRASH_RETRIES)
+                        "background crashed; restarting it"
+                    else
+                        "background crashed repeatedly; retrying after a pause")
                 if (retries <= MAX_CRASH_RETRIES) {
                     val backoffMs = (2_000L shl (retries - 1)).coerceAtMost(30_000L)
                     main.postDelayed({
