@@ -5407,26 +5407,6 @@ object Extensions {
         return out
     }
 
-    private fun writeWxStorage(extId: String, area: String, incognito: Boolean, key: String, valueJson: String) {
-        if (area == "session") {
-            val map = wxSessionStorage.getOrPut(extId to incognito) { ConcurrentHashMap() }
-            synchronized(map) {
-                ExtMeta.validateInMemoryStorageQuota(map, key, valueJson)
-                map[key] = valueJson
-            }
-            return
-        }
-        writeExtStorage(extId, incognito, "$area:$key", valueJson)
-    }
-
-    private fun deleteWxStorage(extId: String, area: String, incognito: Boolean, key: String) {
-        if (area == "session") {
-            wxSessionStorage[extId to incognito]?.remove(key)
-            return
-        }
-        deleteExtStorage(extId, incognito, "$area:$key")
-    }
-
     /** Persist a whole storage.set batch atomically (one Db transaction / one lock). */
     private fun writeWxStorageBatch(
         extId: String,
@@ -5451,7 +5431,10 @@ object Extensions {
         }
         val prefixed = entries.mapKeys { "$area:${it.key}" }
         if (!incognito) {
-            Db.extSet(extId, prefixed)
+            // Db must enforce this area's quota, not its 10 MB/4 MB default:
+            // unlimitedStorage local (256 MB/64 MB) and sync (100 KB/8 KB)
+            // both died at the Db layer after passing the wx check above.
+            Db.extSet(extId, prefixed, maxTotal, maxItem, keyPrefix = "$area:")
             return
         }
         val map = incogStorage.getOrPut(extId) { ConcurrentHashMap() }

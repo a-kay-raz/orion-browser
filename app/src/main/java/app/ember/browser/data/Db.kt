@@ -294,25 +294,41 @@ object Db {
         return out
     }
 
-    fun extSet(extId: String, entries: Map<String, String>) {
+    /**
+     * Persist extension storage entries under the caller's quota. WebExtension
+     * areas share this table under "local:"/"sync:" key prefixes, so the total
+     * is counted only over [keyPrefix] keys (sync's 100 KB must not eat local's
+     * budget, and unlimitedStorage local writes must not hit the 10 MB default);
+     * quota accounting uses the unprefixed key, matching the wx layer.
+     */
+    fun extSet(
+        extId: String,
+        entries: Map<String, String>,
+        maxTotalBytes: Int = app.ember.browser.ext.ExtMeta.EXT_MAX_TOTAL_BYTES,
+        maxItemBytes: Int = app.ember.browser.ext.ExtMeta.EXT_MAX_VAL_BYTES,
+        keyPrefix: String = "",
+    ) {
         if (entries.isEmpty()) return
-        for ((k, v) in entries) app.ember.browser.ext.ExtMeta.validateKeyValueQuota(k, v)
+        for ((k, v) in entries) {
+            app.ember.browser.ext.ExtMeta.validateKeyValueQuota(k.removePrefix(keyPrefix), v, maxItemBytes)
+        }
         val db = h.writableDatabase
         db.beginTransactionNonExclusive()
         try {
             var total = db.rawQuery(
-                "SELECT COALESCE(SUM(LENGTH(CAST(k AS BLOB))+LENGTH(CAST(v AS BLOB))),0) FROM ext_storage WHERE ext_id=?",
-                arrayOf(extId),
+                "SELECT COALESCE(SUM(LENGTH(CAST(k AS BLOB))-?+LENGTH(CAST(v AS BLOB))),0) FROM ext_storage WHERE ext_id=? AND k LIKE ?",
+                arrayOf(keyPrefix.length.toString(), extId, "$keyPrefix%"),
             ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
             for ((k, v) in entries) {
                 val oldSize = db.rawQuery(
-                    "SELECT COALESCE(LENGTH(CAST(k AS BLOB))+LENGTH(CAST(v AS BLOB)),0) FROM ext_storage WHERE ext_id=? AND k=?",
-                    arrayOf(extId, k),
+                    "SELECT COALESCE(LENGTH(CAST(k AS BLOB))-?+LENGTH(CAST(v AS BLOB)),0) FROM ext_storage WHERE ext_id=? AND k=?",
+                    arrayOf(keyPrefix.length.toString(), extId, k),
                 ).use { if (it.moveToFirst()) it.getLong(0) else 0L }
-                val newSize = k.toByteArray(Charsets.UTF_8).size.toLong() + v.toByteArray(Charsets.UTF_8).size.toLong()
+                val newSize = k.removePrefix(keyPrefix).toByteArray(Charsets.UTF_8).size.toLong() +
+                    v.toByteArray(Charsets.UTF_8).size.toLong()
                 val nextTotal = total - oldSize + newSize
-                if (nextTotal > app.ember.browser.ext.ExtMeta.EXT_MAX_TOTAL_BYTES) {
-                    throw IllegalArgumentException("Extension storage quota (10 MB) exceeded")
+                if (nextTotal > maxTotalBytes) {
+                    throw IllegalArgumentException("Extension storage quota ($maxTotalBytes bytes) exceeded")
                 }
                 total = nextTotal
                 val cv = ContentValues().apply { put("ext_id", extId); put("k", k); put("v", v) }
