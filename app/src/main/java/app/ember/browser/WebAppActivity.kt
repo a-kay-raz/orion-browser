@@ -4,12 +4,14 @@ import android.Manifest
 import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.ActivityManager
+import android.app.PendingIntent
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
 import android.net.ConnectivityManager
@@ -59,8 +61,11 @@ import app.ember.browser.ui.Kit
 import app.ember.browser.ui.Palette
 import app.ember.browser.ui.Sheet
 import app.ember.browser.ui.Theme
+import java.io.ByteArrayOutputStream
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 
 /**
  * Chromeless standalone host for installed Web Apps (PWAs).
@@ -68,7 +73,7 @@ import java.util.concurrent.ConcurrentHashMap
  * - Reuses OSIRIS WebView hardening, Rust adblock, Extensions, Downloads, MediaService, and Spaces `ProfileStore`.
  * - Strictly validates incoming shortcut `pwa_id` against saved [Prefs.webAppsJson].
  */
-class WebAppActivity : Activity(), Downloads.Ui {
+class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
 
     private lateinit var app: WebApp
     private lateinit var space: Space
@@ -93,6 +98,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
     private lateinit var downloads: Downloads
 
     private val main = Handler(Looper.getMainLooper())
+    private val io = Executors.newSingleThreadExecutor()
     private val scriptletHandles = HashMap<WebView, List<ScriptHandler>>()
     private val sslBypass = ConcurrentHashMap.newKeySet<String>()
     private var docStartScripts = false
@@ -107,10 +113,13 @@ class WebAppActivity : Activity(), Downloads.Ui {
     private var pendingPerm: Pair<PermissionRequest, Boolean>? = null
     private var pendingGeo: Triple<String, String, GeolocationPermissions.Callback>? = null
     private var mediaPlaying = false
+    private var mediaStarted = false
     private var mediaTitle = ""
     private var mediaPosMs = 0L
     private var mediaDurMs = 0L
     private var mediaRate = 1f
+    private var mediaArtUrl = ""
+    private var mediaArtBmp: Bitmap? = null
     private var cachedIconBmp: Bitmap? = null
     private var inScope = true
     private var splashDismissed = false
@@ -582,8 +591,10 @@ class WebAppActivity : Activity(), Downloads.Ui {
     @SuppressLint("SetJavaScriptEnabled")
     private fun createWebView(targetTab: Tab, isPopup: Boolean): WebView {
         val w = object : WebView(this) {
+            // Keep Chromium's audio & JS pipeline alive while the media notification is active
+            // (playing, buffering, or paused) so notification Play/Pause/Next controls always execute.
             override fun onWindowVisibilityChanged(visibility: Int) {
-                if (!isPopup && visibility != View.VISIBLE && Prefs.mediaPopup && mediaPlaying) {
+                if (!isPopup && visibility != View.VISIBLE && Prefs.mediaPopup && (mediaPlaying || mediaStarted)) {
                     super.onWindowVisibilityChanged(View.VISIBLE)
                 } else {
                     super.onWindowVisibilityChanged(visibility)
@@ -885,7 +896,104 @@ class WebAppActivity : Activity(), Downloads.Ui {
         requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
     }
 
-    // ---- Lightweight JS bridges ----
+    // ---- MediaService.Controller & Lightweight JS bridges ----
+
+    private fun buildMediaContentIntent(): PendingIntent = PendingIntent.getActivity(
+        applicationContext,
+        app.id.hashCode(),
+        Intent(applicationContext, WebAppActivity::class.java).apply {
+            action = WebApps.ACTION_OPEN
+            data = Uri.parse("${WebApps.SCHEME_DATA}://${app.id}")
+            putExtra("pwa_id", app.id)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_DOCUMENT or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        },
+        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+
+    private fun pushMediaService() {
+        if (!Prefs.mediaPopup) {
+            mediaStarted = false
+            MediaService.stop(this, owner = this)
+            return
+        }
+        MediaService.update(
+            c = this,
+            title = mediaTitle.ifBlank { app.name },
+            site = app.name,
+            playing = mediaPlaying,
+            art = mediaArtBmp ?: cachedIconBmp,
+            positionMs = mediaPosMs,
+            durationMs = mediaDurMs,
+            playbackRate = mediaRate,
+            owner = this,
+            contentIntent = buildMediaContentIntent(),
+        )
+    }
+
+    private fun wakeMediaView(w: WebView) {
+        // Un-freeze Chromium if the window went GONE while paused/stalled so notification commands run immediately.
+        w.onResume()
+        w.resumeTimers()
+        if (w.windowVisibility != View.VISIBLE) w.dispatchWindowVisibilityChanged(View.VISIBLE)
+    }
+
+    override fun onMediaAction(action: String) {
+        if (action !in setOf("play", "pause", "nexttrack", "previoustrack")) return
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            mainWeb?.let { w ->
+                wakeMediaView(w)
+                w.evaluateJavascript("window['${PageScripts.TOGGLE}a']&&window['${PageScripts.TOGGLE}a']('$action')", null)
+            }
+        }
+    }
+
+    override fun onMediaSeek(posMs: Long) {
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            mainWeb?.let { w ->
+                wakeMediaView(w)
+                w.evaluateJavascript("window['${PageScripts.TOGGLE}a']&&window['${PageScripts.TOGGLE}a']('seekto',${posMs / 1000.0})", null)
+            }
+        }
+    }
+
+    private fun loadMediaArt(url: String) {
+        if (io.isShutdown || isFinishing || isDestroyed) return
+        mediaArtUrl = url
+        val origin = WebApps.originOf(app.startUrl)
+        try {
+            io.execute {
+                val out = ByteArrayOutputStream()
+                val ok = WebViewSetup.fetchToStreamBounded(
+                    startUrl = url,
+                    maxBytes = 2 * 1024 * 1024,
+                    output = out,
+                    cookieOrigin = origin,
+                    profileName = profileName,
+                    userAgent = mobileUA,
+                    maxRedirects = 3,
+                    strictPwaUrl = false,
+                    readTimeoutMs = 6_000,
+                )
+                val bmp = if (ok) runCatching {
+                    val bytes = out.toByteArray()
+                    val o = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, o)
+                    if (o.outWidth <= 0 || o.outHeight <= 0) return@runCatching null
+                    var s = 1
+                    while (o.outWidth / (s * 2) >= 512 && o.outHeight / (s * 2) >= 512) s *= 2
+                    BitmapFactory.decodeByteArray(bytes, 0, bytes.size, BitmapFactory.Options().apply { inSampleSize = s })
+                }.getOrNull() else null
+                main.post {
+                    if (!isDestroyed && mediaArtUrl == url) {
+                        mediaArtBmp = bmp
+                        if (mediaStarted && Prefs.mediaPopup) pushMediaService()
+                    }
+                }
+            }
+        } catch (_: RejectedExecutionException) {}
+    }
 
     private inner class AppMediaBridge {
         @JavascriptInterface fun bg(): Boolean = Prefs.mediaPopup
@@ -895,20 +1003,13 @@ class WebAppActivity : Activity(), Downloads.Ui {
             mediaPlaying = playing
             mediaTitle = title.takeIf { it.isNotBlank() } ?: app.name
             if (playing) {
-                MediaService.update(
-                    c = this@WebAppActivity,
-                    title = mediaTitle,
-                    site = app.name,
-                    playing = true,
-                    art = cachedIconBmp,
-                    positionMs = mediaPosMs,
-                    durationMs = mediaDurMs,
-                    playbackRate = mediaRate,
-                    owner = this@WebAppActivity,
-                    actionCb = { a -> mainWeb?.evaluateJavascript("window['${PageScripts.TOGGLE}a']&&window['${PageScripts.TOGGLE}a']('$a')", null) },
-                    seekCb = { pos -> mainWeb?.evaluateJavascript("window['${PageScripts.TOGGLE}a']&&window['${PageScripts.TOGGLE}a']('seekto',${pos / 1000.0})", null) },
-                )
+                mediaStarted = true
+                pushMediaService()
+            } else if (mediaStarted && Prefs.mediaPopup) {
+                // Keep paused notification + MediaSession alive so lock-screen controls can resume.
+                pushMediaService()
             } else {
+                mediaStarted = false
                 MediaService.stop(this@WebAppActivity, owner = this@WebAppActivity)
             }
         }
@@ -917,9 +1018,16 @@ class WebAppActivity : Activity(), Downloads.Ui {
             mediaPosMs = posMs.coerceAtLeast(0L)
             mediaDurMs = durMs.coerceAtLeast(0L)
             mediaRate = if (rate.isFinite() && rate > 0.0) rate.toFloat() else 1f
-            if (mediaPlaying) MediaService.updateProgress(this@WebAppActivity, mediaPosMs, mediaDurMs, mediaRate, owner = this@WebAppActivity)
+            if (mediaStarted && Prefs.mediaPopup) {
+                MediaService.updateProgress(this@WebAppActivity, mediaPosMs, mediaDurMs, mediaRate, owner = this@WebAppActivity)
+            }
         }
-        @JavascriptInterface fun art(url: String) {}
+        @JavascriptInterface fun art(url: String) = runOnUiThread {
+            if (isFinishing || isDestroyed) return@runOnUiThread
+            if (!url.startsWith("https://", true) && !url.startsWith("http://", true)) return@runOnUiThread
+            if (url == mediaArtUrl) return@runOnUiThread
+            loadMediaArt(url)
+        }
     }
 
     private inner class AppScrollBridge(private val t: Tab) {
@@ -1072,6 +1180,7 @@ class WebAppActivity : Activity(), Downloads.Ui {
         Adblock.removeEngineChangedListener(engineListener)
         if (::tab.isInitialized) Extensions.onTabClosed(tab.id)
         if (::downloads.isInitialized) downloads.destroy()
+        io.shutdownNow()
         MediaService.stop(this, owner = this)
         closePopup()
         mainWeb?.let { destroyWebView(it) }

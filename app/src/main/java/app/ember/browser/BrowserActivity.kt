@@ -93,7 +93,7 @@ import kotlin.math.min
  * Android's edge swipe is "back".
  */
 @SuppressLint("SetJavaScriptEnabled")
-class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.ember.browser.ui.ScreenHost {
+class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.ember.browser.ui.ScreenHost, MediaService.Controller {
 
     companion object {
         private const val REQ_FILE = 1
@@ -209,9 +209,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
-        val k = PageScripts.TOGGLE
-        MediaService.onAction = { a -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null) } }
-        MediaService.onSeek = { posMs -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('seekto',${posMs / 1000.0})", null) } }
+        MediaService.onAction = { a -> onMediaAction(a) }
+        MediaService.onSeek = { posMs -> onMediaSeek(posMs) }
         root = findViewById(R.id.root)
         EmberApp.applyTheme(this)
         root.background = Kit.Colors(this).background()   // behind the status bar too: black, white or paper
@@ -679,6 +678,35 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (peekTab != null) updatePeek()
     }
 
+    private fun wakeMediaView(w: WebView) {
+        // Un-freeze Chromium if the window went GONE while paused/stalled so notification commands run immediately.
+        w.onResume()
+        w.resumeTimers()
+        if (w.windowVisibility != View.VISIBLE) w.dispatchWindowVisibilityChanged(View.VISIBLE)
+    }
+
+    override fun onMediaAction(action: String) {
+        val k = PageScripts.TOGGLE
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            mediaTab?.webView?.let { w ->
+                wakeMediaView(w)
+                w.evaluateJavascript("window['${k}a']&&window['${k}a']('$action')", null)
+            }
+        }
+    }
+
+    override fun onMediaSeek(posMs: Long) {
+        val k = PageScripts.TOGGLE
+        runOnUiThread {
+            if (isDestroyed) return@runOnUiThread
+            mediaTab?.webView?.let { w ->
+                wakeMediaView(w)
+                w.evaluateJavascript("window['${k}a']&&window['${k}a']('seekto',${posMs / 1000.0})", null)
+            }
+        }
+    }
+
     private fun updateMediaIsland() {
         val m = mediaTab
         if (m == null || tabs.indexOf(m) < 0) {
@@ -689,13 +717,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         island.setMedia(title, mediaPlaying, m.color, m.letter, m.favicon, m.art)
         // incognito stays off the lock screen
         if (Prefs.mediaPopup && !m.incognito) {
-            val k = PageScripts.TOGGLE
             MediaService.update(
                 this, title, m.host?.removePrefix("www.") ?: "", mediaPlaying, m.art ?: m.favicon,
                 mediaPosMs, mediaDurMs, mediaRate,
                 owner = this,
-                actionCb = { a -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('$a')", null) } },
-                seekCb = { posMs -> runOnUiThread { mediaTab?.webView?.evaluateJavascript("window['${k}a']&&window['${k}a']('seekto',${posMs / 1000.0})", null) } },
             )
         } else MediaService.stop(this, owner = this)
         if (Build.VERSION.SDK_INT >= 26 && isInPictureInPictureMode) {
@@ -1703,10 +1728,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun ensureWebView(t: Tab, loadUrl: Boolean): WebView {
         t.webView?.let { return it }
         val w = object : WebView(this) {
-            // Keep Chromium's audio pipeline running when the screen locks or OSIRIS is backgrounded
-            // while this tab is actively playing media with background play enabled.
+            // Keep Chromium's audio & JS pipeline alive while this tab owns an active media notification
+            // (playing, buffering, or paused) so notification Play/Pause/Next controls always execute.
             override fun onWindowVisibilityChanged(visibility: Int) {
-                if (visibility != View.VISIBLE && Prefs.mediaPopup && mediaPlaying && mediaTab === t) {
+                if (visibility != View.VISIBLE && Prefs.mediaPopup && !t.incognito && mediaTab === t) {
                     super.onWindowVisibilityChanged(View.VISIBLE)
                 } else {
                     super.onWindowVisibilityChanged(visibility)

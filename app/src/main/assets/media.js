@@ -34,11 +34,58 @@
     }
   } catch (_) {}
 
-  // Remember the page's own next / previous / play / pause / seekto handlers for the notification controls.
-  var handlers = {};
+  // Android System WebView does not ship `navigator.mediaSession` or `MediaMetadata`.
+  // Polyfill them at document-start so sites (YT Music, Spotify, SoundCloud, etc.) register
+  // real next/previous/seek handlers, track titles, and album artwork natively.
+  var handlers = Object.create(null);
+  var polyMeta = null;
+  var polyState = 'none';
   try {
-    var ms0 = navigator.mediaSession, set0 = ms0.setActionHandler.bind(ms0);
-    ms0.setActionHandler = function (a, h) { handlers[a] = h; return set0(a, h); };
+    if (typeof window.MediaMetadata !== 'function') {
+      var MediaMetadataPoly = function (init) {
+        init = init || {};
+        this.title = typeof init.title === 'string' ? init.title : '';
+        this.artist = typeof init.artist === 'string' ? init.artist : '';
+        this.album = typeof init.album === 'string' ? init.album : '';
+        this.artwork = Array.isArray(init.artwork) ? init.artwork.slice() : [];
+      };
+      Object.defineProperty(window, 'MediaMetadata', { value: MediaMetadataPoly, writable: true, configurable: true });
+    }
+    var ms0 = navigator.mediaSession;
+    if (ms0 && typeof ms0.setActionHandler === 'function') {
+      var set0 = ms0.setActionHandler.bind(ms0);
+      ms0.setActionHandler = function (a, h) {
+        if (typeof h === 'function') handlers[a] = h; else delete handlers[a];
+        return set0(a, h);
+      };
+    } else {
+      var msPoly = {
+        get metadata() { return polyMeta; },
+        set metadata(v) {
+          polyMeta = v || null;
+          setTimeout(function () {
+            try {
+              if (anyPlaying() && !stallReported) {
+                var t = title();
+                if (t !== lastTitle) { lastTitle = t; bridge.state(true, t); }
+              }
+              sendArt();
+            } catch (_) {}
+          }, 0);
+        },
+        get playbackState() { return polyState; },
+        set playbackState(v) { polyState = String(v || 'none'); },
+        setActionHandler: function (a, h) {
+          if (typeof h === 'function') handlers[a] = h; else delete handlers[a];
+        },
+        setPositionState: function () {}
+      };
+      try {
+        Object.defineProperty(navigator, 'mediaSession', { value: msPoly, configurable: true, enumerable: true });
+      } catch (_) {
+        Object.defineProperty(Navigator.prototype, 'mediaSession', { get: function () { return msPoly; }, configurable: true, enumerable: true });
+      }
+    }
   } catch (_) {}
 
   function all() { return Array.prototype.slice.call(document.querySelectorAll('video,audio')); }
@@ -74,33 +121,96 @@
     } catch (_) {}
   }
 
-  // largest Media Session artwork, for the island's picture tile
+  // largest Media Session artwork, for the island's picture tile (cached to avoid 2s JNI churn)
+  var lastArtUrl = '';
+  function pickBestArt(list) {
+    if (!list || !list.length) return null;
+    var best = null, bestSize = -1;
+    for (var i = 0; i < list.length; i++) {
+      var item = list[i];
+      if (!item || !item.src) continue;
+      var sz = 0;
+      if (typeof item.sizes === 'string') {
+        var m = item.sizes.match(/(\d+)\s*x\s*(\d+)/i);
+        if (m) sz = Math.min(parseInt(m[1], 10) || 0, parseInt(m[2], 10) || 0);
+      }
+      if (best === null || sz >= bestSize) { best = item; bestSize = sz; }
+    }
+    return best;
+  }
   function sendArt() {
     try {
       var md = navigator.mediaSession && navigator.mediaSession.metadata;
       if (!md || !md.artwork || !md.artwork.length || !bridge.art) return;
-      var best = md.artwork[md.artwork.length - 1];
-      if (best && best.src) bridge.art(new URL(best.src, location.href).href);
+      var best = pickBestArt(md.artwork);
+      if (!best || !best.src) return;
+      var url = new URL(best.src, location.href).href;
+      if (url === lastArtUrl) return;
+      if (url.indexOf('https://') !== 0 && url.indexOf('http://') !== 0) return;
+      lastArtUrl = url;
+      bridge.art(url);
     } catch (_) {}
   }
 
+  var pauseTimer = 0, stallTimer = 0, userPaused = false, allowPauseUntil = 0;
+  var stallReported = false, lastCt = -1, lastCtMovedAt = 0;
+  function sendPausedNow(m) {
+    clearTimeout(pauseTimer); pauseTimer = 0;
+    clearTimeout(stallTimer); stallTimer = 0;
+    sendProgress(true, m);
+    bridge.state(false, title());
+  }
+  function scheduleStallCheck(m) {
+    if (stallTimer || stallReported || !m || m.paused || m.ended) return;
+    stallTimer = setTimeout(function () {
+      stallTimer = 0;
+      if (m === last && !m.paused && !m.ended && m.readyState < 3 && !stallReported) {
+        stallReported = true;
+        sendProgress(true, m);
+        bridge.state(false, title());
+      }
+    }, 1500);
+  }
   function onEvent(e) {
     var m = e.target;
     if (!(m instanceof HTMLMediaElement)) return;
     // Ignore muted autoplay previews (feeds, hover previews) unless this element is the active track.
     if (m.muted && m !== last) return;
-    if (e.type === 'play' || e.type === 'playing') {
+    if (e.type === 'play' || e.type === 'playing' || (e.type === 'canplay' && !m.paused && !m.ended && stallReported)) {
+      clearTimeout(pauseTimer); pauseTimer = 0;
+      clearTimeout(stallTimer); stallTimer = 0;
+      userPaused = false;
+      stallReported = false;
       last = m;
-      bridge.state(true, title());
+      lastCt = m.currentTime;
+      lastCtMovedAt = Date.now();
+      var t = title();
+      lastTitle = t;
+      bridge.state(true, t);
       sendProgress(true, m);
+      sendArt();
       setTimeout(sendArt, 800);
       watch();
       try { if (bridge.video) bridge.video(m instanceof HTMLVideoElement ? m.videoWidth : 0, m instanceof HTMLVideoElement ? m.videoHeight : 0); } catch (_) {}
+    } else if (e.type === 'waiting' || e.type === 'stalled') {
+      if (m === last && !m.paused && !m.ended) scheduleStallCheck(m);
     } else if (e.type === 'seeked' || e.type === 'loadedmetadata' || e.type === 'durationchange' || e.type === 'ratechange') {
       if (m === last || !m.paused) sendProgress(true, m);
     } else if (!anyPlaying()) {
-      sendProgress(true, m);
-      bridge.state(false, title());
+      if (e.type === 'ended' && m === last) allowPauseUntil = Date.now() + 2500;
+      clearTimeout(stallTimer); stallTimer = 0;
+      stallReported = false;
+      if (userPaused) {
+        userPaused = false;
+        sendPausedNow(m);
+      } else {
+        // Debounce pause/ended gaps during song-to-song transitions so the notification doesn't flicker.
+        clearTimeout(pauseTimer);
+        pauseTimer = setTimeout(function () {
+          pauseTimer = 0;
+          if (!anyPlaying()) { sendProgress(true, m); bridge.state(false, title()); }
+        }, 1400);
+      }
     }
   }
   // music players change track (and artwork / duration) without a new play event: check while playing
@@ -108,14 +218,38 @@
   function watch() {
     if (timer) return;
     timer = setInterval(function () {
-      if (!anyPlaying()) { clearInterval(timer); timer = 0; return; }
+      if (!anyPlaying()) {
+        if (pauseTimer) return;
+        clearInterval(timer); timer = 0; return;
+      }
+      var m = activeEl();
+      var now = Date.now();
+      if (m && !m.paused && !m.ended) {
+        if (Math.abs(m.currentTime - lastCt) > 0.05) {
+          lastCt = m.currentTime;
+          lastCtMovedAt = now;
+          if (stallReported) {
+            stallReported = false;
+            bridge.state(true, title());
+            sendProgress(true, m);
+          }
+        } else if (!stallReported && (m.readyState < 3 || (lastCtMovedAt > 0 && now - lastCtMovedAt >= 3500))) {
+          stallReported = true;
+          sendProgress(true, m);
+          bridge.state(false, title());
+          return;
+        } else if (stallReported) {
+          // Stay quiet while stalled — don't spam MediaSessionService with frozen position.
+          return;
+        }
+      }
       var t = title();
       if (t !== lastTitle) { lastTitle = t; bridge.state(true, t); sendProgress(true); }
       else sendProgress(false);
       sendArt();
     }, 2000);
   }
-  ['play', 'playing', 'pause', 'ended', 'seeked', 'loadedmetadata', 'durationchange', 'ratechange'].forEach(function (t) {
+  ['play', 'playing', 'pause', 'ended', 'waiting', 'stalled', 'canplay', 'seeked', 'loadedmetadata', 'durationchange', 'ratechange'].forEach(function (t) {
     document.addEventListener(t, onEvent, true);
   });
   // sites like YouTube start muted and you unmute: that's when it really starts playing for you
@@ -130,7 +264,7 @@
   var held = false, ours = false;
   var realPause = HTMLMediaElement.prototype.pause;
   HTMLMediaElement.prototype.pause = function () {
-    if (held && !ours && !this.paused && !this.ended) return;
+    if (held && !ours && !this.paused && !this.ended && !this.muted && this === last && Date.now() >= allowPauseUntil) return;
     return realPause.apply(this, arguments);
   };
   function mine(f) { ours = true; try { f(); } finally { ours = false; } }
@@ -143,7 +277,7 @@
 
   function toggle() {
     var playing = all().filter(function (m) { return !m.paused && !m.ended; });
-    if (playing.length) mine(function () { playing.forEach(function (m) { m.pause(); }); });
+    if (playing.length) { userPaused = true; mine(function () { playing.forEach(function (m) { m.pause(); }); }); }
     else { var m = last || all()[0]; if (m) m.play(); }
   }
   function act(a, arg) {
@@ -160,10 +294,12 @@
       }
       return;
     }
+    if (a === 'nexttrack' || a === 'previoustrack') { userPaused = false; allowPauseUntil = Date.now() + 2500; }
+    if (a === 'pause') userPaused = true;
     if (handlers[a]) { try { mine(function () { handlers[a]({ action: a }); }); return; } catch (_) {} }
     var m = activeEl();
     if (!m) return;
-    if (a === 'play') m.play(); else if (a === 'pause') mine(function () { m.pause(); });
+    if (a === 'play') m.play(); else if (a === 'pause') { userPaused = true; mine(function () { m.pause(); }); }
     else if (a === 'nexttrack') { m.currentTime = Math.min((m.duration || 1e9), m.currentTime + 10); sendProgress(true, m); }
     else if (a === 'previoustrack') { m.currentTime = Math.max(0, m.currentTime - 10); sendProgress(true, m); }
   }
