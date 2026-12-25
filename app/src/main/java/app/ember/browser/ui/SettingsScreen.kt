@@ -344,10 +344,10 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
     // ------------------------------------------------------------------ pickers (bottom sheets)
 
-    /** Three looks: the swatch shows the pill on its page. */
+    /** Theme picker: Paper is temporarily hidden until web-page styling is reworked. */
     private fun pickTheme() {
         val s = Sheet(act, "Theme", "The pill, your tabs and every OSIRIS page follow it")
-        Theme.values().forEach { t ->
+        Theme.values().filter { it != Theme.PAPER }.forEach { t ->
             val sw = when (t) { Theme.BLACK -> 0xFF000000.toInt(); Theme.WHITE -> 0xFFFFFFFF.toInt(); Theme.PAPER -> 0xFFE9D8B4.toInt() }
             val fg = if (t == Theme.BLACK) Color.WHITE else 0xFF111113.toInt()
             s.option(t.label, t.sub, R.drawable.ic_palette, sw, t == Prefs.theme, iconTint = fg) {

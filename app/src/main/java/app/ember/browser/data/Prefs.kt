@@ -38,11 +38,12 @@ object Prefs {
         get() = p.getString("customSearch", "") ?: ""
         set(v) = p.edit().putString("customSearch", v).apply()
 
-    /** Black (default), White or Paper. Older installs with the white pill style start on White. */
+    /** Black (default) or White. Paper is temporarily disabled; fall back to Black if previously saved. */
     var theme: Theme
         get() = runCatching { Theme.valueOf(p.getString("theme", null) ?: if (p.getString("islandStyle2", "") == "WHITE") "WHITE" else "BLACK") }
             .getOrDefault(Theme.BLACK)
-        set(v) = p.edit().putString("theme", v.name).apply()
+            .let { if (it == Theme.PAPER) Theme.BLACK else it }
+        set(v) = p.edit().putString("theme", if (v == Theme.PAPER) Theme.BLACK.name else v.name).apply()
 
     /** How often each quick action was used, so favourites come first. */
     fun cmdUses(id: String) = p.getInt("cmd_$id", 0)
