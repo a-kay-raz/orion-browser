@@ -1789,14 +1789,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
             }
             Thumbs.keepOnly(this, tabs.map { it.key }.toSet())
-            // a week untouched: tidy it away (the one you were on stays)
+            // tidy away tabs untouched longer than Prefs.autoCloseDays (0 = Off; current & pinned tabs stay)
             val cur = tabs.getOrNull(o.optInt("current", tabs.size - 1))?.takeIf { it.spaceId == activeSpaceId }
                 ?: spaceTabs(activeSpaceId).lastOrNull()
-            val old = tabs.filter { it !== cur && !it.pinned && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > 7 * 86_400_000L }
+            val maxDays = Prefs.autoCloseDays
+            val old = if (maxDays > 0) {
+                val cutoff = maxDays * 86_400_000L
+                tabs.filter { it !== cur && !it.pinned && it.lastUsed > 0 && System.currentTimeMillis() - it.lastUsed > cutoff }
+            } else emptyList()
             if (old.isNotEmpty() && old.size < tabs.size) {
                 tabs.removeAll(old)
+                val ageText = if (maxDays == 7) "a week" else "$maxDays days"
                 main.postDelayed({
-                    island.ask("🧹", "Closed ${old.size} old tab" + (if (old.size > 1) "s" else ""), "Not opened for a week", "OK", "Undo", timeoutMs = 7000) { undo ->
+                    island.ask("🧹", "Closed ${old.size} old tab" + (if (old.size > 1) "s" else ""), "Not opened for $ageText", "OK", "Undo", timeoutMs = 7000) { undo ->
                         if (undo) { tabs.addAll(old); saveTabs(); island.flash("✓ Tabs are back") }
                     }
                 }, 1200)

@@ -129,6 +129,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         section()
         toggle(R.drawable.ic_home, "Start on the home screen", Prefs.homeOnStart) { Prefs.homeOnStart = it }
         toggle(R.drawable.ic_tabs, "Restore tabs", Prefs.restoreTabs) { Prefs.restoreTabs = it }
+        row(R.drawable.ic_tabs, "Auto-close tabs", autoCloseLabel()) { pickAutoClose() }
         row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
         row(R.drawable.ic_globe, "Web apps", webAppsSummary()) { openWebApps() }
         row(R.drawable.ic_sparkles, "Gesture guide", "Replay the pill tour") { (act as? BrowserActivity)?.replayGestureGuide() }
@@ -144,6 +145,16 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             setOnClickListener { Haptics.tap(it); Changelog.show(act) }
         }, LinearLayout.LayoutParams(-1, -2))
         scroll.post { scroll.scrollTo(0, y) }
+    }
+
+    private fun autoCloseLabel() = if (Prefs.autoCloseDays <= 0) "Off" else "${Prefs.autoCloseDays} days"
+
+    private fun pickAutoClose() {
+        val s = Sheet(act, "Auto-close old tabs", "Pinned tabs and your active tab are always kept")
+        for ((days, label) in listOf(0 to "Off", 7 to "After 7 days", 14 to "After 14 days", 30 to "After 30 days")) {
+            s.choice(label, Prefs.autoCloseDays == days) { Prefs.autoCloseDays = days; build() }
+        }
+        s.show()
     }
 
     private fun webAppsSummary(): String {

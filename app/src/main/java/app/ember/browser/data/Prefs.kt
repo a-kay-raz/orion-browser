@@ -167,6 +167,11 @@ object Prefs {
         get() = p.getBoolean("restoreTabs", true)
         set(v) = p.edit().putBoolean("restoreTabs", v).apply()
 
+    /** Auto-close untouched tabs after this many days (0 = Off). */
+    var autoCloseDays: Int
+        get() = p.getInt("autoCloseDays", 7)
+        set(v) = p.edit().putInt("autoCloseDays", v).apply()
+
     /** Downloads screen layout: true = horizontal rows, false = 2-column card grid. */
     var downloadsListView: Boolean
         get() = p.getBoolean("downloadsListView", false)
