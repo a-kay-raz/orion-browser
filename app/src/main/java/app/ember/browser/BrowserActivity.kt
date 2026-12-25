@@ -3381,18 +3381,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 if (t === current) updateLift()
             }
             if (t === mediaTab) { mediaTab = null; updateMediaIsland() }
-            val wantDesktop = Prefs.isDesktopFor(t.host)
-            val resolved = resolveClient(t.host, wantDesktop)
-            if ((resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) && url.startsWith("http")) {
-                view.stopLoading()
-                main.post {
-                    if (t.webView === view) {
-                        applyDesktop(t, wantDesktop)
-                        view.loadUrl(url)
-                    }
-                }
-                return
-            }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
                 app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
             if (t === current) { readAccumPx = 0; island.setReading(false); updateIsland(); updateLift() }
