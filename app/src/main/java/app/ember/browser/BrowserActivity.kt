@@ -2497,7 +2497,23 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         t.webView?.loadUrl(url)
     }
 
+    // Coalesced: SPA history churn (YouTube route changes) and tab switches used to
+    // rebuild the whole saved-tabs JSON on the main thread per event. Non-sync saves
+    // now collapse into one write 350ms after the last change; onPause still writes
+    // synchronously, so a kill cannot lose the session.
+    private val saveTabsLater = Runnable { writeSavedTabs(sync = false) }
+
     private fun saveTabs(sync: Boolean = false) {
+        if (sync) {
+            main.removeCallbacks(saveTabsLater)
+            writeSavedTabs(sync = true)
+            return
+        }
+        main.removeCallbacks(saveTabsLater)
+        main.postDelayed(saveTabsLater, 350)
+    }
+
+    private fun writeSavedTabs(sync: Boolean) {
         if (!Prefs.restoreTabs) { if (sync) Prefs.commitSavedTabs("") else Prefs.savedTabs = ""; return }
         val arr = JSONArray()
         // A blank popup tab (url "" or about:blank) is not a page: saving it
@@ -3671,7 +3687,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "function bg(e){while(e){var c=getComputedStyle(e).backgroundColor;var n=c.match(/[\\d.]+/g);" +
             "if(n&&(n.length<4||+n[3]>0.5))return c;e=e.parentElement}return ''}" +
             "var b=bg(document.body)||bg(document.documentElement);" +
-            "var w=((document.body&&document.body.innerText)||'').split(/\\s+/).length;" +
+            "var w=((document.body&&document.body.innerText)||'').slice(0,120000).split(/\\s+/).length;" +
             "var g=document.querySelector('meta[property=\"og:image\"],meta[name=\"twitter:image\"],meta[property=\"og:image:url\"]');" +
             "return JSON.stringify({c:m?m.content:'',b:b,w:w,g:g?g.content:''});})()"
         val urlAtStart = t.url
@@ -3962,12 +3978,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private inner class ScrollBridge(val t: Tab) {
         @JavascriptInterface fun top(b: Boolean) { t.atTop = b }
+        // Inner scrollers (and every subframe) report per animation frame; coalesce
+        // into one UI-thread post with the summed delta and the latest position.
+        private var pendY = 0.0
+        private var pendDy = 0.0
+        private var pendP = 0.0
+        private var pendPosted = false
         @JavascriptInterface fun scroll(yCss: Double, dyCss: Double, progress: Double) {
             if (!yCss.isFinite() || !dyCss.isFinite() || !progress.isFinite()) return
+            synchronized(this) {
+                pendY = yCss; pendDy += dyCss; pendP = progress
+                if (pendPosted) return
+                pendPosted = true
+            }
             runOnUiThread {
+                val y: Double; val dy: Double; val p: Double
+                synchronized(this) { y = pendY; dy = pendDy; p = pendP; pendDy = 0.0; pendPosted = false }
                 val w = t.webView ?: return@runOnUiThread
+                island.pageScrolled()  // inner-scroller sites never fire WebView scroll
                 val d = resources.displayMetrics.density
-                onScrollDelta(t, w, (yCss * d).toInt(), (dyCss * d).toInt(), progress.toFloat().coerceIn(0f, 1f))
+                onScrollDelta(t, w, (y * d).toInt(), (dy * d).toInt(), p.toFloat().coerceIn(0f, 1f))
             }
         }
         @JavascriptInterface fun barColor(css: String) {

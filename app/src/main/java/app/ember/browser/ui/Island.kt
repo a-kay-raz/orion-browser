@@ -306,7 +306,10 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             if (face.big) { backdropLooping = false; return }
             sampleBackdrop()
             if (SystemClock.uptimeMillis() - lastScrollAt < 300) main.postDelayed(this, 50)
-            else backdropLooping = false
+            else {
+                backdropLooping = false
+                scheduleBackdrop(60)  // one final frame at the settled position
+            }
         }
     }
     private val backdropSettle = Runnable { sampleBackdrop() }
@@ -345,10 +348,19 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
      *  always lands after the page stops — before, a capture still in
      *  flight at the last tick could leave the backdrop stale by the last
      *  scroll delta. No live loop while a menu/dialog face is open. */
+    private var lastBackdropArmAt = 0L
+
     fun pageScrolled() {
         if (!Palette.glass || !KyantGlass.supported || incognito || face.big) return
-        lastScrollAt = SystemClock.uptimeMillis()
-        scheduleBackdrop(340)
+        val now = SystemClock.uptimeMillis()
+        lastScrollAt = now
+        // Touch-move + WebView scroll fire this per event; re-arming the settle
+        // timer every time was pure main-thread churn. The tick loop re-arms the
+        // final settle frame itself when scrolling stops.
+        if (now - lastBackdropArmAt >= 160) {
+            lastBackdropArmAt = now
+            scheduleBackdrop(340)
+        }
         if (!backdropLooping) { backdropLooping = true; main.post(backdropTick) }
     }
 
