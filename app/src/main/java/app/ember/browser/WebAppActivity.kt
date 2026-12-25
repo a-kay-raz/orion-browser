@@ -1065,6 +1065,7 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
 
     private inner class AppScrollBridge(private val t: Tab) {
         @JavascriptInterface fun top(b: Boolean) { t.atTop = b }
+        @JavascriptInterface fun scroll(yCss: Double, dyCss: Double, progress: Double) {}
         @JavascriptInterface fun barColor(css: String) {}
     }
 

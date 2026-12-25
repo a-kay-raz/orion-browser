@@ -2210,8 +2210,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val contentH = w.contentHeight * resources.displayMetrics.density
         val max = (contentH - w.height).coerceAtLeast(1f)
         val p = (y / max).coerceIn(0f, 1f)
+        onScrollDelta(t, w, y, y - oldY, p)
+    }
+
+    private fun onScrollDelta(t: Tab, w: WebView, y: Int, dy: Int, p: Float) {
+        if (t !== current || t.isHome) return
         island.setReadProgress(p)
-        val dy = y - oldY
         if (island.face.big || !Prefs.shrinkWhileReading) return
         val atBottom = p >= 0.985f
         val now = SystemClock.uptimeMillis()
@@ -3128,6 +3132,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private inner class ScrollBridge(val t: Tab) {
         @JavascriptInterface fun top(b: Boolean) { t.atTop = b }
+        @JavascriptInterface fun scroll(yCss: Double, dyCss: Double, progress: Double) {
+            if (!yCss.isFinite() || !dyCss.isFinite() || !progress.isFinite()) return
+            runOnUiThread {
+                val w = t.webView ?: return@runOnUiThread
+                val d = resources.displayMetrics.density
+                onScrollDelta(t, w, (yCss * d).toInt(), (dyCss * d).toInt(), progress.toFloat().coerceIn(0f, 1f))
+            }
+        }
         @JavascriptInterface fun barColor(css: String) {
             val col = parseCssColor(css) ?: return
             runOnUiThread {
