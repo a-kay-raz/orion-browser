@@ -1100,7 +1100,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Quick actions for the current page, always in the same fixed order. */
     /** Switches in the menu's first row: they flip in place and the menu stays open. */
-    private val menuSwitches = setOf("bookmark", "pin", "desktop", "reader")
+    private val menuSwitches = setOf("bookmark", "pin", "desktop", "reader", "lift")
 
     /** Every quick action that fits the current page, before the user's own choices ([Prefs.hiddenActions]). */
     private fun allActions(): List<Action> {
@@ -1195,6 +1195,8 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             Action("settings", "Settings", R.drawable.ic_settings),
         ).filter { it.id !in hidden }
         val page2 = buildList {
+            val docked = Prefs.pillUp ?: Prefs.liftPage
+            add(Action("lift", "Lift page", if (docked) R.drawable.ic_lift_up else R.drawable.ic_lift_down, on = docked))
             add(Action("pdf", "Save PDF", R.drawable.ic_pdf))
             add(Action("pin", if (tab.pinned) "Pinned" else "Pin tab", R.drawable.ic_pin, on = tab.pinned))
             add(Action("client", clientActionLabel(tab), R.drawable.ic_phone))
@@ -1232,7 +1234,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "bookmarks" to "Bookmarks (hold: save)", "settings" to "Settings",
             "pdf" to "Save as PDF", "pin" to "Pin tab", "client" to "User client",
             "webapp" to "Add to Home", "extensions" to "Extensions", "passwords" to "Passwords", "space" to "Move space",
-            "shield" to "Shield", "reload" to "Reload", "share" to "Share / Copy",
+            "shield" to "Shield", "reload" to "Reload", "share" to "Share / Copy", "lift" to "Lift page above pill",
             "newtab" to "New tab", "incognito" to "Incognito tab", "forward" to "Forward",
         )
         names.forEach { (id, label) -> s.check(label, id !in hidden) { on -> if (on) hidden -= id else hidden += id; Prefs.hiddenActions = hidden.toSet() } }
@@ -1601,6 +1603,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                     if (desktopUrl != curUrl) it.webView?.loadUrl(desktopUrl) else it.webView?.reload()
                 }
                 "reader" -> t?.let { toggleReader(it) }
+                "lift" -> {
+                    val on = !(Prefs.pillUp ?: Prefs.liftPage)
+                    Prefs.pillUp = on
+                    Prefs.liftPage = on
+                    updateLift()
+                }
             }
             island.refreshActions(buildMenuSpec())
             return
@@ -1612,6 +1620,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "lift" -> {
                 val on = !(Prefs.pillUp ?: Prefs.liftPage)
                 Prefs.pillUp = on
+                Prefs.liftPage = on
                 updateLift()
                 island.flash(if (on) "⤒ Pill up on all tabs" else "⤓ Pill down on all tabs")
             }
