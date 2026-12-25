@@ -733,7 +733,6 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
             if (!isPopup) main.postDelayed({ dismissSplash() }, 80L)
             if (!docStartScripts) {
                 view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
                 if (!isPopup) Extensions.onFallbackPageCommit(view, t)
             }
         }

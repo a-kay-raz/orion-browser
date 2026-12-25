@@ -1823,7 +1823,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (t.url == HOME_URL) w.addJavascriptInterface(HomeBridge(t), PageScripts.HOME)
         if (docStartScripts) {
             WebViewCompat.addDocumentStartJavaScript(w, PageScripts.main, setOf("*"))
-            if (Palette.theme == app.ember.browser.ui.Theme.PAPER) WebViewCompat.addDocumentStartJavaScript(w, PageScripts.paper, setOf("*"))
             attachScriptlets(w)
         }
         app.ember.browser.ext.Extensions.attach(w, t, docStartScripts)
@@ -3393,7 +3392,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 return
             }
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
                 app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
             if (t === current) { readAccumPx = 0; island.setReading(false); updateIsland(); updateLift() }
             if (t === peekTab) updatePeek()
@@ -3407,7 +3405,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             view.setBackgroundColor(webBackgroundColor(url, t.incognito, committed = true))
             if (url.startsWith("https://") && Uri.parse(url).host == t.upgradedHost) t.upgradedHost = null
             if (!docStartScripts) { view.evaluateJavascript(PageScripts.main, null)
-                if (Palette.theme == app.ember.browser.ui.Theme.PAPER) view.evaluateJavascript(PageScripts.paper, null)
                 app.ember.browser.ext.Extensions.onFallbackPageCommit(view, t) }
             // Only switch the pill color once the new page actually paints its first visible frame.
             if (url.startsWith("http")) {
