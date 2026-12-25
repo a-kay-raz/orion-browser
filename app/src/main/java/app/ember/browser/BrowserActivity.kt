@@ -1662,9 +1662,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             captureThumb(p)
             p.screen?.let { sc -> if (p !== t) { sc.onHide(); webContainer.removeView(sc.root) } }
             p.webView?.let { w ->
-                // Keep a tab that is playing media running in the background.
-                if (p !== mediaTab) w.onPause()
-                webContainer.removeView(w)
+                if (p === mediaTab && Prefs.mediaPopup && !p.incognito) {
+                    // Keep the media WebView attached (INVISIBLE) and held so switching/opening a
+                    // tab never triggers Chromium's detach-pause or the site's visibility pause.
+                    w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h'](true)", null)
+                    w.visibility = View.INVISIBLE
+                } else {
+                    if (p !== mediaTab) w.onPause()
+                    w.visibility = View.VISIBLE
+                    webContainer.removeView(w)
+                }
+            }
+        }
+        // Clean up any previously parked background WebView that is no longer the active media tab.
+        for (i in webContainer.childCount - 1 downTo 0) {
+            val child = webContainer.getChildAt(i)
+            if (child is WebView && child !== t.webView && child !== mediaTab?.webView) {
+                child.visibility = View.VISIBLE
+                webContainer.removeViewAt(i)
             }
         }
         current = t
@@ -1673,8 +1688,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         t.lastUsed = System.currentTimeMillis()
         if (t.internal != null || t.pdfFile != null || t.pdfUri != null) { showScreen(t); return }
         val w = ensureWebView(t, loadUrl = true)
-        (w.parent as? ViewGroup)?.removeView(w)
-        webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+        w.visibility = View.VISIBLE
+        if (w.parent !== webContainer) {
+            (w.parent as? ViewGroup)?.removeView(w)
+            webContainer.addView(w, FrameLayout.LayoutParams(-1, -1))
+        } else {
+            w.bringToFront()
+        }
+        if (t === mediaTab && activityResumed) {
+            w.evaluateJavascript("window['${PageScripts.TOGGLE}h']&&window['${PageScripts.TOGGLE}h'](false)", null)
+        }
         if (!wallet.showing) webContainer.alpha = 1f
         w.onResume()
         island.setReading(false)
