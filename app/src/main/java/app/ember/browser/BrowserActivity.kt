@@ -101,6 +101,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         private const val PERM_NOTIF = 77
         private const val PERM_WEB = 10
         private const val PERM_GEO = 11
+        private class RecreateSnapshot(
+            val tabs: List<Tab>,
+            val currentId: Long?,
+            val activeSpaceId: String,
+        )
+        private var recreateSnapshot: RecreateSnapshot? = null
         private const val PERM_STORAGE = 12
         private const val PERM_CAMERA_FILE = 13
         private const val INCOGNITO_PROFILE = "incognito"
@@ -319,27 +325,40 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         app.ember.browser.ext.Extensions.profileNameResolver = { tab -> profileNameFor(tab) }
         spaces = Spaces.decodeJson(Prefs.spacesJson)
-        activeSpaceId = Spaces.resolveSpaceId(Prefs.activeSpaceId, spaces)
-        deleteIncognitoProfile()
-        sweepOrphanSpaceProfiles()
-        runIo { File(cacheDir, "pdfs").listFiles()?.forEach { it.delete() } }
+        val snap = recreateSnapshot
+        recreateSnapshot = null
+        activeSpaceId = Spaces.resolveSpaceId(snap?.activeSpaceId ?: Prefs.activeSpaceId, spaces)
+        if (snap == null) {
+            deleteIncognitoProfile()
+            sweepOrphanSpaceProfiles()
+            runIo { File(cacheDir, "pdfs").listFiles()?.forEach { it.delete() } }
+        }
 
         // Opened fresh: start on the home screen, keeping the tabs. "Fresh" also covers Android
         // bringing back a closed Orion (after an update, or when it was cleared from memory),
         // unless the user came back through the recent-apps screen. A rotation / theme change
-        // in the same process keeps the current tab.
+        // in the same process keeps the exact in-memory tab list (including incognito tabs).
         val newProcess = !EmberApp.browserCreated
         EmberApp.browserCreated = true
         val fromRecents = intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0
-        val fresh = Prefs.homeOnStart && (savedInstanceState == null || (newProcess && !fromRecents))
-        restoreTabs(select = !fresh)
-        // A link is opened once. When Android re-creates OSIRIS (rotation, theme change, or from
-        // recent apps) savedInstanceState != null or fromRecents is set, so we skip re-opening it.
-        // A fresh cold start with an external link should open it even if it matches the last one.
-        val handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent) else false
-        if (!handled) {
-            if (fresh) spaceTabs().lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
-            else if (spaceTabs().isEmpty()) openTab(HOME_URL, parent = null)
+        val handled: Boolean
+        if (snap != null) {
+            tabs.addAll(snap.tabs)
+            val target = tabs.firstOrNull { it.id == snap.currentId } ?: spaceTabs().lastOrNull() ?: tabs.lastOrNull()
+            if (target != null) select(target)
+            else openTab(HOME_URL, parent = null)
+            handled = true
+        } else {
+            val fresh = Prefs.homeOnStart && (savedInstanceState == null || (newProcess && !fromRecents))
+            restoreTabs(select = !fresh)
+            // A link is opened once. When Android re-creates OSIRIS (rotation, theme change, or from
+            // recent apps) savedInstanceState != null or fromRecents is set, so we skip re-opening it.
+            // A fresh cold start with an external link should open it even if it matches the last one.
+            handled = if (savedInstanceState == null && !fromRecents) handleIntent(intent) else false
+            if (!handled) {
+                if (fresh) spaceTabs().lastOrNull { it.isHome && !it.incognito }?.let { select(it) } ?: openTab(HOME_URL, parent = null)
+                else if (spaceTabs().isEmpty()) openTab(HOME_URL, parent = null)
+            }
         }
         if (current == null) select(spaceTabs().lastOrNull() ?: tabs.last())
         Updater.schedule(this)
@@ -520,9 +539,25 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         io.shutdownNow()
         suggestions.destroy()
         downloads.destroy()
-        tabs.forEach {
-            it.screen?.let { sc -> sc.onHide(); sc.onDestroy() }
-            it.webView?.let { w -> app.ember.browser.ext.Extensions.detach(w); w.destroy() }
+        if (isChangingConfigurations && tabs.isNotEmpty()) {
+            tabs.forEach { t ->
+                t.webView?.let { w ->
+                    if (!t.isHome && t.internal == null && t.pdfFile == null && t.pdfUri == null) {
+                        t.saved = Bundle().also { b -> runCatching { w.saveState(b) } }
+                    }
+                    app.ember.browser.ext.Extensions.detach(w)
+                    w.destroy()
+                    t.webView = null
+                }
+                t.screen?.let { sc -> sc.onHide(); sc.onDestroy(); t.screen = null }
+            }
+            recreateSnapshot = RecreateSnapshot(tabs.toList(), current?.id, activeSpaceId)
+        } else {
+            recreateSnapshot = null
+            tabs.forEach {
+                it.screen?.let { sc -> sc.onHide(); sc.onDestroy() }
+                it.webView?.let { w -> app.ember.browser.ext.Extensions.detach(w); w.destroy() }
+            }
         }
         scriptletHandles.clear()
         super.onDestroy()
