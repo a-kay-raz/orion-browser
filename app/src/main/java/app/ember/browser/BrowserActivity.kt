@@ -2099,7 +2099,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (w.width == 0 || w.height == 0) return
         runCatching {
             val s = 0.3f
-            val bmp = Bitmap.createBitmap((w.width * s).toInt(), (w.height * s).toInt(), Bitmap.Config.RGB_565)
+            // The wallet card shows only the top of the shot (TopCropImageView
+            // in a window ~0.36 card-widths wide); capturing the full page
+            // height drew and encoded a third more pixels nobody ever sees.
+            // 1.6x the width still covers the visible slice with margin.
+            val capH = minOf(w.height, (w.width * 1.6f).toInt())
+            val bmp = Bitmap.createBitmap((w.width * s).toInt(), (capH * s).toInt(), Bitmap.Config.RGB_565)
             val c = Canvas(bmp)
             c.scale(s, s)
             if (w is WebView) c.translate(-w.scrollX.toFloat(), -w.scrollY.toFloat())
@@ -2603,6 +2608,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 }
             }
         }
+        // Rasterize offscreen tiles ahead of the scroll/animation that needs
+        // them (tab switch, wallet lift) instead of during it.
+        w.setOffscreenPreRaster(true)
         w.setOnTouchListener { _, e ->
             if (w === current?.webView) {
                 when (e.actionMasked) {
@@ -4556,11 +4564,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 else -> null
             }
             var dnrAllow = false
-            val dnr = app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito, t.id, popupFrom, profileNameFor(t))
+            val profileName = profileNameFor(t) // one Space lookup per request, shared by both stages
+            val dnr = app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito, t.id, popupFrom, profileName)
             if (dnr == app.ember.browser.ext.Extensions.DnrOutcome.Allow) dnrAllow = true
             extOutcome(dnr)?.let { return it }
             val wr = runCatching {
-                app.ember.browser.ext.Extensions.interceptWebRequest(req, t.pageUrl, t.incognito, t.id, popupFrom, profileNameFor(t))
+                app.ember.browser.ext.Extensions.interceptWebRequest(req, t.pageUrl, t.incognito, t.id, popupFrom, profileName)
             }.getOrDefault(app.ember.browser.ext.Extensions.DnrOutcome.None)
             if (wr == app.ember.browser.ext.Extensions.DnrOutcome.Allow) dnrAllow = true
             extOutcome(wr)?.let { return it }

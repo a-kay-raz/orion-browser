@@ -1409,6 +1409,7 @@ object Extensions {
         url?.let { runCatching { URI(it).host?.lowercase(Locale.US) }.getOrNull() }
 
     fun isAdblockSessionAllowed(tabId: Long, pageUrl: String?): Boolean {
+        if (dnrSessionAllow.isEmpty()) return false // per-request check: no grant, no URL parse
         val host = hostOf(pageUrl) ?: return false
         return dnrSessionAllow.any { it.startsWith("$tabId|") && it.endsWith("|$host") }
     }

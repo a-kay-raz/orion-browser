@@ -164,6 +164,7 @@ object WebViewSetup {
         captureUaMeta: Boolean = false,
     ) {
         val multiProfile = isMultiProfileSupported()
+        w.setOffscreenPreRaster(true)
         w.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = !incognito || multiProfile

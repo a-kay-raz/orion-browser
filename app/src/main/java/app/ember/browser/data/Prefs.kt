@@ -207,9 +207,13 @@ object Prefs {
         set(v) { p.edit().putBoolean("liftPage", v).commit() }
 
     /** Quick actions (hold the pill) the user took out of the menu. */
+    // Menu build reads this on the main thread every open; getStringSet copies
+    // the set each call, so keep the parsed copy and refresh it on write.
+    @Volatile private var hiddenActionsCache: Set<String>? = null
     var hiddenActions: Set<String>
-        get() = p.getStringSet("hiddenActions", emptySet())?.toSet() ?: emptySet()
-        set(v) { p.edit().putStringSet("hiddenActions", v).commit() }
+        get() = hiddenActionsCache ?: (p.getStringSet("hiddenActions", emptySet())?.toSet() ?: emptySet())
+            .also { hiddenActionsCache = it }
+        set(v) { hiddenActionsCache = v.toSet(); p.edit().putStringSet("hiddenActions", v).commit() }
 
     var restoreTabs: Boolean
         get() = p.getBoolean("restoreTabs", true)
@@ -355,12 +359,19 @@ object Prefs {
     // www.x and x are the same site for the per-site toggle: store/check without the
     // leading "www." only (other subdomains stay distinct).
     private fun normHost(h: String) = h.lowercase().removePrefix("www.")
+    // Checked twice per subresource request on the IO thread; the raw pref
+    // read copies the whole set and re-normalizes every entry each time.
+    // Cache the normalized set once, refresh it on write.
+    @Volatile private var abOffCache: Set<String>? = null
+    private fun abOff(): Set<String> = abOffCache
+        ?: hostSet("abOff").mapTo(HashSet()) { normHost(it) }.also { abOffCache = it }
     fun isAdblockDisabledFor(host: String?) =
-        host != null && hostSet("abOff").any { normHost(it) == normHost(host) }
+        host != null && normHost(host) in abOff()
     fun setAdblockDisabledFor(host: String, disabled: Boolean) {
         val s = HashSet(hostSet("abOff"))
         s.removeAll { normHost(it) == normHost(host) } // also drops a legacy www. entry
         if (disabled) s.add(normHost(host))
+        abOffCache = s.mapTo(HashSet()) { normHost(it) }
         p.edit().putStringSet("abOff", s).commit()
     }
 

@@ -182,21 +182,57 @@ object Db {
         likeArg(filter),
     )
 
-    fun isBookmarked(url: String): Boolean =
-        h.readableDatabase.rawQuery("SELECT 1 FROM bookmarks WHERE url=? LIMIT 1", arrayOf(url)).use { it.moveToFirst() }
+    // The menu asks this on the main thread at every open; a SQLite query
+    // there is pure UI lag. Keep the bookmarked URLs in memory (loaded once,
+    // kept in step by every write below) so the check is a set lookup.
+    @Volatile private var bookmarkUrls: MutableSet<String>? = null
+    private fun bookmarkUrlSet(): MutableSet<String> {
+        bookmarkUrls?.let { return it }
+        synchronized(this) {
+            bookmarkUrls?.let { return it }
+            val s = HashSet<String>()
+            h.readableDatabase.rawQuery("SELECT url FROM bookmarks", null).use { c ->
+                while (c.moveToNext()) c.getString(0)?.let { s.add(it) }
+            }
+            bookmarkUrls = s
+            return s
+        }
+    }
+
+    fun isBookmarked(url: String): Boolean = url in bookmarkUrlSet()
 
     fun addBookmark(url: String, title: String) {
         if (isBookmarked(url)) return
         h.writableDatabase.insert("bookmarks", null, ContentValues().apply {
             put("url", url); put("title", title); put("created", System.currentTimeMillis())
         })
+        bookmarkUrls?.add(url)
     }
 
-    fun removeBookmark(url: String) = h.writableDatabase.delete("bookmarks", "url=?", arrayOf(url))
-    fun deleteBookmark(id: Long) = h.writableDatabase.delete("bookmarks", "id=?", arrayOf(id.toString()))
+    fun removeBookmark(url: String): Int {
+        val n = h.writableDatabase.delete("bookmarks", "url=?", arrayOf(url))
+        bookmarkUrls?.remove(url)
+        return n
+    }
+
+    fun deleteBookmark(id: Long): Int {
+        val cached = bookmarkUrls
+        val url = if (cached == null) null else h.readableDatabase
+            .rawQuery("SELECT url FROM bookmarks WHERE id=?", arrayOf(id.toString()))
+            .use { if (it.moveToFirst()) it.getString(0) else null }
+        val n = h.writableDatabase.delete("bookmarks", "id=?", arrayOf(id.toString()))
+        if (url != null) cached?.remove(url)
+        return n
+    }
+
     fun renameBookmark(id: Long, title: String, url: String) {
         if (!isHttpUrl(url)) return
+        val cached = bookmarkUrls
+        val old = if (cached == null) null else h.readableDatabase
+            .rawQuery("SELECT url FROM bookmarks WHERE id=?", arrayOf(id.toString()))
+            .use { if (it.moveToFirst()) it.getString(0) else null }
         h.writableDatabase.update("bookmarks", ContentValues().apply { put("title", title); put("url", url) }, "id=?", arrayOf(id.toString()))
+        if (cached != null) { if (old != null) cached.remove(old); cached.add(url) }
     }
 
     /** Suggestions for the address bar: bookmarks first, then most visited history. */
