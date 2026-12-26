@@ -2610,7 +2610,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         // Rasterize offscreen tiles ahead of the scroll/animation that needs
         // them (tab switch, wallet lift) instead of during it.
-        w.setOffscreenPreRaster(true)
+        WebView.setOffscreenPreRaster(true)
         w.setOnTouchListener { _, e ->
             if (w === current?.webView) {
                 when (e.actionMasked) {
