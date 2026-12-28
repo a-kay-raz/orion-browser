@@ -41,6 +41,8 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 **[V3 unified pill](https://github.com/gouravraghuwanshi/osiris-browser/commit/11cbf94)** (`unified-pill`, supersedes the V2 choice on this branch only). Settings → Customize pill adds five layouts, configurable browser and Wallet buttons, independent swipe/hold actions, live preview, opt-out stretching, reading and motion controls. 100 navtest JVM tests passed. Signed ARM64 test APK in `testing apk` uses the V2 navtest package and certificate. Device checks pending for migration, gestures, settings, Wallet and narrow screens. Reordering uses move commands rather than dragging.
 
+**[V4 compact droplet](https://github.com/gouravraghuwanshi/osiris-browser/commit/878d605)** — `unified-pill` now defaults to compact width and a separate +, clears touch feedback before stretch capture and supports dragging shortcut rows onto the preview. Includes #3 download changes plus HTTP callback fallback, GitHub attachment handling and duplicate naming. 104 JVM and 5 JS tests passed. ARM64 navtest APK in `testing apk`. Check GitHub downloads, droplet, swipe visuals and drag placement on device.
+
 **Integration still pending:** Reconcile #1/#5/#7 in Suggestions.kt, #6/#10 in SettingsScreen.kt and shared BrowserActivity and Island changes. Test a combined build on Android before release. Counts above are per branch, not cumulative.
 
 | Rank | Improvement | Impact | Relative effort |
