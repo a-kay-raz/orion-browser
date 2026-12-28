@@ -22,7 +22,7 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 ## 2. Top ten priorities
 
-**Progress: 5 of 10 implemented on separate branches; none merged into `main`.** Priorities 6–10 remain pending. Next: **#6 Settings search and layout fixes**. The findings below describe the original reviewed revision.
+**Progress: 6 of 10 implemented on separate branches; none merged into `main`.** Priorities 7–10 remain pending. Next: **#7 Switch to an existing tab**. The findings below describe the original reviewed revision.
 
 | Implementation | Changes | Verification |
 |---|---|---|
@@ -31,8 +31,9 @@ This was a static source and demo review, not a physical-device test. **Source o
 | [#3 Download reliability · `396fc25`](https://github.com/gouravraghuwanshi/osiris-browser/commit/396fc25) | Temporary download links get a 30s confirmation window, interrupted transfers clean up, incomplete blobs are not published, and error messages identify the failed stage. | 5/5 JavaScript tests passed with real object URLs and simulated clicks. Android debug compilation and all 88 JVM tests passed on this branch. Verify Flipkart invoices, cancellation and storage failures on device. |
 | [#4 Single-tab Undo · `90d466e`](https://github.com/gouravraghuwanshi/osiris-browser/commit/90d466e) | Seven-second Wallet Undo for the latest eligible swipe, with original Space, position and best-effort WebView history. Excludes Incognito and PDFs. | Debug compilation and 95 JVM tests passed, including 7 new tests. Verify actual swipe, timeout, rapid closes, last-tab Home replacement and history restoration on Android. |
 | [#5 Suggestion scope · `d0dfd2a`](https://github.com/gouravraghuwanshi/osiris-browser/commit/d0dfd2a) | Shared bookmarks; active-Space history by default; `>allspaces` for one normal address session. No Incognito history or remote suggestions. Each URL retains its latest Space tag. | Debug compilation and 92 JVM tests passed, including four policy tests. Device checks pending for mid-query switches, SQLite results and session reset. |
+| [#6 Settings search · `b6c6ca4`](https://github.com/gouravraghuwanshi/osiris-browser/commit/b6c6ca4) | Match labels, values and aliases; jump to highlighted rows. Wrap titles and subtitles independently. | Debug compilation and 92 JVM tests passed (4 new). Device verification pending for keyboard, scrolling and large text. |
 
-**Integration still pending:** Retest #1 and #2 with Gradle, reconcile #1 and #5 in Suggestions.kt and verify all five changes together on Android before release.
+**Integration still pending:** Retest #1 and #2 with Gradle, reconcile #1 and #5 in Suggestions.kt and verify all six changes together on Android before release.
 
 | Rank | Improvement | Impact | Relative effort |
 |---:|---|---|---|
@@ -41,7 +42,7 @@ This was a static source and demo review, not a physical-device test. **Source o
 | 3 | Download reliability — implemented on branch | Very high | Medium |
 | 4 | Undo single-tab close — implemented on branch | Very high | Low–medium |
 | 5 | Incognito and Space-aware suggestions — implemented on branch | High | Low–medium |
-| 6 | Settings search and layout fixes | High | Low |
+| 6 | Settings search and layout fixes — implemented on branch | High | Low |
 | 7 | Switch to an existing tab from search | High | Low–medium |
 | 8 | Wallet and Spaces gesture feedback | High | Medium |
 | 9 | Unified per-site controls | High | Medium |
@@ -435,7 +436,8 @@ These are proposed milestones, not announced release plans. Ship fixes independe
 
 ### v1.2 — Refinement
 
-- [ ] Add settings search, open-tab matches and Recently closed.
+- [x] Add settings search (#6, branch implementation).
+- [ ] Add open-tab matches and Recently closed.
 - [ ] Improve gesture feedback, onboarding and floating pill customization.
 - [ ] Unify per-site controls and offer reduced motion and accessible alternatives.
 - [ ] Restore Paper for browser UI independently of website styling.
