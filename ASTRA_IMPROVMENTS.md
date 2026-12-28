@@ -22,12 +22,12 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 ## 2. Top ten priorities
 
-**Progress: 9 of 10 implemented on separate branches; none merged into `main`.** Next: **#10 Accessibility and large-font support**. The findings below describe the original reviewed revision.
+**Progress: 10 of 10 implemented on separate branches; none merged into `main`.** Next: **combined integration and physical-device testing**. The findings below describe the original reviewed revision.
 
 | Implementation | Changes | Verification |
 |---|---|---|
-| [#1 Address bar · `7fca1c8`](https://github.com/gouravraghuwanshi/osiris-browser/commit/7fca1c8) | Separate local and network workers, one database lookup per query, cancellation of obsolete tasks and rejection of stale replies. | 4/4 isolated Kotlin result-merging tests passed. Verify rapid typing and slow-network behavior on Android. |
-| [#2 Background playback · `e69efd6`](https://github.com/gouravraghuwanshi/osiris-browser/commit/e69efd6) | Tabs and PWAs distinguish buffering from pause, freeze progress and keep Pause available during a 60-second recovery window. | 5/5 JavaScript watcher tests passed. MediaService and BufferingWindow compiled in isolation with stubs. Verify screen-off recovery, wake-lock release and Samsung Now Bar on device. |
+| [#1 Address bar · `7fca1c8`](https://github.com/gouravraghuwanshi/osiris-browser/commit/7fca1c8) | Separate local and network workers, one database lookup per query, cancellation of obsolete tasks and rejection of stale replies. | Debug Gradle verification passed: 92 JVM tests, including 4 result-merging tests. Verify rapid typing and slow-network behavior on Android. |
+| [#2 Background playback · `e69efd6`](https://github.com/gouravraghuwanshi/osiris-browser/commit/e69efd6) | Tabs and PWAs distinguish buffering from pause, freeze progress and keep Pause available during a 60-second recovery window. | Debug Gradle verification passed: 88 JVM tests and 5/5 JavaScript watcher tests. Verify screen-off recovery, wake-lock release and Samsung Now Bar on device. |
 | [#3 Download reliability · `396fc25`](https://github.com/gouravraghuwanshi/osiris-browser/commit/396fc25) | Temporary download links get a 30s confirmation window, interrupted transfers clean up, incomplete blobs are not published, and error messages identify the failed stage. | 5/5 JavaScript tests passed with real object URLs and simulated clicks. Android debug compilation and all 88 JVM tests passed on this branch. Verify Flipkart invoices, cancellation and storage failures on device. |
 | [#4 Single-tab Undo · `90d466e`](https://github.com/gouravraghuwanshi/osiris-browser/commit/90d466e) | Seven-second Wallet Undo for the latest eligible swipe, with original Space, position and best-effort WebView history. Excludes Incognito and PDFs. | Debug compilation and 95 JVM tests passed, including 7 new tests. Verify actual swipe, timeout, rapid closes, last-tab Home replacement and history restoration on Android. |
 | [#5 Suggestion scope · `d0dfd2a`](https://github.com/gouravraghuwanshi/osiris-browser/commit/d0dfd2a) | Shared bookmarks; active-Space history by default; `>allspaces` for one normal address session. No Incognito history or remote suggestions. Each URL retains its latest Space tag. | Debug compilation and 92 JVM tests passed, including four policy tests. Device checks pending for mid-query switches, SQLite results and session reset. |
@@ -35,8 +35,9 @@ This was a static source and demo review, not a physical-device test. **Source o
 | [#7 Switch to tab · `20fafd9`](https://github.com/gouravraghuwanshi/osiris-browser/commit/20fafd9) | Up to three open web tabs matched by title or URL in the current Space and browsing mode. Recheck ID and URL before switching. | Debug compilation and 93 JVM tests passed (5 new). Device verification pending for tap targets, sleeping tabs and late results. |
 | [#8 Gesture feedback · `2d131fb`](https://github.com/gouravraghuwanshi/osiris-browser/commit/2d131fb) | Stacked-card Wallet cue, Space fan threshold haptic and retreat cancellation. | Debug compilation and 92 JVM tests passed (4 new). Verify timing, haptics, interruptions, landscape and split-screen on device. |
 | [#9 Site controls · `899ffce`](https://github.com/gouravraghuwanshi/osiris-browser/commit/899ffce) | Quick Actions site header opens controls, permission revocation, preference reset and separately confirmed profile-scoped site data deletion. | Debug compilation and 88 existing JVM tests passed. Verify WebView deletion boundaries, reset and Incognito behavior on device. |
+| [#10 Accessibility · `b128ed1`](https://github.com/gouravraghuwanshi/osiris-browser/commit/b128ed1) | Tap menu for tabs and Spaces, TalkBack pill actions, wrapping rows, left alignment, contrast, haptics and shared spring controls. | Debug compilation and 88 existing JVM tests passed. Test TalkBack, touch targets, reduced motion, landscape and 200% font scaling on device. |
 
-**Integration still pending:** Retest #1 and #2 with Gradle, reconcile #1, #5 and #7 in Suggestions.kt and verify all nine changes together on Android before release.
+**Integration still pending:** Reconcile #1/#5/#7 in Suggestions.kt, #6/#10 in SettingsScreen.kt and shared BrowserActivity and Island changes. Test a combined build on Android before release. Counts above are per branch, not cumulative.
 
 | Rank | Improvement | Impact | Relative effort |
 |---:|---|---|---|
@@ -49,7 +50,7 @@ This was a static source and demo review, not a physical-device test. **Source o
 | 7 | Switch to an existing tab from search — implemented on branch | High | Low–medium |
 | 8 | Wallet and Spaces gesture feedback — implemented on branch | High | Medium |
 | 9 | Unified per-site controls — implemented on branch | High | Medium |
-| 10 | Accessibility and large-font support | High | Medium |
+| 10 | Accessibility and large-font support — implemented on branch | High | Medium |
 
 ## 3. Daily-driver reliability
 
@@ -445,7 +446,7 @@ These are proposed milestones, not announced release plans. Ship fixes independe
 - [x] Improve Wallet and Spaces gesture feedback (#8, branch implementation).
 - [ ] Improve onboarding and floating pill customization.
 - [x] Unify per-site controls (#9, branch implementation).
-- [ ] Offer reduced motion and accessible alternatives.
+- [x] Offer reduced spring motion and accessible alternatives (#10, branch implementation).
 - [ ] Restore Paper for browser UI independently of website styling.
 
 ### v1.3 — Power-user tools
