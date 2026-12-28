@@ -22,10 +22,19 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 ## 2. Top ten priorities
 
+**Progress: 2 of 10 implemented on separate branches; neither merged into `main`.** Priorities 3–10 remain pending. Next: **#3 Download reliability**. The findings below describe the original reviewed revision.
+
+| Implementation | Changes | Verification |
+|---|---|---|
+| [#1 Address bar · `7fca1c8`](https://github.com/gouravraghuwanshi/osiris-browser/commit/7fca1c8) | Separate local and network workers, one database lookup per query, cancellation of obsolete tasks and rejection of stale replies. | 4/4 isolated Kotlin result-merging tests passed. Verify rapid typing and slow-network behavior on Android. |
+| [#2 Background playback · `e69efd6`](https://github.com/gouravraghuwanshi/osiris-browser/commit/e69efd6) | Tabs and PWAs distinguish buffering from pause, freeze progress and keep Pause available during a 60-second recovery window. | 5/5 JavaScript watcher tests passed. MediaService and BufferingWindow compiled in isolation with stubs. Verify screen-off recovery, wake-lock release and Samsung Now Bar on device. |
+
+**Integration still pending:** The Gradle 8.9 distribution download timed out. Neither change has passed a full Android build or physical-device testing yet.
+
 | Rank | Improvement | Impact | Relative effort |
 |---:|---|---|---|
-| 1 | Address bar responsiveness | Very high | Low–medium |
-| 2 | Background playback reliability | Very high | Medium |
+| 1 | Address bar responsiveness — implemented on branch | Very high | Low–medium |
+| 2 | Background playback reliability — implemented on branch | Very high | Medium |
 | 3 | Download reliability | Very high | Medium |
 | 4 | Undo single-tab close | Very high | Low–medium |
 | 5 | Incognito and Space-aware suggestions | High | Low–medium |
@@ -409,8 +418,11 @@ These are proposed milestones, not announced release plans. Ship fixes independe
 
 ### v1.1.x — Stability and polish
 
-- [ ] Separate local and remote suggestions; enforce Incognito and Space scope.
-- [ ] Distinguish buffering from pause; verify long-pause resource cleanup.
+- [x] Separate local and remote suggestions (#1, branch implementation).
+- [x] Distinguish buffering from pause (#2, branch implementation).
+- [ ] Complete Android builds, device verification and integration for #1 and #2.
+- [ ] Enforce Incognito and Space suggestion scope (#5).
+- [ ] Verify long-pause resource cleanup separately from buffering timeout.
 - [ ] Reproduce invoice failures, fix the confirmed cause and improve download messages.
 - [ ] Add single-tab Undo and correct Quick Actions pager state.
 - [ ] Fix PDF offsets, Downloads scroll loss, text clipping and notification overlap.
