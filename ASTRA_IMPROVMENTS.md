@@ -22,7 +22,7 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 ## 2. Top ten priorities
 
-**Progress: 7 of 10 implemented on separate branches; none merged into `main`.** Priorities 8–10 remain pending. Next: **#8 Wallet and Spaces gesture feedback**. The findings below describe the original reviewed revision.
+**Progress: 8 of 10 implemented on separate branches; none merged into `main`.** Priorities 9–10 remain pending. Next: **#9 Unified per-site controls**. The findings below describe the original reviewed revision.
 
 | Implementation | Changes | Verification |
 |---|---|---|
@@ -33,8 +33,9 @@ This was a static source and demo review, not a physical-device test. **Source o
 | [#5 Suggestion scope · `d0dfd2a`](https://github.com/gouravraghuwanshi/osiris-browser/commit/d0dfd2a) | Shared bookmarks; active-Space history by default; `>allspaces` for one normal address session. No Incognito history or remote suggestions. Each URL retains its latest Space tag. | Debug compilation and 92 JVM tests passed, including four policy tests. Device checks pending for mid-query switches, SQLite results and session reset. |
 | [#6 Settings search · `b6c6ca4`](https://github.com/gouravraghuwanshi/osiris-browser/commit/b6c6ca4) | Match labels, values and aliases; jump to highlighted rows. Wrap titles and subtitles independently. | Debug compilation and 92 JVM tests passed (4 new). Device verification pending for keyboard, scrolling and large text. |
 | [#7 Switch to tab · `20fafd9`](https://github.com/gouravraghuwanshi/osiris-browser/commit/20fafd9) | Up to three open web tabs matched by title or URL in the current Space and browsing mode. Recheck ID and URL before switching. | Debug compilation and 93 JVM tests passed (5 new). Device verification pending for tap targets, sleeping tabs and late results. |
+| [#8 Gesture feedback · `2d131fb`](https://github.com/gouravraghuwanshi/osiris-browser/commit/2d131fb) | Stacked-card Wallet cue, Space fan threshold haptic and retreat cancellation. | Debug compilation and 92 JVM tests passed (4 new). Verify timing, haptics, interruptions, landscape and split-screen on device. |
 
-**Integration still pending:** Retest #1 and #2 with Gradle, reconcile #1, #5 and #7 in Suggestions.kt and verify all seven changes together on Android before release.
+**Integration still pending:** Retest #1 and #2 with Gradle, reconcile #1, #5 and #7 in Suggestions.kt and verify all eight changes together on Android before release.
 
 | Rank | Improvement | Impact | Relative effort |
 |---:|---|---|---|
@@ -45,7 +46,7 @@ This was a static source and demo review, not a physical-device test. **Source o
 | 5 | Incognito and Space-aware suggestions — implemented on branch | High | Low–medium |
 | 6 | Settings search and layout fixes — implemented on branch | High | Low |
 | 7 | Switch to an existing tab from search — implemented on branch | High | Low–medium |
-| 8 | Wallet and Spaces gesture feedback | High | Medium |
+| 8 | Wallet and Spaces gesture feedback — implemented on branch | High | Medium |
 | 9 | Unified per-site controls | High | Medium |
 | 10 | Accessibility and large-font support | High | Medium |
 
@@ -440,7 +441,8 @@ These are proposed milestones, not announced release plans. Ship fixes independe
 - [x] Add settings search (#6, branch implementation).
 - [x] Add open-tab matches (#7, branch implementation).
 - [ ] Add Recently closed.
-- [ ] Improve gesture feedback, onboarding and floating pill customization.
+- [x] Improve Wallet and Spaces gesture feedback (#8, branch implementation).
+- [ ] Improve onboarding and floating pill customization.
 - [ ] Unify per-site controls and offer reduced motion and accessible alternatives.
 - [ ] Restore Paper for browser UI independently of website styling.
 
