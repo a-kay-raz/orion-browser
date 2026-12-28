@@ -22,22 +22,23 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 ## 2. Top ten priorities
 
-**Progress: 3 of 10 implemented on separate branches; none merged into `main`.** Priorities 4–10 remain pending. Next: **#4 Undo single-tab close**. The findings below describe the original reviewed revision.
+**Progress: 4 of 10 implemented on separate branches; none merged into `main`.** Priorities 5–10 remain pending. Next: **#5 Incognito and Space-aware suggestions**. The findings below describe the original reviewed revision.
 
 | Implementation | Changes | Verification |
 |---|---|---|
 | [#1 Address bar · `7fca1c8`](https://github.com/gouravraghuwanshi/osiris-browser/commit/7fca1c8) | Separate local and network workers, one database lookup per query, cancellation of obsolete tasks and rejection of stale replies. | 4/4 isolated Kotlin result-merging tests passed. Verify rapid typing and slow-network behavior on Android. |
 | [#2 Background playback · `e69efd6`](https://github.com/gouravraghuwanshi/osiris-browser/commit/e69efd6) | Tabs and PWAs distinguish buffering from pause, freeze progress and keep Pause available during a 60-second recovery window. | 5/5 JavaScript watcher tests passed. MediaService and BufferingWindow compiled in isolation with stubs. Verify screen-off recovery, wake-lock release and Samsung Now Bar on device. |
 | [#3 Download reliability · `396fc25`](https://github.com/gouravraghuwanshi/osiris-browser/commit/396fc25) | Temporary download links get a 30s confirmation window, interrupted transfers clean up, incomplete blobs are not published, and error messages identify the failed stage. | 5/5 JavaScript tests passed with real object URLs and simulated clicks. Android debug compilation and all 88 JVM tests passed on this branch. Verify Flipkart invoices, cancellation and storage failures on device. |
+| [#4 Single-tab Undo · `90d466e`](https://github.com/gouravraghuwanshi/osiris-browser/commit/90d466e) | Seven-second Wallet Undo for the latest eligible swipe, with original Space, position and best-effort WebView history. Excludes Incognito and PDFs. | Debug compilation and 95 JVM tests passed, including 7 new tests. Verify actual swipe, timeout, rapid closes, last-tab Home replacement and history restoration on Android. |
 
-**Integration still pending:** Gradle is available again. Retest #1 and #2 with Gradle and verify all three changes together on Android before release.
+**Integration still pending:** Gradle is available again. Retest #1 and #2 with Gradle and verify all four changes together on Android before release.
 
 | Rank | Improvement | Impact | Relative effort |
 |---:|---|---|---|
 | 1 | Address bar responsiveness — implemented on branch | Very high | Low–medium |
 | 2 | Background playback reliability — implemented on branch | Very high | Medium |
 | 3 | Download reliability — implemented on branch | Very high | Medium |
-| 4 | Undo single-tab close | Very high | Low–medium |
+| 4 | Undo single-tab close — implemented on branch | Very high | Low–medium |
 | 5 | Incognito and Space-aware suggestions | High | Low–medium |
 | 6 | Settings search and layout fixes | High | Low |
 | 7 | Switch to an existing tab from search | High | Low–medium |
@@ -426,7 +427,8 @@ These are proposed milestones, not announced release plans. Ship fixes independe
 - [ ] Verify long-pause resource cleanup separately from buffering timeout.
 - [x] Reproduce the generic temporary URL race, mitigate it and improve download messages (#3, branch implementation).
 - [ ] Verify the cause of actual Flipkart failures and confirm saved invoices open on device.
-- [ ] Add single-tab Undo and correct Quick Actions pager state.
+- [x] Add single-tab Undo (#4, branch implementation).
+- [ ] Correct Quick Actions pager state.
 - [ ] Fix PDF offsets, Downloads scroll loss, text clipping and notification overlap.
 - [ ] Improve bitmap cache accounting and update branding and documentation.
 
