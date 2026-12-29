@@ -19,46 +19,41 @@ object Changelog {
     private data class Entry(val icon: Int, val title: String, val desc: String)
     private data class Section(val label: String, val entries: List<Entry>)
 
-    private const val SINCE = "v1.1.0"
+    private const val SINCE = "v1.1.1"
 
     private val sections = listOf(
         Section(
-            "FIXES & MEDIA",
+            "WHAT’S NEW",
             listOf(
                 Entry(
                     R.drawable.ic_palette,
-                    "Fixed forced dark mode on Light-mode phones",
-                    "Restored Light base theme in values/themes.xml so phones using Light mode no longer force Google, GitHub, BBC, and other sites into dark mode.",
+                    "Choose up to five buttons",
+                    "Drag buttons onto the pill, move them left or right, or drag them back to remove them. Even the menu is optional. Type >pill in the address bar to get back to the editor.",
                 ),
                 Entry(
-                    R.drawable.ic_play,
-                    "Side media button & seamless tab switching",
-                    "Kept the normal pill (title, Back chevron, tap for address bar) while media plays and moved Play/Pause to a symmetric side button (hold to jump to the media tab). Playing songs stay attached and held when opening or switching tabs.",
-                ),
-                Entry(
-                    R.drawable.ic_sparkles,
-                    "Google profile scroll & cleaner White pill",
-                    "Enabled subframe and Shadow DOM scroll tracking so inner drawers like Google's profile menu scroll back up without triggering pull-to-refresh, removed the White-mode pill and drag shadows, and matched Play/+ spacing.",
+                    R.drawable.ic_download,
+                    "More reliable downloads",
+                    "OSIRIS handles invoices and other files created by websites more reliably. On Android 10 or newer, it can also retry some failed downloads from GitHub and Flipkart, as well as PDFs.",
                 ),
             ),
         ),
         Section(
-            "TABS, HISTORY & HOME",
+            "EVERYDAY BROWSING",
             listOf(
                 Entry(
+                    R.drawable.ic_bookmark,
+                    "Swipe down to save",
+                    "A short swipe down on the pill saves the page for later. You can change what each gesture does or turn it off.",
+                ),
+                Entry(
+                    R.drawable.ic_sparkles,
+                    "More room to read",
+                    "By default, the pill shows the page title and shrinks as you scroll down. Scroll up to bring it back. Prefer the website address? Turn off Show title instead of domain under Appearance.",
+                ),
+                Entry(
                     R.drawable.ic_tabs,
-                    "Tab preservation, Auto-close & Pill gestures",
-                    "Kept all tabs (including Incognito and when Restore tabs is off) across theme/dark-mode recreate, added Auto-close tabs (Off / 7 / 14 / 30 days), and added a Pill swipe gestures toggle.",
-                ),
-                Entry(
-                    R.drawable.ic_history,
-                    "Scoped History Clear, pagination & isolated Space clear",
-                    "History Clear now deletes only active Space/search matches (button shows Filtered), loads older entries as you scroll, and Clear browsing data now clears isolated Space profiles too.",
-                ),
-                Entry(
-                    R.drawable.ic_home,
-                    "Shared Home note/clock & 12/24h format",
-                    "Moved sticky note and clock style into app preferences (migrating existing localStorage values, skipping Incognito saves), and made the Home clock follow the phone's 12/24-hour setting.",
+                    "Pick your Wallet shortcuts",
+                    "Choose up to three shortcuts for the tab switcher, such as Bookmarks, History or Downloads.",
                 ),
             ),
         ),
@@ -89,13 +84,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "Dark-mode, media & pill fixes", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "Make the pill yours", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Fixed forced dark websites on Light-mode phones, kept music playing when opening new tabs with a symmetric side media button, fixed Google profile drawer scroll, removed White-mode pill shadows, and added scoped History Clear, pagination, Auto-close tabs, and Pill swipe gestures.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
+            Kit.text(act, "Open Settings → Customize pill to choose the buttons and gestures you use most. Try them in the preview without leaving your page.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },
@@ -170,6 +165,9 @@ object Changelog {
             })
         }
 
+        s.add(Kit.text(act, "Thank you for testing OSIRIS, reporting failed downloads and telling us which gestures felt awkward. Your feedback shaped this update. ❤️", 13f, col.ink, Kit.MEDIUM, lines = 8).apply {
+            setPadding(act.dp(18f).toInt(), act.dp(18f).toInt(), act.dp(18f).toInt(), act.dp(8f).toInt())
+        })
         s.option("View releases on GitHub", "Full commit history and older versions", R.drawable.ic_external) {
             runCatching {
                 act.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse("https://github.com/${Updater.REPO}/releases")))
