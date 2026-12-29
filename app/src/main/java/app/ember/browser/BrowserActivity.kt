@@ -215,6 +215,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // =================================================================== lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        // WebView reads the system day/night activity theme, independent of the pill palette.
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
         MediaService.onAction = { a -> onMediaAction(a) }
@@ -362,8 +363,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         }
         if (current == null) select(spaceTabs().lastOrNull() ?: tabs.last())
         Updater.schedule(this)
-        introOpen = Prefs.seenVersion.isEmpty() // maybe a fresh install: hold the notification ask for the intro
-        main.postDelayed({ whatsNew() }, 900)
+        introOpen = Prefs.seenVersion.isEmpty()
+        main.postDelayed({
+            if (!isFinishing && !isDestroyed) {
+                whatsNew()
+            }
+        }, 900)
         if (System.currentTimeMillis() - Prefs.lastUpdateCheck > 6 * 3600_000L) checkForUpdate(interactive = false)
     }
 
@@ -480,6 +485,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Refresh pill swipe-bracket visibility live after toggling pill gestures. */
     fun applyPillGestures() = island.refreshGestureSetting()
+
+    fun refreshNavigation() {
+        island.refreshNavigation()
+        applyInsets(insetTop, insetBottom, insetNav)
+        updateIsland()
+        updateLift()
+    }
+
+    private fun introducePill() {
+        var customize = false
+        Sheet(this, "Meet your pill", "Tap + for a new tab, Tabs for Wallet or ••• for Quick Actions. Swipe sideways to switch tabs or up for Wallet.")
+            .option("Customize pill", icon = R.drawable.ic_palette) { customize = true }
+            .option("Got it") {}
+            .onDismiss {
+                introOpen = false
+                if (!isFinishing && !isDestroyed) {
+                    if (customize) app.ember.browser.ui.navigationSettings(this) { askNotifications() } else askNotifications()
+                }
+            }.show()
+    }
 
     /** Android is short of memory: put every tab but the one on screen (and playing media) to sleep. */
     override fun onTrimMemory(level: Int) {
@@ -691,11 +716,18 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             swipe.setPadding(left, top, right, swipeBottom)
         }
         val lp = island.layoutParams as FrameLayout.LayoutParams
-        val m = bottom + dp(12)
-        if (lp.bottomMargin != m || lp.leftMargin != left || lp.rightMargin != right) {
+        val m = bottom + dp(Prefs.dockGap)
+        val alignment = Gravity.BOTTOM or (if (island.face.big) Gravity.CENTER_HORIZONTAL else when (Prefs.choice("align", "Center")) {
+            "Left" -> Gravity.LEFT
+            "Right" -> Gravity.RIGHT
+            else -> Gravity.CENTER_HORIZONTAL
+        })
+        if (lp.bottomMargin != m || lp.leftMargin != left || lp.rightMargin != right || lp.gravity != alignment) {
+            lp.gravity = alignment
             lp.bottomMargin = m; lp.leftMargin = left; lp.rightMargin = right
             island.layoutParams = lp
         }
+        island.setDockWindow(root.width - left - right)
         island.setAvailableHeight(root.height - top - m - dp(16))
         if (::bottomStrip.isInitialized && barInsetAnim == null) {
             val stripH = if (!imeOpen && barInsetPx > 0) nav + barInsetPx else 0
@@ -740,7 +772,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         swipe.isEnabled = !t.isHome && t.internal == null && !isPdf
         if (t.isHome) island.setSite(if (logo != null) 0xFFFFFFFF.toInt() else e.color, e.letter, logo, line, t.incognito)
         else if (t.internal != null) island.setSite(0xFF2C2C2E.toInt(), "O", internalIcon(t.internal!!), line, false)
-        else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art)
+        else island.setSite(t.color, t.letter, t.favicon, line, t.incognito, t.art, t.host)
         suggestions.ink = island.ink; suggestions.soft = island.soft
         if (curSpaceTabs.size > 1) {
             val i = curSpaceTabs.indexOf(t).coerceAtLeast(0)
@@ -994,13 +1026,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         s.show()
     }
 
-    private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label }
+    private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label } + ("pill" to "Customize pill")
 
     override fun islandOpenActions() {
         island.openActions(buildMenuSpec())
     }
 
     override fun islandFaceChanged(face: Face) {
+        if (::island.isInitialized && Prefs.choice("align", "Center") != "Center") island.post { applyInsets(insetTop, insetBottom, insetNav) }
         val dim = face.big && face != Face.FIND
         if (dim && scrim.visibility != View.VISIBLE) {
             scrim.visibility = View.VISIBLE; scrim.animate().alpha(1f).setDuration(200).start()
@@ -1079,12 +1112,24 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         navigate(s)
     }
 
+    override fun islandPageHistory(dir: Int) {
+        val tab = current ?: return
+        val web = tab.webView
+        if (web == null || !web.canGoBackOrForward(dir)) {
+            island.flash(if (dir < 0) "No previous page" else "No next page")
+            return
+        }
+        tab.jump = true
+        web.goBackOrForward(dir)
+    }
+
     override fun islandSwipeTab(dir: Int) {
         val list = spaceTabs(activeSpaceId)
         if (list.size < 2) { island.flash(if (dir > 0) "No more tabs →" else "← No more tabs"); return }
         val i = list.indexOf(current).coerceAtLeast(0)
         val n = (i + dir + list.size) % list.size
         val target = list[n]
+        if (!Prefs.flag("motion") || !Prefs.flag("tabMotion")) { select(target); return }
         // the page slides with the gesture
         val w = webContainer.width.toFloat()
         webContainer.animate().translationX(-dir * w * 0.12f).alpha(0f).setDuration(120).withEndAction {
@@ -1259,6 +1304,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandCommand(id: String) {
         val t = current
+        if (id == "pill") {
+            app.ember.browser.ui.navigationSettings(this) {}
+            return
+        }
         if (id.startsWith("engine:")) {
             runCatching { SearchEngine.valueOf(id.removePrefix("engine:")) }.getOrNull()?.let { Prefs.searchEngine = it }
             updateIsland()
@@ -1563,6 +1612,19 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         wallet.dismiss { openTab(url, parent = null) }
     }
     override fun walletRemoveSaved(url: String) { Prefs.readLater = Prefs.readLater.filter { it.first != url } }
+    override fun walletShortcut(command: String) {
+        wallet.dismiss { islandCommand(command) }
+    }
+
+    override fun walletMore(saved: Boolean, openSaved: () -> Unit) {
+        val menu = Sheet(this, "Tab actions")
+        if (saved) menu.option("Saved pages", icon = R.drawable.ic_bookmark) { openSaved() }
+        menu.option("Manage Spaces", icon = R.drawable.ic_tabs) { walletManageSpaces() }
+        menu.option("Quick Actions", icon = R.drawable.ic_more) { wallet.dismiss { islandOpenActions() } }
+        menu.option("Done") { wallet.dismiss() }
+        menu.show()
+    }
+
     override fun walletNew(incognito: Boolean) { wallet.dismiss { newTab(incognito) } }
 
     /**
@@ -2038,9 +2100,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             return
         }
         if (isFresh) {
-            pendingGuideFromIntro = true
-            pendingGestureGuide = true
-            maybeShowGestureGuide()
+            introducePill()
             return
         }
         app.ember.browser.ui.Changelog.show(this, v, onClose = {
@@ -2064,6 +2124,11 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     }
 
     private fun maybeShowGestureGuide(replayAll: Boolean = false) {
+        if (!replayAll) {
+            pendingGestureGuide = false
+            pendingGuideFromIntro = false
+            return
+        }
         if (!canShowGestureGuide()) {
             if (!replayAll && pendingGuideFromIntro && introOpen) {
                 // Keep intro notification prompt from being stuck forever if launched directly into PDF/Incognito.
@@ -3238,9 +3303,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             customView == null &&
             !island.isReading &&
             (Prefs.liftFor(t.host) ?: Prefs.liftPage)
-        // Keep the reserved strip compact & balanced around the 38dp pill (12dp bottom + 10dp top = 60dp).
-        val want = if (on) dp(60) else 0
-        if (on == liftOn) {
+        val clearance = dp(app.ember.browser.ui.NavigationLayout.clearance(true, Prefs.dockHeight, Prefs.dockGap))
+        val want = if (on) clearance else 0
+        if (on == liftOn && (!on || barInsetPx == want)) {
             main.removeCallbacks(liftRetry)
             updateBottomStripColor(liftOn)
             return
@@ -3258,7 +3323,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         updateBottomStripColor(on)
         barInsetAnim?.cancel()
         barInsetAnim = null
-        val stripH = insetNav + dp(60)
+        val stripH = insetNav + clearance
         if (!::bottomStrip.isInitialized || stripH <= 0) {
             if (::bottomStrip.isInitialized) bottomStrip.translationY = 0f
             barInsetPx = want
@@ -3639,9 +3704,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t !== current) return
             val what = sslProblemLine(error)
             errorPage(view, errUrl, "Not safe", "OSIRIS didn't open it. $what", "Go back")
+            if (bypassKey == null) return
             island.ask("⚠", "Not secure", "${host ?: errUrl}\n$what\n\nProceed anyway? Your connection won't be private or authenticated.", "Back", "Proceed anyway") { yes ->
                 if (yes) {
-                    bypassKey?.let { sslBypassHosts += it }
+                    sslBypassHosts += bypassKey
                     view.loadUrl(errUrl)
                 }
             }

@@ -133,6 +133,7 @@ class FunkyText(ctx: Context) : TextView(ctx) {
 
     // ------------------------------------------------------------------ wave
 
+    @androidx.annotation.RequiresApi(28)
     private fun wave(text: CharSequence) {
         val raw = text.toString()
         val starts = ArrayList<Int>(raw.length)

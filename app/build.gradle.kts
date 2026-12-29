@@ -53,6 +53,12 @@ android {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
         }
+        // Separate test package (app.ember.browser.navtest) that can coexist with the .dev build.
+        create("navtest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".navtest"
+            versionNameSuffix = "-navtest-v4-rc3"
+        }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
