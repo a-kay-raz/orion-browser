@@ -3,6 +3,8 @@ package app.ember.browser.ui
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import app.ember.browser.R
+import app.ember.browser.data.Prefs
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -55,6 +57,8 @@ interface WalletHost {
     fun walletClose(id: Long)
     fun walletPin(id: Long)
     fun walletNew(incognito: Boolean)
+    fun walletShortcut(command: String)
+    fun walletMore(saved: Boolean, openSaved: () -> Unit)
     fun walletReorder(ids: List<Long>)
     fun walletDismissed()
     /** Every unpinned tab in [spaceId] was swiped away at once (from the gathered deck). */
@@ -92,6 +96,10 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private val title = TextView(ctx)
     private val subtitle = TextView(ctx)
     private val bottom = LinearLayout(ctx)
+    private val easyRow = LinearLayout(ctx)
+    private val refreshShortcuts: () -> Unit
+    private val tabCount = Kit.text(ctx, "", 13f, Palette.SOLID, Kit.BOLD)
+    private val pillRow = LinearLayout(ctx)
     private val area = Area(ctx)
     private val main = Handler(Looper.getMainLooper())
 
@@ -183,7 +191,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         addView(col, LayoutParams(-1, -1))
 
         // bottom stack: compact Space chips above the pill (zero clutter: only "+ Space" when 1 Space exists)
-        val pillRow = LinearLayout(ctx).apply {
+        pillRow.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER
             clipChildren = false; clipToPadding = false
@@ -230,6 +238,40 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         }
         pillRow.addView(savedBtn, LinearLayout.LayoutParams(dpi(52f), dpi(52f)).apply { marginStart = dpi(8f) })
         bottom.addView(pillRow, LinearLayout.LayoutParams(-2, -2))
+        fun shell() = GradientDrawable().apply {
+            cornerRadius = dp(17f); setColor(pillBg); setStroke(dpi(1f), pillStroke)
+        }
+        val newTab = ctx.dockButton(R.drawable.ic_plus, "New tab", pillInk) { host.walletNew(false) }
+        newTab.background = shell()
+        easyRow.addView(newTab, LinearLayout.LayoutParams(dpi(54f), -1).apply { marginEnd = dpi(10f) })
+        val shortcuts = LinearLayout(ctx).apply { background = shell() }
+        fun shortcut(view: View) = shortcuts.addView(view, LinearLayout.LayoutParams(0, -1, 1f))
+        refreshShortcuts = {
+            while (shortcuts.childCount > 2) shortcuts.removeViewAt(0)
+            PillActions.walletButtons().forEachIndexed { index, id ->
+                val item = PillActions.items.getValue(id)
+                shortcuts.addView(ctx.dockButton(item.icon, item.title, pillInk) {
+                    if (id == "incognito") host.walletNew(true) else host.walletShortcut(id)
+                }, index, LinearLayout.LayoutParams(0, -1, 1f))
+            }
+        }
+        tabCount.apply {
+            gravity = Gravity.CENTER; setTextColor(pillBg)
+            background = GradientDrawable().apply { setColor(pillInk); cornerRadius = dp(6f) }
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
+        }
+        shortcut(FrameLayout(ctx).apply {
+            foreground = rippleRounded(ctx, Kit.Colors(ctx))
+            addView(tabCount, LayoutParams(dpi(26f), dpi(24f), Gravity.CENTER))
+            setOnClickListener { Haptics.tap(it); if (shelfOpen) closeShelf() else dismiss() }
+        })
+        shortcut(ctx.dockButton(R.drawable.ic_more, "More tab actions", pillInk) {
+            host.walletMore(saved.isNotEmpty() && !shelfOpen) { if (showing) openShelf() }
+        })
+        easyRow.addView(shortcuts, LinearLayout.LayoutParams(0, -1, 1f))
+        bottom.addView(easyRow, LinearLayout.LayoutParams(-1, dpi(54f)).apply {
+            marginStart = dpi(16f); marginEnd = dpi(16f)
+        })
         addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(20f) })
     }
 
@@ -243,7 +285,10 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     fun setInsets(top: Int, bottomInset: Int) {
         header.setPadding(dpi(22f), dpi(16f) + top, dpi(16f), dpi(8f))
-        (bottom.layoutParams as LayoutParams).bottomMargin = dpi(20f) + bottomInset
+        (bottom.layoutParams as LayoutParams).bottomMargin = dpi(Prefs.dockGap.toFloat()) + bottomInset
+        easyRow.layoutParams.height = dpi(Prefs.dockHeight.toFloat())
+        easyRow.getChildAt(0).layoutParams.width = dpi(Prefs.dockHeight.toFloat().coerceAtLeast(48f))
+        easyRow.requestLayout()
         bottom.requestLayout()
     }
 
@@ -338,6 +383,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     private fun updateTitles() {
         val n = cards.size
+        tabCount.text = if (n > 99) "99+" else n.toString()
+        (tabCount.parent as View).contentDescription = if (shelfOpen) "Show $n tabs" else "Return to browser, $n tabs"
         val activeSpace = spaces.firstOrNull { it.id == activeSpaceId }
         title.text = when {
             shelfOpen -> "Saved"
@@ -561,6 +608,8 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         main.removeCallbacksAndMessages(null)
         spreadAnim?.cancel(); settleAnim?.cancel(); scroller.forceFinished(true)
         showing = true; busy = false
+        refreshShortcuts()
+        pillRow.visibility = GONE
         saved = savedPages; shelfOpen = false
         spaces = spaceChips; activeSpaceId = activeSpace
         rebuildSpaceChips()
@@ -811,6 +860,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         updateTitles()
         // the pages are dealt out of the button, one after another
         shelf.post {
+            val savedBtn = tabCount
             val b = IntArray(2); savedBtn.getLocationOnScreen(b)
             for (i in 0 until shelfList.childCount) {
                 val r = shelfList.getChildAt(i)
@@ -838,6 +888,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         manageSpacesBtn.visibility = if (spaces.size >= 2) VISIBLE else GONE
         Haptics.tick(this)
         // the pages fly back into the button, the deck comes forward again
+        val savedBtn = tabCount
         val b = IntArray(2); savedBtn.getLocationOnScreen(b)
         val n = shelfList.childCount
         for (i in 0 until n) {

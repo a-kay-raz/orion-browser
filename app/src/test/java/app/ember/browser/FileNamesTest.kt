@@ -4,6 +4,14 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class FileNamesTest {
+    @Test fun duplicateApkKeepsExtension() {
+        val used = setOf("OSIRIS.apk", "OSIRIS (1).apk")
+        assertEquals("OSIRIS (2).apk", FileNames.available("OSIRIS.apk", used::contains))
+        assertEquals("archive (1)", FileNames.available("archive") { it == "archive" })
+    }
+    @Test fun githubReleaseUsesAttachmentInsteadOfAssetId() {
+        assertEquals("OSIRIS V4.apk", FileNames.guess("https://release-assets.githubusercontent.com/github-production-release-asset/123/abc?x=1", "attachment; filename*=UTF-8''OSIRIS%20V4.apk", "application/octet-stream"))
+    }
     private val ext = mapOf("application/pdf" to "pdf", "image/png" to "png")
     private fun g(url: String, cd: String?, mime: String?, page: String? = null) = FileNames.guess(url, cd, mime, page) { ext[it] }
 

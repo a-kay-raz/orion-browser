@@ -99,9 +99,12 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
 
         section()
         row(R.drawable.ic_palette, "Theme", Prefs.theme.label) { pickTheme() }
-        toggle(R.drawable.ic_reader, "Shrink while reading", Prefs.shrinkWhileReading) { Prefs.shrinkWhileReading = it }
+        row(R.drawable.ic_palette, "Customize pill", "Buttons, gestures, appearance and motion") {
+            (act as? BrowserActivity)?.let { navigationSettings(it) { if (visible) build() } }
+        }
+
         toggle(R.drawable.ic_lift_up, "Lift page above pill", Prefs.liftPage) { Prefs.liftPage = it; (act as? app.ember.browser.BrowserActivity)?.applyLift() }
-        toggle(R.drawable.ic_sparkles, "Pill swipe gestures", Prefs.pillGestures) { Prefs.pillGestures = it; (act as? BrowserActivity)?.applyPillGestures() }
+
         toggle(R.drawable.ic_play, "Background play & video popup", Prefs.mediaPopup) { Prefs.mediaPopup = it }
         toggle(R.drawable.ic_moon, "Dark pages", Prefs.darkPages) { Prefs.darkPages = it; (act as? app.ember.browser.BrowserActivity)?.applyDarkPagesAll() }
         toggle(R.drawable.ic_fullscreen, "Full screen", Prefs.fullscreen) { Prefs.fullscreen = it; (act as? app.ember.browser.BrowserActivity)?.applyFullscreen() }
@@ -132,7 +135,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         row(R.drawable.ic_tabs, "Auto-close tabs", autoCloseLabel()) { pickAutoClose() }
         row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
         row(R.drawable.ic_globe, "Web apps", webAppsSummary()) { openWebApps() }
-        row(R.drawable.ic_sparkles, "Gesture guide", "Replay the pill tour") { (act as? BrowserActivity)?.replayGestureGuide() }
+
         row(R.drawable.ic_download, "Updates", if (Prefs.updateNotify) "Notify me" else "Off") { pickUpdates() }
 
         // about: the OSIRIS mark, then one quiet line
