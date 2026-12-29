@@ -51,6 +51,8 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 **Merged into `main`:** Unified pill RC3 (`rc/unified-pill` at `dfd2d29`), including download recovery and the restored system theme behavior. Test APKs remain on `testing-apks`. This source merge does not publish a production release.
 
+**1.2.0 release preparation:** Version code 32. Updated the in-app What’s new sheet and [release notes](CHANGELOG.md). Before publishing, verify the production signature and upgrade from 1.1.1, check GitHub and Google on first load, and confirm downloads on the signed build. No public release yet.
+
 **Remaining priority integration:** Reconcile #1/#5/#7 in Suggestions.kt, #6/#10 in SettingsScreen.kt and shared BrowserActivity and Island changes. Test a combined build on Android before release. Counts above are per branch, not cumulative.
 
 | Rank | Improvement | Impact | Relative effort |
