@@ -20,6 +20,9 @@ internal fun Context.dockButton(res: Int, label: String, ink: Int, action: () ->
 /** Buttons own taps. The Island observes the same stream for swipes and Spaces. */
 internal class PillDock(ctx: Context, private val host: IslandHost, private val preview: ((String) -> Unit)? = null,
     private val observe: (MotionEvent) -> Unit = {}, private val address: () -> Unit = {}) : LinearLayout(ctx) {
+    var editDrag: ((android.view.View, String) -> Boolean)? = null
+    var editTap: ((String) -> Unit)? = null
+    private var picked: String? = null
     private var x = 0f
     private var y = 0f
     private var dragging = false
@@ -37,6 +40,7 @@ internal class PillDock(ctx: Context, private val host: IslandHost, private val 
     override fun dispatchTouchEvent(e: MotionEvent): Boolean {
         if (e.actionMasked == MotionEvent.ACTION_DOWN) {
             x = e.rawX; y = e.rawY; dragging = false; blocked = false
+            picked = if (editDrag != null) dropTarget(x) else null
         }
         if (blocked) {
             if (e.actionMasked == MotionEvent.ACTION_UP || e.actionMasked == MotionEvent.ACTION_CANCEL) cancel(e, true)
@@ -48,6 +52,9 @@ internal class PillDock(ctx: Context, private val host: IslandHost, private val 
         val dx = e.rawX - x; val dy = e.rawY - y
         if (!dragging && dx * dx + dy * dy > slop * slop) {
             dragging = true; cancel(e, true); removeCallbacks(tap); waiting = false
+            picked?.let { id ->
+                if (editDrag?.invoke(actions.getValue(id), id) == true) { blocked = true; return true }
+            }
         }
         if (preview == null) observe(e) else if (dragging) {
             if (e.actionMasked == MotionEvent.ACTION_MOVE && Prefs.flag("stretch") && Prefs.flag("motion")) {
@@ -56,7 +63,7 @@ internal class PillDock(ctx: Context, private val host: IslandHost, private val 
             } else {
                 spring(Spring.SCALE_X, 1f); spring(Spring.TY, 0f)
                 if (e.actionMasked == MotionEvent.ACTION_UP) {
-                    val key = NavigationLayout.direction(dx / dp(1f), dy / dp(1f), Prefs.dockThreshold)
+                    val key = NavigationLayout.direction(dx / dp(1f), dy / dp(1f), Prefs.dockThreshold, PillActions.action("down") == "save")
                     if (key != null && PillActions.enabled(key)) perform(PillActions.action(key)) else preview.invoke("No action")
                 }
             }
@@ -101,7 +108,9 @@ internal class PillDock(ctx: Context, private val host: IslandHost, private val 
     private val actions = linkedMapOf<String, FrameLayout>()
     var detachedPlus = false
         private set
-    val plus get() = actions["newtab"] ?: actions.getValue("menu")
+    val plus get() = actions["newtab"] ?: actions["menu"] ?: addressRow
+    var buttonCount = 0
+        private set
     fun clearTouchFeedback() {
         field.isPressed = false; field.jumpDrawablesToCurrentState()
         actions.values.forEach { it.isPressed = false; it.jumpDrawablesToCurrentState() }
@@ -120,11 +129,15 @@ internal class PillDock(ctx: Context, private val host: IslandHost, private val 
         favicon.visibility = if (Prefs.flag("favicon")) VISIBLE else GONE
         addressRow.background = GradientDrawable().apply { cornerRadius = dp(if (Prefs.flag("capsule", false)) 26f else 12f); setColor(Palette.RAISED) }
         val buttons = PillActions.buttons()
+        buttonCount = buttons.size
         detachedPlus = "newtab" in buttons && Prefs.flag("droplet")
         buttons.filterNot { detachedPlus && it == "newtab" }.forEach { id ->
             val item = PillActions.items.getValue(id)
-            val button = context.dockButton(item.icon, item.title, Palette.INK) { perform(id) }
-            if (id == "newtab" || id == "tabs") button.setOnLongClickListener { hold(if (id == "newtab") "plusHold" else "tabsHold") }
+            val button = context.dockButton(item.icon, item.title, Palette.INK) { editTap?.invoke(id) ?: perform(id) }
+            if (editDrag != null) button.setOnLongClickListener { blocked = true; editDrag?.invoke(it, id) == true }
+            else if (id == "newtab" || id == "tabs") button.setOnLongClickListener { hold(if (id == "newtab") "plusHold" else "tabsHold") }
+            val side = dpi(22f - (buttonCount - 3).coerceAtLeast(0) * 2f)
+            button.getChildAt(0).layoutParams.apply { width = side; height = side }
             actions[id] = button
             addView(button, LayoutParams(dpi(48f), -1))
         }
@@ -132,12 +145,12 @@ internal class PillDock(ctx: Context, private val host: IslandHost, private val 
     }
     override fun onMeasure(w: Int, h: Int) {
         val available = MeasureSpec.getSize(w) - paddingLeft - paddingRight
-        val slots = ((available - dpi(78f)) / dpi(48f)).coerceAtLeast(1)
-        var remaining = slots - 1
+        val slots = ((available - dpi(64f)) / dpi(30f)).coerceIn(1, actions.size.coerceAtLeast(1))
+        val size = ((available - dpi(64f)) / slots).coerceIn(dpi(30f), dpi(NavigationLayout.slot(buttonCount)))
+        var remaining = slots - if ("menu" in actions) 1 else 0
         actions.forEach { (id, button) ->
-            val visible = id == "menu" || remaining-- > 0
-            val target = if (visible) VISIBLE else GONE
-            if (button.visibility != target) button.visibility = target
+            button.layoutParams.width = size
+            button.visibility = if (id == "menu" || remaining-- > 0) VISIBLE else GONE
         }
         super.onMeasure(w, h)
     }

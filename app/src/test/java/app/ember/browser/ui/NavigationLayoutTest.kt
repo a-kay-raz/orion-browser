@@ -9,22 +9,37 @@ class NavigationLayoutTest {
         assertEquals(listOf("tabs", "reload", "menu"), NavigationLayout.drop(ids, "reload", "menu"))
         assertEquals(listOf("menu", "tabs"), NavigationLayout.drop(ids, "tabs", "menu"))
     }
-    @Test fun fullPillProtectsMenuAndReplacesOnlyTarget() {
-        val ids = listOf("newtab", "tabs", "back", "menu")
-        assertEquals(null, NavigationLayout.drop(ids, "reload", "menu"))
+    @Test fun fullPillReplacesOnlyTargetIncludingMenu() {
+        val ids = listOf("newtab", "tabs", "back", "forward", "menu")
+        assertEquals(ids.dropLast(1) + "reload", NavigationLayout.drop(ids, "reload", "menu"))
         assertEquals(null, NavigationLayout.drop(ids, "reload", null))
-        assertEquals(listOf("newtab", "tabs", "reload", "menu"), NavigationLayout.drop(ids, "reload", "back"))
+        assertEquals(listOf("newtab", "tabs", "reload", "forward", "menu"), NavigationLayout.drop(ids, "reload", "back"))
     }
     private val available = setOf("menu", "tabs", "reload", "newtab", "back")
-    @Test fun menuSurvivesEmptyOrInvalidLayouts() {
-        assertEquals(listOf("menu"), NavigationLayout.buttons("", available))
-        assertEquals(listOf("tabs", "menu"), NavigationLayout.buttons("bad,tabs,tabs", available))
+    @Test fun emptyAndMenuFreeLayoutsSurviveReload() {
+        assertEquals(emptyList<String>(), NavigationLayout.buttons("", available))
+        assertEquals(listOf("tabs"), NavigationLayout.buttons("bad,tabs,tabs", available))
     }
     @Test fun menuKeepsItsPosition() {
         assertEquals(listOf("menu", "tabs"), NavigationLayout.buttons("menu,tabs,menu", available))
     }
-    @Test fun overfullLayoutsReserveMenuSlot() {
-        assertEquals(listOf("back", "tabs", "newtab", "menu"), NavigationLayout.buttons("back,tabs,newtab,reload,menu", available))
+    @Test fun fiveButtonCapAndAdaptiveWidth() {
+        assertEquals(listOf("back", "tabs", "newtab", "reload", "menu"), NavigationLayout.buttons("back,tabs,newtab,reload,menu,save", available + "save"))
+        assertEquals(listOf(280f,312f,344f), (3..5).map(NavigationLayout::compactWidth))
+        assertEquals(listOf(48f,44f,40f), (3..5).map(NavigationLayout::slot))
+    }
+    @Test fun lowerThresholdOnlyForDownwardSave() {
+        assertEquals("down", NavigationLayout.direction(1f,24f,48,true))
+        assertEquals(null, NavigationLayout.direction(1f,23f,48,true))
+        assertEquals(null, NavigationLayout.direction(1f,24f,48,false))
+        assertEquals(null, NavigationLayout.direction(1f,-24f,48,true))
+        assertEquals(null, NavigationLayout.direction(20f,24f,48,true))
+    }
+    @Test fun dragAcrossMultipleSlotsBothWays() {
+        val ids = listOf("menu", "tabs", "back", "newtab", "save")
+        val moved = NavigationLayout.drop(ids, "tabs", "save")!!
+        assertEquals(listOf("menu", "back", "newtab", "save", "tabs"), moved)
+        assertEquals(ids, NavigationLayout.drop(moved, "tabs", "back"))
     }
     @Test fun individualDirectionsRespectThresholds() {
         assertEquals("left", NavigationLayout.direction(-48f, 0f, 48))

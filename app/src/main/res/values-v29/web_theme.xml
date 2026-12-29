@@ -1,0 +1,5 @@
+<resources>
+    <!-- WebView derives prefers-color-scheme from the host theme. -->
+    <style name="WebSchemeDark"><item name="android:isLightTheme">false</item></style>
+    <style name="WebSchemeLight"><item name="android:isLightTheme">true</item></style>
+</resources>

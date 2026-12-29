@@ -708,7 +708,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         val small = min(sw - dp(70f), dp(300f)) - (if (plusOn(f)) dp(PILL_H + plusGap) else 0f) - mediaW
         val big = min(sw - dp(24f), dp(440f))
         return when (f) {
-            Face.IDLE -> dp(NavigationLayout.dockWidth((if (dockWindow > 0) dockWindow.toFloat() else sw) / dp(1f), mediaW / dp(1f)).coerceAtMost(if (prefs.flag("compact")) 280f else 400f).let { (it - if (plusOn(f)) PILL_H + plusGap else 0f).coerceAtLeast(0f) }) to dp(prefs.dockHeight.toFloat())
+            Face.IDLE -> dp(NavigationLayout.dockWidth((if (dockWindow > 0) dockWindow.toFloat() else sw) / dp(1f), mediaW / dp(1f)).coerceAtMost(if (prefs.flag("compact")) NavigationLayout.compactWidth(easyDock.buttonCount) else 400f).let { (it - if (plusOn(f)) PILL_H + plusGap else 0f).coerceAtLeast(0f) }) to dp(prefs.dockHeight.toFloat())
             Face.MINI -> dp(170f) to dp(28f)
             Face.MEDIA -> (if (downloadOn) small - dp(PILL_H + 8f) else small) to dp(PILL_H)
             Face.DOWNLOAD -> small to dp(PILL_H)
@@ -1614,7 +1614,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 }
                 if (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA) {
                     brL.hot = false; brR.hot = false
-                    val key = NavigationLayout.direction(dx / dp(1f), dy / dp(1f), prefs.dockThreshold)
+                    val key = NavigationLayout.direction(dx / dp(1f), dy / dp(1f), prefs.dockThreshold, PillActions.action("down") == "save")
                         ?: if (dy < -dp(16f) && vy < -fling && -dy > abs(dx) * 1.5f && prefs.dockThreshold == 48) "up" else null
                     if (key != null && PillActions.enabled(key)) {
                         Haptics.open(card)

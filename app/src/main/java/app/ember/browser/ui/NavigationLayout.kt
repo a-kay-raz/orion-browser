@@ -7,24 +7,26 @@ internal object NavigationLayout {
 
     fun buttons(csv: String, available: Set<String>): List<String> {
         val unique = csv.split(',').distinct().filter { it in available }
-        val actions = unique.filterNot { it == "menu" }.take(3).toMutableList()
-        actions.add(unique.indexOf("menu").takeIf { it >= 0 }?.coerceAtMost(actions.size) ?: actions.size, "menu")
-        return actions
+        return unique.take(MAX_BUTTONS)
     }
+    const val MAX_BUTTONS = 5
+    fun compactWidth(count: Int) = 280f + 32f * (count - 3).coerceIn(0, 2)
+    fun slot(count: Int) = 48f - 4f * (count - 3).coerceIn(0, 2)
     fun drop(ids: List<String>, id: String, target: String?): List<String>? {
         if (id == target) return ids
         val result = ids.toMutableList()
         val old = result.indexOf(id)
         val index = result.indexOf(target)
         if (old >= 0) result.removeAt(old)
-        else if (result.size >= 4) {
-            if (index < 0 || target == "menu") return null
+        else if (result.size >= MAX_BUTTONS) {
+            if (index < 0) return null
             result.removeAt(index)
         }
         result.add(if (index < 0) result.size else index.coerceAtMost(result.size), id)
         return result
     }
-    fun direction(dx: Float, dy: Float, distance: Int): String? = when {
+    fun direction(dx: Float, dy: Float, distance: Int, saveDown: Boolean = false): String? = when {
+        saveDown && dy >= (distance / 2f).coerceIn(16f, 32f) && dy > kotlin.math.abs(dx) * 1.5f -> "down"
         kotlin.math.abs(dx) >= distance && kotlin.math.abs(dx) > kotlin.math.abs(dy) * 1.5f -> if (dx < 0) "left" else "right"
         kotlin.math.abs(dy) >= distance && kotlin.math.abs(dy) > kotlin.math.abs(dx) * 1.5f -> if (dy < 0) "up" else "down"
         else -> null

@@ -14,10 +14,10 @@ function page() {
   }
   const timers = new Set(), window = {};
   let onClick;
-  vm.runInNewContext(script, {window, __emberDownloadKey: 'dl', URL: PageURL, HTMLAnchorElement: Anchor,
+  vm.runInNewContext(script, {window, Blob, __emberDownloadKey: 'dl', URL: PageURL, HTMLAnchorElement: Anchor,
     document: {addEventListener: (_, cb) => onClick = cb},
     setTimeout(fn, ms) { assert.equal(ms, 30000); timers.add(fn); return fn; }, clearTimeout: fn => timers.delete(fn)});
-  return {Anchor, window, timers, onClick, revoke: url => PageURL.revokeObjectURL(url)};
+  return {Anchor, window, timers, onClick, create: value => PageURL.createObjectURL(value), revoke: url => PageURL.revokeObjectURL(url)};
 }
 const invoice = () => URL.createObjectURL(new Blob(['invoice contents'], {type: 'application/pdf'}));
 
@@ -30,6 +30,19 @@ test('immediate revoke normally loses the file; clicked invoice survives until r
   assert.equal(response.headers.get('content-type'), 'application/pdf');
   assert.equal(await response.text(), 'invoice contents');
   p.window.dlr(url); assert.equal(p.timers.size, 0); await assert.rejects(fetch(url));
+});
+test('generated invoice can be read directly without a second network fetch', async () => {
+  const p = page(), blob = new Blob(['%PDF-invoice'], {type:'application/pdf'});
+  const url = p.create(blob);
+  new p.Anchor(url, 'invoice.pdf').click(); p.revoke(url);
+  assert.equal(p.window.dlb(url), blob);
+  assert.equal(await p.window.dlb(url).text(), '%PDF-invoice');
+  p.window.dlr(url); assert.equal(p.window.dlb(url), undefined);
+  await assert.rejects(fetch(url));
+});
+test('unrelated object references clear on revocation', () => {
+  const p = page(), url = p.create(new Blob(['report']));
+  p.revoke(url); assert.equal(p.window.dlb(url), undefined);
 });
 test('cancel releases a revoked URL even with an empty download attribute', async () => {
   const p = page(), url = invoice();

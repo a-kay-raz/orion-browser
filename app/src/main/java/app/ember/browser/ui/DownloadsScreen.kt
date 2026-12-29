@@ -361,6 +361,20 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                     }
                 }
             }
+            // App-written blob and fallback files do not have DownloadManager rows.
+            if (android.os.Build.VERSION.SDK_INT >= 29) runCatching {
+                val store = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val columns = arrayOf("_id", "_display_name", "_size", "date_added", "mime_type")
+                val systemFiles = list.filter { it.status == DownloadManager.STATUS_SUCCESSFUL }.map { it.name to it.size }.toSet()
+                contentResolver.query(store, columns, "owner_package_name = ? AND is_pending = 0", arrayOf(packageName), null)?.use { rows ->
+                    while (rows.moveToNext()) {
+                        val id = rows.getLong(0); val name = rows.getString(1) ?: continue; val size = rows.getLong(2)
+                        if ((name to size) in systemFiles) continue
+                        list += Item(-id, name, size, size, DownloadManager.STATUS_SUCCESSFUL, rows.getLong(3) * 1000,
+                            rows.getString(4) ?: "*/*", android.content.ContentUris.withAppendedId(store, id), null)
+                    }
+                }
+            }
             list.sortByDescending { it.time }
             main.post {
                 if (g != loadGen || act.isFinishing || act.isDestroyed) return@post
@@ -484,9 +498,12 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
     private fun deleteSelected() {
         val ids = selected.toLongArray()
         if (ids.isEmpty()) { exitSelectMode(); return }
-        runCatching { dm.remove(*ids) }
+        val system = ids.filter { it >= 0 }.toLongArray()
+        var n = if (system.isEmpty()) 0 else runCatching { dm.remove(*system) }.getOrDefault(0)
+        allItems.filter { it.id < 0 && it.id in selected }.forEach { item ->
+            item.uri?.let { uri -> n += runCatching { contentResolver.delete(uri, null, null) }.getOrDefault(0) }
+        }
         ids.forEach { thumbs.remove(it); failedThumbs.remove(it) }
-        val n = ids.size
         exitSelectMode()
         toast(if (n == 1) "Deleted 1 file" else "Deleted $n files")
         reload()

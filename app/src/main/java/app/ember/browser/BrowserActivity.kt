@@ -215,6 +215,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // =================================================================== lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
+        if (android.os.Build.VERSION.SDK_INT >= 29) {
+            theme.applyStyle(if (Kit.night(this)) R.style.WebSchemeDark else R.style.WebSchemeLight, true)
+        }
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
         MediaService.onAction = { a -> onMediaAction(a) }
@@ -1025,7 +1028,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         s.show()
     }
 
-    private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label }
+    private fun commands(): List<Pair<String, String>> = actions().map { it.id to it.label } + ("pill" to "Customize pill")
 
     override fun islandOpenActions() {
         island.openActions(buildMenuSpec())
@@ -1303,6 +1306,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     override fun islandCommand(id: String) {
         val t = current
+        if (id == "pill") {
+            app.ember.browser.ui.navigationSettings(this) {}
+            return
+        }
         if (id.startsWith("engine:")) {
             runCatching { SearchEngine.valueOf(id.removePrefix("engine:")) }.getOrNull()?.let { Prefs.searchEngine = it }
             updateIsland()

@@ -38,8 +38,18 @@ object Prefs {
                 .putString("pill.rightAction", if (history) "back" else "previous")
                 .putBoolean("pill.up", if (classic) pillGestures else dockUp)
                 .putBoolean("pill.fan", if (classic) pillGestures else dockUp)
-                .putBoolean("pill.down", classic && pillGestures)
-                .putBoolean("shrinkReading", classic && shrinkWhileReading).apply()
+                .putBoolean("pill.down", !classic || pillGestures)
+                .putBoolean("shrinkReading", shrinkWhileReading).apply()
+        }
+        // RC1 wrote both false defaults even for a fresh install. Migrate only that
+        // paired baseline once; leave remapped swipes and legacy choices alone.
+        if (!p.contains("readingDefaults2")) {
+            val edit = p.edit().putBoolean("readingDefaults2", true)
+            if (!p.contains("pill.downAction") && !flag("down") && !shrinkWhileReading && pillGestures &&
+                !p.contains("easyNavigation")) {
+                edit.remove("pill.down").remove("shrinkReading")
+            }
+            edit.apply()
         }
     }
 
@@ -156,7 +166,7 @@ object Prefs {
     fun resetPill() {
         val edit = p.edit()
         p.all.keys.filter { it.startsWith("pill.") && it != "pill.v3" }.forEach { edit.remove(it) }
-        edit.remove("dockHeight").remove("dockGap").remove("dockThreshold").putBoolean("shrinkReading", false).apply()
+        edit.remove("dockHeight").remove("dockGap").remove("dockThreshold").remove("shrinkReading").apply()
     }
 
     var dockHeight: Int

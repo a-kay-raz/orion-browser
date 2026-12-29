@@ -36,7 +36,7 @@ internal object PillActions {
     val presets = linkedMapOf("OSIRIS" to "newtab,tabs,menu", "Minimal" to "menu", "Classic" to "back,forward,tabs,menu", "Power user" to "reload,bookmark,tabs,menu", "One-handed" to "menu,tabs,newtab")
     val gestures = linkedMapOf("left" to "next", "right" to "previous", "up" to "tabs", "down" to "save", "hold" to "menu", "double" to "newtab", "plusHold" to "plusmenu", "tabsHold" to "incognito")
     val wallet = listOf("history", "bookmarks", "incognito", "downloads", "settings")
-    fun enabled(key: String) = Prefs.flag(key, key !in listOf("down", "double", "tabsHold"))
+    fun enabled(key: String) = Prefs.flag(key, key !in listOf("double", "tabsHold"))
     fun action(key: String) = Prefs.choice(key + "Action", gestures.getValue(key))
     fun buttons() = NavigationLayout.buttons(Prefs.choice("buttons", presets.getValue("OSIRIS")), items.keys)
     fun walletButtons() = Prefs.choice("wallet", "history,bookmarks,incognito").split(',').filter { it in wallet }.distinct().take(3)

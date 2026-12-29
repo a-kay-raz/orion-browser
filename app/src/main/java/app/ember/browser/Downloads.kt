@@ -48,6 +48,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     private val main = Handler(Looper.getMainLooper())
     private val io = java.util.concurrent.Executors.newSingleThreadExecutor()
     private val activeIds = LinkedHashMap<Long, String>()
+    private data class Retry(val url: String, val ua: String?, val mime: String, val cookies: CookieManager?)
+    private val retries = mutableMapOf<Long, Retry>()
+    private var saving = 0
     private var lastDoneId = -1L
     private val rnd = java.security.SecureRandom()
     private val blobLock = Any()
@@ -60,6 +63,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     fun destroy() {
         destroyed = true
         main.removeCallbacksAndMessages(null)
+        retries.clear()
         io.shutdownNow()
         synchronized(blobLock) {
             onBlobDone = null
@@ -99,7 +103,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         // Do not wait for a page script there. Keep the signed URL byte-for-byte intact.
         val uri = Uri.parse(url)
         if (uri.isHierarchical && uri.scheme in listOf("https", "http") && (FileNames.fromDisposition(contentDisposition) != null ||
-                uri.host in setOf("github.com", "raw.githubusercontent.com", "release-assets.githubusercontent.com", "objects.githubusercontent.com", "codeload.github.com"))) {
+                uri.host in AttachmentTransfer.github)) {
             val disposition = contentDisposition?.takeIf { FileNames.fromDisposition(it) != null }
                 ?: uri.getQueryParameter("response-content-disposition")
             val name = FileNames.guess(url, disposition, mime) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
@@ -145,6 +149,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         if (Build.VERSION.SDK_INT < 29 && !BrowserActivity.ensureStoragePermission(activity)) {
             ui.say("Allow storage access, then try again"); return
         }
+        var fallback: Retry? = null
         runCatching {
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val destination = FileNames.available(name) { it in activeIds.values || File(dir, it).exists() }
@@ -155,21 +160,38 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() })
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, destination)
-            if (!incognito) {
-                val cm = if (profileName != null && androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
+            val cm = if (incognito) null else if (profileName != null) {
+                if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
                     runCatching { androidx.webkit.ProfileStore.getInstance().getProfile(profileName)?.cookieManager }.getOrNull()
-                } else {
-                    CookieManager.getInstance()
-                }
-                cm?.getCookie(url)?.let { r.addRequestHeader("Cookie", it) }
+                } else null
+            } else CookieManager.getInstance()
+            val parsed = Uri.parse(url)
+            if (Build.VERSION.SDK_INT >= 29 && parsed.scheme == "https" && AttachmentTransfer.eligible(parsed.host, name)) {
+                val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
+                    ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
+                fallback = Retry(url, ua, type, cm)
             }
+            cm?.getCookie(url)?.let { r.addRequestHeader("Cookie", it) }
             ua?.let { r.addRequestHeader("User-Agent", it) }
             // file hosts often refuse a download that doesn't say which page it came from
-            referer?.let { r.addRequestHeader("Referer", it) }
-            activeIds[dm.enqueue(r)] = destination
+            referer?.let { page ->
+                val from = Uri.parse(page)
+                if (from.scheme == "https" && !from.host.isNullOrBlank() && from.userInfo == null)
+                    r.addRequestHeader("Referer", "https://${from.authority}/")
+            }
+            val id = dm.enqueue(r)
+            activeIds[id] = destination
+            fallback?.let { retries[id] = it }
+            fallback = null
             main.removeCallbacks(poll)
             main.post(poll)
-        }.onFailure { ui.say(when (it) {
+        }.onFailure {
+            val retry = fallback
+            if (Build.VERSION.SDK_INT >= 29 && retry != null) {
+                retryAttachment(null, name, retry, DownloadManager.ERROR_UNKNOWN)
+                return
+            }
+            ui.say(when (it) {
             is IllegalArgumentException -> "Unsupported download link"
             is SecurityException -> "Downloads folder unavailable"
             else -> "Couldn't start download. Try again"
@@ -187,7 +209,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 // A transient provider outage must not strand the progress indicator.
                 if (++queryFailures < 4) main.postDelayed(this, 1000L) else {
                     queryFailures = 0
-                    activeIds.clear()
+                    activeIds.clear(); retries.clear()
                     if (!isActive) ui.downloadState(null, 0f, "", false)
                     ui.say("Check Downloads for progress")
                 }
@@ -212,6 +234,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     when (status) {
                         DownloadManager.STATUS_SUCCESSFUL -> {
                             activeIds.remove(id)
+                            retries.remove(id)
                             lastDoneId = id
                             lastDoneName = name
                             synchronized(blobLock) { lastBlob = null }
@@ -220,8 +243,15 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                         }
                         DownloadManager.STATUS_FAILED -> {
                             activeIds.remove(id)
-                            if (!isActive) ui.downloadState(null, 0f, "", false)
-                            ui.say(failText(it.getInt(reasonCol)))
+                            val reason = it.getInt(reasonCol)
+                            val retry = retries.remove(id)
+                            if (Build.VERSION.SDK_INT >= 29 && retry != null && reason !in listOf(401, 404, 410, 429,
+                                    DownloadManager.ERROR_INSUFFICIENT_SPACE, DownloadManager.ERROR_DEVICE_NOT_FOUND)) {
+                                retryAttachment(id, name, retry, reason)
+                            } else {
+                                if (!isActive) ui.downloadState(null, 0f, "", false)
+                                ui.say(failText(reason))
+                            }
                         }
                         else -> {
                             showName = name
@@ -235,6 +265,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                     }
                 }
             }
+            retries.keys.retainAll(seen)
             val disappeared = activeIds.keys.retainAll(seen)
             if (activeIds.isEmpty()) {
                 if (disappeared && !isActive) ui.downloadState(null, 0f, "", false)
@@ -246,6 +277,61 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 ui.downloadState(it, showP, sub, false)
             }
             main.postDelayed(this, 400)
+        }
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private fun retryAttachment(id: Long?, name: String, request: Retry, reason: Int) {
+        val cookie = runCatching { request.cookies?.getCookie(request.url) }.getOrNull()
+        saving++
+        ui.downloadState(name, 0f, "Retrying in OSIRIS", false)
+        runIo {
+            val resolver = activity.contentResolver
+            val result = runCatching {
+                val values = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.MIME_TYPE, request.mime)
+                    put(MediaStore.Downloads.IS_PENDING, 1)
+                }
+                // Keep retry output separate from the failed system row's destination.
+                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/OSIRIS/")
+                val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("No storage")
+                try {
+                    var last = 0L
+                    (resolver.openOutputStream(uri) ?: error("No stream")).use { out ->
+                        AttachmentTransfer.fetch(request.url, name, request.ua, cookie, out) { n, length ->
+                            if (destroyed) throw java.io.IOException("Cancelled")
+                            val now = android.os.SystemClock.elapsedRealtime()
+                            if (now - last >= 350) {
+                                last = now
+                                uiPost { ui.downloadState(name, if (length > 0) n.toFloat() / length else 0f, mb(n), false) }
+                            }
+                        }
+                    }
+                    check(!destroyed && resolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null) > 0)
+                    uri
+                } catch (e: Exception) {
+                    runCatching { resolver.delete(uri, null, null) }; throw e
+                }
+            }
+            if (result.isSuccess && id != null) runCatching { dm.remove(id) }
+            uiPost {
+                saving--
+                result.onSuccess { uri ->
+                    synchronized(blobLock) { lastBlob = uri to request.mime }
+                    lastDoneName = name
+                    ui.downloadState(name, 1f, "Saved to Downloads", true)
+                    main.postDelayed({ if (!isActive) ui.downloadState(null, 0f, "", false) }, 4000)
+                }.onFailure { error ->
+                    if (!isActive) ui.downloadState(null, 0f, "", false)
+                    val status = error.message?.removePrefix("HTTP ")?.toIntOrNull()
+                    ui.say(when {
+                        status != null -> "Download refused (HTTP $status)"
+                        error.message in listOf("Unexpected page", "Unexpected file") -> "Site returned a different file. Reopen the page"
+                        error is SecurityException -> saveError(error)
+                        else -> "${failText(reason)} ($reason)"
+                    })
+                }
+            }
         }
     }
 
@@ -298,7 +384,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         ui.downloadState(null, 0f, "", false)
     }
 
-    val isActive get() = activeIds.isNotEmpty() || synchronized(blobLock) { pendingToken != null || activeToken != null }
+    val isActive get() = saving > 0 || activeIds.isNotEmpty() || synchronized(blobLock) { pendingToken != null || activeToken != null }
 
     private fun releaseBlob(web: WebView, url: String) {
         runCatching { web.evaluateJavascript("window['${PageScripts.DL}r']&&window['${PageScripts.DL}r'](${q(url)})", null) }
@@ -328,8 +414,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         val b = "window['${PageScripts.DL}']"
         val js = """
             (async function(){var T=${q(token)},U=${q(url)},B=$b,stage='source';try{
-            var response=await fetch(U);if(!response.ok)throw Error();
-            var b=await response.blob();stage='transfer';
+            var lookup=window['${PageScripts.DL}b'],b=lookup&&lookup(U);
+            if(!b){var response=await fetch(U);if(!response.ok)throw Error();b=await response.blob()}
+            stage='transfer';
             if(!B.begin(T,${q(name)},b.type||${q(mime ?: "")},b.size))return;var S=2097152;
             for(var o=0;o<b.size;o+=S){var u=new Uint8Array(await b.slice(o,o+S).arrayBuffer()),s='';
             for(var i=0;i<u.length;i+=32768)s+=String.fromCharCode.apply(null,u.subarray(i,i+32768));
@@ -408,7 +495,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                         }
                         @Suppress("DEPRECATION")
                         val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS).apply { mkdirs() }
-                        val file = File(dir, cleanName)
+                        val file = File(dir, FileNames.available(cleanName) { File(dir, it).exists() })
                         if (!file.createNewFile()) throw kotlin.io.FileAlreadyExistsException(file)
                         legacyPartial = file
                         sink = file.outputStream()

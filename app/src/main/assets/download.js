@@ -3,10 +3,25 @@
 (function (key) {
   'use strict';
   var names = new Map(), pending = new Map(), revoke = URL.revokeObjectURL;
+  // Retain only a bounded set of recent Blob references, never copies. Reading the
+  // clicked Blob directly avoids a second fetch blocked by the page's connect-src.
+  var recent = new Map(), create = URL.createObjectURL;
+  if (create) URL.createObjectURL = function (value) {
+    var url = create.apply(this, arguments);
+    if (typeof Blob !== 'undefined' && value instanceof Blob && value.size <= 268435456) {
+      recent.set(url, value);
+      if (recent.size > 8) recent.delete(recent.keys().next().value);
+    }
+    return url;
+  };
+  Object.defineProperty(window, key + 'b', {value: function (url) {
+    var entry = pending.get(url);
+    return entry && entry.blob || recent.get(url);
+  }});
   function release(url) {
     var entry = pending.get(url);
     if (!entry) return;
-    pending.delete(url);
+    pending.delete(url); recent.delete(url);
     clearTimeout(entry.timer);
     if (entry.revoked) revoke.call(URL, url);
   }
@@ -19,7 +34,7 @@
     }
     if (url.indexOf('blob:') !== 0 || pending.has(url)) return;
     if (pending.size >= 8) release(pending.keys().next().value);
-    pending.set(url, {timer: setTimeout(function () { release(url); }, 30000), revoked: false});
+    pending.set(url, {blob: recent.get(url), timer: setTimeout(function () { release(url); }, 30000), revoked: false});
   }
   Object.defineProperty(window, key + 'n', {value: function (url) { return names.get(url) || ''; }});
   Object.defineProperty(window, key + 'r', {value: release});
@@ -35,6 +50,7 @@
   URL.revokeObjectURL = function (url) {
     var entry = pending.get(String(url));
     if (entry) { entry.revoked = true; return; }
+    recent.delete(String(url));
     return revoke.apply(this, arguments);
   };
 })(__emberDownloadKey);

@@ -26,9 +26,9 @@ Living master list of **everything currently implemented** in OSIRIS (`app.ember
 One browsing pill replaces the Default pill and Easy navigation modes. Tap the address to search or enter a URL. The default buttons are **+**, **Wallet** and **•••** (Quick Actions). Changes apply immediately. Tap or swipe the preview to see the action name without navigating, opening tabs or changing the current page.
 
 - **Presets** — OSIRIS (default), Minimal (menu only), Classic (Back, Forward, Wallet and menu), Power user (Reload, Toggle bookmark, Wallet and menu) and One-handed (buttons before the address). Presets change the button layout and compact width, not gesture assignments.
-- **Appearance** — choose height (38, **42**, 48 or 54dp), bottom gap (2, **6** or 12dp), left/center/right alignment, compact width (on by default, 280dp maximum including the + droplet), capsule corners, website icon and title instead of domain. Height and gap also apply to Wallet.
-- **Buttons** — hold an available or existing shortcut row and drag it to the preview to add or reorder it. When full, drop on a removable button to replace it. Alternatively, tap an available shortcut to add or replace, or tap an existing row for **Move earlier**, **Move later** or **Remove**. **Separate + droplet** (on by default) places New tab outside the pill on the right; turn it off to position + inline. At most four buttons fit, including the permanent Quick Actions menu. Remove a shortcut to make room for another. Narrow windows hide extra buttons without deleting the layout. **Buttons before address** moves the whole group.
-- **Motion & reading** — pill stretching, shared spring motion, tab slide and shared haptics start on. Turn off **Pill stretching** to keep swipes without the elastic effect. Turning off **Spring motion** also disables stretching and tab slides. **Shrink while reading** starts off.
+- **Appearance** — choose height (38, **42**, 48 or 54dp), bottom gap (2, **6** or 12dp), left/center/right alignment, compact width (on by default; 280dp cap through three buttons, 312dp with four, 344dp with five including the + droplet, subject to available space), capsule corners, website icon and title instead of domain. Height and gap also apply to Wallet.
+- **Buttons** — hold a tile in the controls grid and drag it onto the preview. Drag a preview button left or right onto another to reorder it, or back to the grid to remove it. Tapping a tile or preview button also offers editing. Check marks indicate active controls. All shortcuts, including Quick Actions, are removable. The address remains; enter `>pill` to recover the editor even without a menu or gestures. Up to five buttons fit. Drop a sixth on an existing button to replace it. Icons scale from 22 to 20 to 18dp at three, four and five buttons. Narrow windows can hide extra buttons without deleting them. **Separate + droplet** (on by default) places New tab on the right; drag it onto the pill to move it inline. **Buttons before address** moves the group.
+- **Motion & reading** — pill stretching, shared spring motion, tab slide and shared haptics start on. Turn off **Pill stretching** to keep swipes without the elastic effect. Turning off **Spring motion** also disables stretching and tab slides. **Shrink while reading** starts on. RC2 migrates the previous paired off defaults once on unified installs without a custom down assignment or legacy mode preference; both remain individually configurable.
 - **Restore defaults** — resets pill and Wallet controls after confirmation, without deleting tabs or browsing data. On upgrade, V2 sizing, spacing, swipe distance and tab/history choices carry over. Former Default pill users start with + and the menu and retain their reading preference.
 
 ### Gesture assignments
@@ -39,14 +39,14 @@ Choose **Gestures**, tap an input and select an action or **Off**. These are fre
 |---|---|
 | Swipe left / right | Next / previous tab in the active Space |
 | Swipe up | Open Wallet |
-| Swipe down | Off |
+| Swipe down | Save for later (search on Home) |
 | Hold address | Quick Actions |
 | Double tap address | Off |
 | Hold + | New tab menu (Incognito and QR options) |
 | Hold Wallet | Off |
 | Pull up and hold | Spaces, controlled separately |
 
-Choose a swipe distance of 32, **48** or 72dp. At 48dp, a fast upward flick can also trigger the assigned swipe-up action. For tap-only browsing, turn off each input, including **Pull up and hold for Spaces**. The **•••** menu remains accessible.
+Choose a swipe distance of 32, **48** or 72dp. At 48dp, a fast upward flick can also trigger the assigned swipe-up action. For tap-only browsing, turn off each input, including **Pull up and hold for Spaces**. Swipe-down Save uses a shorter distance (16, **24** or 32dp respectively); remapped swipes use the full threshold. Keep **•••** for one-tap access to Quick Actions.
 
 Buttons and assignable gestures share actions for tab switching, page history, reload, bookmarks, downloads, saving for later, sharing, copying links, QR scanning, finding text, reading, translation, desktop mode, Shield, moving a tab to a Space, Settings and Customize pill. Some actions require a webpage or another Space.
 
@@ -104,6 +104,7 @@ Buttons and assignable gestures share actions for tab switching, page history, r
 - **Tracking parameter stripping** (`UrlUtil.clean`) on shared/copied links.
 
 ## Downloads, History, Bookmarks & Home
+- **Attachment recovery** — on Android 10+, eligible failed HTTPS downloads from GitHub or Flipkart and PDF files get a single in-app retry while OSIRIS is running. The retry follows up to five HTTPS redirects, limits cookies to the original origin, checks file length when known and checks PDF/APK headers before publishing in `Download/OSIRIS`. The Downloads shelf includes app-written MediaStore files. For generated invoices, the page script retains a bounded set of recent Blob references so user-approved downloads can read the original object instead of requiring another fetch.
 - **Download reliability** — GitHub asset hosts and named HTTP attachments skip the page-script lookup. Other HTTP links fall back to response/URL naming after 800ms. Visible filename collisions use a numbered suffix. Temporary blob links get a bounded confirmation window, byte-count checks and incomplete-save cleanup.
 - **Downloads manager & shelf** (`Downloads.kt`, `ui/DownloadsScreen.kt`) — system `DownloadManager` + chunked `blob:` (256 MB cap) + bounded `data:` (25 MB cap) saves with pill progress ring, retry, share/delete, profile-scoped cookies, lifecycle-safe `destroy()` / `onCancel` cleanup (no leaked cancelled `blob:` popup tabs), inline PDF/Markdown opening, Grid/Row layout toggle (`Prefs.downloadsListView`), live search (`16dp` search bar), and multi-select mode (button or long-press; Back cancels selection) with select-all, batch Share, and danger-red Hold-to-delete.
 - **History & Bookmarks** (`ui/ListScreen.kt`, `data/Db.kt`) — tree-linked history with Space filter chips (`All | <Spaces>`), matching `16dp` search bars, scroll pagination past 500 entries, direct danger-red Hold-to-clear History button (deletes only active Space/search matches and shows `Filtered`), bookmarks, and HTML import/export.
@@ -114,6 +115,7 @@ Buttons and assignable gestures share actions for tab switching, page history, r
 
 ## Appearance, Settings & Updates
 - **2 active themes & tactile controls** — **Black** and **White** (Paper theme is temporarily hidden while web-page styling is reworked; saved Paper installs fall back to Black — `Kit.kt` theme tokens, high-contrast **Toggle Squash** `OSwitch` controls, danger-red **Hold-to-confirm** `HoldButton`/`HoldIconButton` destructive actions, readable white text on Incognito Wallet cards, and bundled Unbounded / Bricolage Grotesque / DM Serif Italic / Inter fonts).
+- **Website colors** — on Android 10+ the browser uses its Black or White theme to signal a dark or light preference to WebView. Websites such as GitHub may follow this preference or use their own explicit theme. This is separate from algorithmic darkening.
 - **Live Dark pages, Lift page above pill & Fullscreen mode** — toggle **Dark pages** live on already-open tabs, control the docked bottom strip globally via **Lift page above pill** (applied live, respects per-site overrides; slides on GPU `translationY` with a single WebView resize), hide system bars in Fullscreen, **What's New** sheet (`ui/Changelog.kt`), **Gesture Guide** overlay, and haptic feedback (`ui/Motion.kt`).
 - **In-app updater** (`Updater.kt`) — checks GitHub Releases (`JobScheduler` + startup), picks matching ABI or `universal` `.apk`, verifies bounded 64 MB stream, signing certificate, and monotonic `versionCode`, and opens Android installer (disabled in `.dev` builds).
 - **Side-by-side dev builds** — debug uses `app.ember.browser.dev` with its own data and `chrome://inspect` remote debugging enabled.
