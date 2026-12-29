@@ -215,9 +215,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     // =================================================================== lifecycle
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        if (android.os.Build.VERSION.SDK_INT >= 29) {
-            theme.applyStyle(if (Kit.night(this)) R.style.WebSchemeDark else R.style.WebSchemeLight, true)
-        }
+        // WebView reads the system day/night activity theme, independent of the pill palette.
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_browser)
         MediaService.onAction = { a -> onMediaAction(a) }

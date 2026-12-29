@@ -116,7 +116,7 @@ internal fun navigationSettings(a: BrowserActivity, done: () -> Unit) {
                 choose("Bottom gap (dp)", Prefs.dockGap.toString(), listOf("2", "6", "12")) { Prefs.dockGap = it.toInt() }
                 choose("Alignment", Prefs.choice("align", "Center"), listOf("Left", "Center", "Right")) { Prefs.setChoice("align", it) }
                 toggle("Compact width", "compact"); toggle("Capsule corners", "capsule", false)
-                toggle("Website icon", "favicon"); toggle("Show title instead of domain", "title", false)
+                toggle("Website icon", "favicon"); toggle("Show title instead of domain", "title")
             }
             "Buttons" -> {
                 body.addView(editor.grid(available))

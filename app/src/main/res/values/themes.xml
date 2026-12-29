@@ -1,6 +1,5 @@
 <resources>
-    <style name="Theme.Ember" parent="EmberBase" />
-    <style name="EmberBase" parent="@android:style/Theme.Material.Light.NoActionBar">
+    <style name="Theme.Ember" parent="@android:style/Theme.Material.Light.NoActionBar">
         <item name="android:colorPrimary">@color/accent</item>
         <item name="android:colorAccent">@color/accent</item>
         <item name="android:windowBackground">@color/bg</item>

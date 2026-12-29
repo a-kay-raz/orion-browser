@@ -1729,7 +1729,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         idleFav.set(color, letter, icon); idleFav.setArt(art)
         miniFav.set(color, letter, icon); miniFav.setArt(art)
         idleText.show(line); miniText.text = line
-        easyDock.showAddress(if (prefs.flag("title", false)) line else NavigationLayout.addressLabel(hostName, line), incog, color, letter, icon)
+        easyDock.showAddress(if (prefs.flag("title")) line else NavigationLayout.addressLabel(hostName, line), incog, color, letter, icon)
         if (face == Face.IDLE) resize()
         tintCard()
         val next = colorsFor(incog)
