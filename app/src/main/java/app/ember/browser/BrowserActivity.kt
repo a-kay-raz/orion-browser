@@ -3699,9 +3699,10 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (t !== current) return
             val what = sslProblemLine(error)
             errorPage(view, errUrl, "Not safe", "OSIRIS didn't open it. $what", "Go back")
+            if (bypassKey == null) return
             island.ask("⚠", "Not secure", "${host ?: errUrl}\n$what\n\nProceed anyway? Your connection won't be private or authenticated.", "Back", "Proceed anyway") { yes ->
                 if (yes) {
-                    bypassKey?.let { sslBypassHosts += it }
+                    sslBypassHosts += bypassKey
                     view.loadUrl(errUrl)
                 }
             }

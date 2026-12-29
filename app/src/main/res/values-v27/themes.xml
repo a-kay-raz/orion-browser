@@ -1,0 +1,6 @@
+<resources>
+    <style name="Theme.Ember" parent="EmberBase">
+        <item name="android:navigationBarColor">@color/surface</item>
+        <item name="android:windowLightNavigationBar">true</item>
+    </style>
+</resources>

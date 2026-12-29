@@ -96,7 +96,8 @@ Buttons and assignable gestures share actions for tab switching, page history, r
 - **Per-site Shield panel** — live blocked count, lifetime total, filter list status (high-contrast emerald `Ready` & accent stats), drag handle, per-site toggle, and primary `Update lists` pill.
 - **Third-party cookie blocking** (per-profile `CookieManager`, enabled by default).
 - **HTTPS-first with automatic HTTP fallback** — upgrades `http://` → `https://`, remembers permanent HTTP-only hosts (normal mode), keeps session-only fallbacks scoped by Space/Incognito.
-- **Main-frame SSL error handling** — cancels bad subresource certs silently; shows themed "Not safe" page + session-only, cert-pinned "Proceed anyway" prompt on genuine main-frame errors.
+- **Main-frame SSL error handling** — cancels bad subresource certs silently; shows themed "Not safe" page + session-only, cert-pinned "Proceed anyway" prompt on genuine main-frame errors. If Android cannot provide a certificate fingerprint, the browser blocks the request without offering an exception.
+- **Android 8 compatibility** — Android 8.0 uses a dark system navigation bar for white icon contrast. Android 8.1+ uses the themed surface and matching icon brightness. Android 8.x uses the writing animation instead of the Android 9+ variable-weight wave.
 - **Hardened internal bridges** — random per-launch names deleted from `window` at `document_start`; bounded reads/streams across `Updater`, `Downloads`, `EngineIcons`, and `Suggestions`; bounded extension RPC pool; Origin/Referer validation on virtual `@resource` serving.
 - **Site permissions & Passkeys** — camera, microphone, geolocation, and WebAuthn passkeys (guarded by `CREDENTIAL_MANAGER_SET_ORIGIN`).
 - **Passwords sheet** (`Passwords.kt`) for quick access to Android autofill/saved credentials.
