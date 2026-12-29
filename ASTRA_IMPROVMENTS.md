@@ -43,6 +43,8 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 **[V4 compact droplet](https://github.com/gouravraghuwanshi/osiris-browser/commit/878d605)** — `unified-pill` now defaults to compact width and a separate +, clears touch feedback before stretch capture and supports dragging shortcut rows onto the preview. Includes #3 download changes plus HTTP callback fallback, GitHub attachment handling and duplicate naming. 104 JVM and 5 JS tests passed. ARM64 navtest APK in `testing apk`. Check GitHub downloads, droplet, swipe visuals and drag placement on device.
 
+**[Unified pill RC1](https://github.com/gouravraghuwanshi/osiris-browser/commit/d81c1f1)** — `rc/unified-pill` contains the V4 source without APK history. Pre-merge backup: `backup/pre-unified-5709f6f`. Android 8 theme and text compatibility corrected; certificate exceptions require a fingerprint. Debug and Navtest each passed the same 104 JVM tests; download JS 5/5; Navtest lint 0 errors, 123 warnings. [ARM64 test APK](https://github.com/gouravraghuwanshi/osiris-browser/raw/38aa7334000fff5dbad25bf7f40cb7296fd7e875/testing%20apk/OSIRIS-V4-RC1-Compact-Droplet-navtest-arm64.apk) uses the same Navtest signer and native adblock library as V4. Before merge, verify upgrade, pill gestures and drag placement, Wallet and repeated GitHub downloads on a phone. Production signing/build remains unverified; this is not a stable release.
+
 **Integration still pending:** Reconcile #1/#5/#7 in Suggestions.kt, #6/#10 in SettingsScreen.kt and shared BrowserActivity and Island changes. Test a combined build on Android before release. Counts above are per branch, not cumulative.
 
 | Rank | Improvement | Impact | Relative effort |
