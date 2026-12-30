@@ -55,6 +55,8 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 **Post-release alignment test (`fix/plus-alignment`):** After v1.2.0 shipped, a phone screenshot showed the detached New tab button above the pill. Removed independent vertical drag and release motion from the button; the row now keeps it centered. Navtest 110/110, lint 0 errors and 120 warnings. Pending phone checks: scroll down/up repeatedly, interrupt an upward pull, switch tabs and confirm alignment at different pill heights.
 
+**1.2.1 combined fixes (`fix/browsing-1.2.1`):** Includes the detached + alignment change. Desktop links now carry the source viewport across domains and into new tabs, background tabs, Peek and popups without changing destination preferences. Fresh address-bar visits use saved site settings. Debug and Navtest each passed 114 JVM tests, including four desktop navigation policy tests. Navtest lint: 0 errors, 120 warnings. Holding the combined APK until bug collection is complete; on-device verification pending.
+
 **Remaining priority integration:** Reconcile #1/#5/#7 in Suggestions.kt, #6/#10 in SettingsScreen.kt and shared BrowserActivity and Island changes. Test a combined build on Android before release. Counts above are per branch, not cumulative.
 
 | Rank | Improvement | Impact | Relative effort |
