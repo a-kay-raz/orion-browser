@@ -87,6 +87,7 @@ interface IslandHost {
     fun islandAddressChanged(text: String)
     fun islandAddressSubmit(text: String)
     fun islandSwipeTab(dir: Int)
+    fun islandPageHistory(dir: Int)
     fun islandOpenTabs()
     /** Pill swiped down: save the page for later, or (on home) search. */
     fun islandSwipeDown()
@@ -145,6 +146,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     // state
     private var siteColor = Palette.ACCENT
+    private val prefs get() = app.ember.browser.data.Prefs
+    private val easyDock = PillDock(ctx, host, observe = { gesture(it) }) { openAddress(null) }
     private var incognito = false
     private var readingMini = false
     private var mediaOn = false
@@ -198,7 +201,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val lp = layoutParams ?: return
             lp.width = curW.toInt(); lp.height = curH.toInt()
             bg.cornerRadius = if (face == Face.ACTIONS || face == Face.SHIELD) min(dp(28f), curH / 2)
-                else if (face.big) min(dp(Kit.R_GROUP), curH / 2) else curH / 2
+                else if (face.big) min(dp(Kit.R_GROUP), curH / 2)
+                else if (face == Face.IDLE && !prefs.flag("capsule", false)) min(dp(18f), curH / 2) else curH / 2
             invalidateOutline()  // the clip must follow the new radius, not the old face's
             idleFill.radius = bg.cornerRadius; miniFill.radius = bg.cornerRadius; dlFill.radius = bg.cornerRadius
             layoutParams = lp
@@ -228,11 +232,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             c.drawPath(seg, paint)
         }
 
-        override fun onInterceptTouchEvent(e: MotionEvent) = !face.big
+        override fun onInterceptTouchEvent(e: MotionEvent) = !face.big && face != Face.IDLE
 
         @SuppressLint("ClickableViewAccessibility")
         override fun onTouchEvent(e: MotionEvent): Boolean {
-            if (face.big) return super.onTouchEvent(e)
+            if (face.big || face == Face.IDLE) return super.onTouchEvent(e)
             gesture(e)
             return true
         }
@@ -327,7 +331,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val releaseCollapse = object : Runnable {
         override fun run() {
             if (!collapseGuard) return
-            val settled = card.curH <= dp(PILL_H + 6f) && card.curW <= target(face).first + dp(24f)
+            val settled = card.curH <= target(face).second + dp(6f) && card.curW <= target(face).first + dp(24f)
             if (!settled && SystemClock.uptimeMillis() - collapseGuardAt < 700) {
                 postOnAnimation(this); return
             }
@@ -383,6 +387,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val plus = FrameLayout(ctx)
     /** Where the + sits on screen (its centre), or null when it's tucked away. */
     fun plusCenter(): IntArray? {
+        val plus = if (plusOn(face)) this.plus else easyDock.plus
         if (!plus.isShown || plus.width == 0 || plus.alpha < 0.5f) return null
         val p = IntArray(2); plus.getLocationOnScreen(p)
         return intArrayOf(p[0] + plus.width / 2, p[1] + plus.height / 2)
@@ -480,9 +485,11 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         return b
     }
 
-    /** Pins ride with the + faces only; panels/mini keep the full row. */
+    /** Pins ride on the idle/media faces whether or not the + droplet is
+     *  detached (the unified pill may keep its own + inside); panels/mini
+     *  keep the full row. */
     private fun updatePinRow() {
-        val show = plusOn(face) && pinItems.isNotEmpty()
+        val show = (face == Face.IDLE || face == Face.MEDIA) && pinItems.isNotEmpty()
         val want = if (show) VISIBLE else GONE
         if (pinRow.visibility != want) pinRow.visibility = want
     }
@@ -493,30 +500,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     // ------------------------------------------------------------------ faces
     private val faces = HashMap<Face, View>()
 
-    // idle
-    // One UI 9.5: a wide rounded tile that almost fills the pill's height
-    // bare: website/search logo only in the nav bar, no rounded box around it
-    private val idleFav = FavView(ctx, TILE_H, 8f, 13f, widthDp = TILE_W).apply { bare = true }
     /** Subtle Space accent dot tucked on the tile's bottom-end corner when in a non-default Space. */
     private val spaceDot = View(ctx).apply {
         visibility = GONE
         background = GradientDrawable().apply { shape = GradientDrawable.OVAL }
     }
     private var activeSpaceColor: Int? = null
-    // the Now Bar's title runs off the end and fades instead of "…"
-    // funky title: Unbounded (the clock's font), centred on the whole pill; the logo stays left
-    private val idleText = FunkyText(ctx).apply {
-        textSize = 13.5f; setTextColor(Palette.INK); setSingleLine(); includeFontPadding = false
-        fade(); gravity = Gravity.CENTER; typeface = Kit.FUNKY; letterSpacing = 0.02f
-    }
-    // Single navigation arrow on the right of the idle pill: tap/swipe-left = back, swipe-right/hold = forward.
-    private val navBack = icon(R.drawable.ic_nav_chevron, 19f).apply { rotation = 180f; scaleType = ImageView.ScaleType.FIT_CENTER }
-    private val navTile = FrameLayout(ctx).apply {
-        // No box behind the back arrow in any theme: just the plain icon in the pill.
-        // The tile keeps its size, so the tap area and press spring stay as they were.
-        contentDescription = "Back or forward"
-        addView(navBack, FrameLayout.LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
-    }
     /** Download progress: the whole idle pill fills from the left. */
     private val idleFill = FillView(ctx)
     private val idleFillOut = Runnable {
@@ -658,8 +647,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             }
             false
         }
-        plus.setOnClickListener { Haptics.tap(it); host.islandCommand(if (scanMode) "scan" else "newtab") }
-        plus.setOnLongClickListener { Haptics.long(it); host.islandCommand("plusmenu"); true }
+        plus.setOnClickListener { Haptics.tap(it); host.islandCommand("newtab") }
+        plus.setOnLongClickListener {
+            if (!PillActions.enabled("plusHold")) false else {
+                Haptics.long(it); PillActions.run(host, PillActions.action("plusHold")); true
+            }
+        }
         addView(plus, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = -dpi(PILL_H) })
         setWillNotDraw(false)
         postDelayed({ updatePlus() }, 420)  // after the window opens, so the drip is seen
@@ -745,15 +738,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     private fun buildFaces() {
-        // idle: [fav] host · title
+        // idle: the unified pill (official PillDock) over the progress wash;
+        // our Glass bleed/backdrop lives on the card + side buttons around it
         addFace(Face.IDLE, FrameLayout(context).apply {
             addView(idleFill, FrameLayout.LayoutParams(-1, -1))
-            addView(idleText, FrameLayout.LayoutParams(-1, -1).apply { leftMargin = dpi(TEXT_L); rightMargin = dpi(textR()) })
-            addView(idleFav, FrameLayout.LayoutParams(dpi(TILE_W), dpi(TILE_H), Gravity.START or Gravity.CENTER_VERTICAL).apply { leftMargin = dpi(5f) })
+            addView(easyDock)
             addView(spaceDot, FrameLayout.LayoutParams(dpi(9f), dpi(9f), Gravity.START or Gravity.BOTTOM).apply {
-                leftMargin = dpi(5f + TILE_W - 6f); bottomMargin = dpi(4f)
+                leftMargin = dpi(7f); bottomMargin = dpi(3f)
             })
-            addView(navTile, FrameLayout.LayoutParams(dpi(TILE_W), dpi(TILE_H), Gravity.END or Gravity.CENTER_VERTICAL).apply { rightMargin = dpi(5f) })
         })
 
         // mini: tiny capsule with reading progress
@@ -944,13 +936,24 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     // ------------------------------------------------------------------ sizes & morphing
 
+    private var dockWindow = 0
+    fun setDockWindow(width: Int) {
+        if (width <= 0 || width == dockWindow) return
+        dockWindow = width
+        if (face == Face.IDLE) resize()
+    }
+
     private fun target(f: Face): Pair<Float, Float> {
         val sw = resources.displayMetrics.widthPixels.toFloat()
         val mediaW = if (mediaOn && f == Face.IDLE) dp(PILL_H + plusGap) else 0f
-        val small = min(sw - dp(70f), dp(300f)) - (if (plusOn(f)) dp(PILL_H + plusGap) + pinWidth() else 0f) - mediaW
+        val small = min(sw - dp(70f), dp(300f)) - (if (plusOn(f)) dp(PILL_H + plusGap) else 0f) -
+            (if (f == Face.IDLE || f == Face.MEDIA) pinWidth() else 0f) - mediaW
         val big = min(sw - dp(24f), dp(440f))
         return when (f) {
-            Face.IDLE -> idleWidth(small) to dp(PILL_H)
+            Face.IDLE -> dp(NavigationLayout.dockWidth((if (dockWindow > 0) dockWindow.toFloat() else sw) / dp(1f), mediaW / dp(1f))
+                // compact caps the pill itself; pinned extensions sit beside it, not inside the cap
+                .coerceAtMost(if (prefs.flag("compact")) NavigationLayout.compactWidth(easyDock.buttonCount) + pinWidth() / dp(1f) else 400f)
+                .let { (it - (if (plusOn(f)) PILL_H + plusGap else 0f) - pinWidth() / dp(1f)).coerceAtLeast(0f) }) to dp(prefs.dockHeight.toFloat())
             Face.MINI -> dp(170f) to dp(28f)
             Face.MEDIA -> (if (downloadOn) small - dp(PILL_H + 8f) else small) to dp(PILL_H)
             Face.DOWNLOAD -> small to dp(PILL_H)
@@ -983,13 +986,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             }
             Face.SHIELD -> big to dp(204f)
         }
-    }
-
-    /** One UI pill: only as wide as tile + text. */
-    private fun idleWidth(max: Float): Float {
-        val text = idleText.paint.measureText(idleText.text?.toString() ?: "")
-        val minW = if (mediaOn) dp(150f) else dp(220f)
-        return (dp(TEXT_L + textR()) + text + dp(4f)).coerceIn(min(minW, max), max)
     }
 
     private fun setFace(f: Face) {
@@ -1065,6 +1061,20 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     fun refreshGestureSetting() = updateBrackets()
 
+    fun refreshNavigation() {
+        easyDock.refresh()
+        // freshly built dock views carry base colours; push the live set
+        // (incognito flip) onto them, and pins follow the new droplet state
+        recolor(card, colorsFor(false), cols)
+        card.invalidateOutline()
+        setReading(false)
+        updatePlus()
+        updatePinRow()
+        updateBrackets()
+        resize()
+        scheduleBackdrop(60)
+    }
+
     private fun resize() {
         val (w, h) = target(face)
         val damping = if (face.big) Spring.SMOOTH else Spring.BOUNCY
@@ -1074,7 +1084,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
     private fun updateBrackets() {
         val big = face.big
-        val gesturesOn = app.ember.browser.data.Prefs.pillGestures
+        val gesturesOn = PillActions.enabled("left") || PillActions.enabled("right")
         for (b in arrayOf(brL, brR)) {
             val present = gesturesOn && (if (b === brL) hasPrev else hasNext)
             b.spring(Spring.ALPHA, if (big || !present) 0f else if (face == Face.MINI) 0.7f else 1f, Spring.SOFT, Spring.SMOOTH)
@@ -1112,7 +1122,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
     }
 
-    private fun plusOn(f: Face) = f == Face.IDLE || f == Face.MEDIA
+    private fun plusOn(f: Face) = (f == Face.IDLE || f == Face.MEDIA) && easyDock.detachedPlus
 
     // ------------------------------------------------------------------ the + droplet
     // The + is a drop of the pill: it swells out of the pill's right end joined by a liquid neck,
@@ -1151,7 +1161,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private val dripWhenPill = object : Runnable {
         override fun run() {
             if (dropWant == 0f) return
-            if (card.curH > dp(PILL_H + 6f) || card.curW > target(face).first + dp(24f)) postOnAnimation(this)
+            if (card.curH > target(face).second + dp(6f) || card.curW > target(face).first + dp(24f)) postOnAnimation(this)
             else emerge()
         }
     }
@@ -1165,24 +1175,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private var homeKey = -1L
     /** Gap between the pill and the + : roomier on the dark home screen, snug over a (usually light) page. */
     private var plusGap = 8f
-    /** On the home page the + has nothing to add (it already is a new tab): it bursts into a QR scanner. */
-    private var scanMode = false
-    private fun setScan(on: Boolean) {
-        if (on == scanMode) return
-        scanMode = on
-        plus.contentDescription = if (on) "Scan a QR code" else "New tab"
-        plusIcon.animate().cancel()
-        plusIcon.animate().rotation(if (on) 135f else -135f).scaleX(0f).scaleY(0f).setDuration(140).withEndAction {
-            plusIcon.setImageResource(if (on) R.drawable.ic_scan else R.drawable.ic_plus)
-            plusIcon.rotation = 0f
-            plusIcon.spring(Spring.SCALE_X, 1f, 420f, 0.42f, from = 0.2f); plusIcon.spring(Spring.SCALE_Y, 1f, 420f, 0.42f, from = 0.2f)
-            // the button itself bursts a little as the new icon lands
-            plus.spring(Spring.SCALE_X, 1f, 500f, 0.35f, from = 1.22f); plus.spring(Spring.SCALE_Y, 1f, 500f, 0.35f, from = 1.22f)
-        }.start()
-    }
-
     fun setHomeKey(key: Long) {
-        setScan(key >= 0)
         if (key == homeKey) return
         homeKey = key
         val gap = if (key >= 0) 8f else 5f
@@ -1327,7 +1320,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** 0 = undecided, 1 = horizontal (tabs), 2 = vertical (Wallet / Space fan / Save). */
     private var dragAxis = 0
     private var activePointerId = MotionEvent.INVALID_POINTER_ID
-    private var navTouch = false; private var navCrossedDir = 0; private var navHoldFired = false
     private var fanArmed = false; private var fanActive = false
     private var fanAnchorX = 0f; private var fanAnchorY = 0f
     private var fanLastX = 0f; private var fanLastY = 0f
@@ -1367,6 +1359,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun startJelly(axis: Int, downRawX: Float) {
         if (card.width <= 0 || card.height <= 0 || face.big) return
         stopJellyImmediately()
+        // Never bake the fading pressed-state ripple into the stretched bitmap.
+        easyDock.clearTouchFeedback()
         // Capture the crisp, un-squished resting capsule right before dragging begins.
         card.cancelSpring(Spring.SCALE_X)
         card.cancelSpring(Spring.SCALE_Y)
@@ -1615,24 +1609,17 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         invalidate()
     }
 
-    private val navHold = Runnable {
-        if (navTouch && !moved && canForward) {
-            navHoldFired = true
-            Haptics.threshold(navTile)
-            navTap(1)
-        }
-    }
     private val longPress = Runnable {
         // an ASK (or any big face) may have opened since the finger went down:
-        // opening actions over it would orphan its pending answer
-        if (!moved && !face.big) { Haptics.long(card); host.islandOpenActions() }
+        // running the hold action over it would orphan its pending answer
+        if (!moved && !face.big) { moved = true; Haptics.long(card); PillActions.run(host, PillActions.action("hold")) }
     }
     /** Fire the Space fan if still armed past the arm threshold. The pill keeps reacting while
      *  the fan is open (see fanActive branch in gesture MOVE); release springs it smoothly back. */
     private fun fanFire() {
         if (!fanArmed || fanActive || takeover != null) return
         if (face != Face.IDLE && face != Face.MINI && face != Face.MEDIA) return
-        if (fanLastY - sy >= -dp(30f)) return
+        if (fanLastY - sy >= -dp(60f)) return
         fanArmed = false
         main.removeCallbacks(longPress); main.removeCallbacks(fanDwell); main.removeCallbacks(fanDetentCheck)
         if (host.islandSpaceFanStart(fanLastX, fanLastY)) {
@@ -1653,17 +1640,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     /** Something over the page (a peek) answers the pill's tap (0), swipe up (1), down (2) or sideways (3) first. */
     var takeover: ((Int) -> Boolean)? = null
 
-    private fun isOnNavTile(rawX: Float): Boolean {
-        if (face != Face.IDLE || navTile.visibility != VISIBLE) return false
-        val nl = IntArray(2); navTile.getLocationOnScreen(nl)
-        return rawX >= nl[0] - dp(6f)
-    }
-
-    private fun resetNavChevron() {
-        navBack.animate().rotation(if (canBack || !canForward) 180f else 0f).setDuration(140).start()
-        navBack.spring(Spring.TX, 0f, Spring.STIFF, Spring.SMOOTH)
-    }
-
     private fun pointerRawXY(e: MotionEvent, index: Int): Pair<Float, Float> {
         val ox = e.rawX - e.x
         val oy = e.rawY - e.y
@@ -1680,16 +1656,8 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 fanAnchorX = e.rawX; fanAnchorY = e.rawY
                 fanLastX = e.rawX; fanLastY = e.rawY
                 main.removeCallbacks(fanDwell); main.removeCallbacks(fanDetentCheck)
-                main.removeCallbacks(navHold)
-                navTouch = takeover == null && isOnNavTile(e.rawX) && (canBack || canForward)
-                navCrossedDir = 0; navHoldFired = false
-                if (navTouch) {
-                    navTile.spring(Spring.SCALE_X, 0.9f); navTile.spring(Spring.SCALE_Y, 0.9f)
-                    if (canForward) main.postDelayed(navHold, 360)
-                    return
-                }
                 vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
-                main.postDelayed(longPress, 430)
+                if (face != Face.IDLE && PillActions.enabled("hold")) main.postDelayed(longPress, 430)
                 card.pivotX = card.width / 2f; card.pivotY = card.height / 2f
                 card.spring(Spring.SCALE_X, 0.96f, 480f, 0.55f)
                 card.spring(Spring.SCALE_Y, 0.96f, 480f, 0.55f)
@@ -1712,41 +1680,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 val pIdx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) e.findPointerIndex(activePointerId) else 0
                 if (pIdx < 0) return
                 val (curX, curY) = pointerRawXY(e, pIdx)
-                if (navTouch) {
-                    if (navHoldFired) return
-                    val dx = curX - sx; val dy = curY - sy
-                    if (!moved && hypot(dx, dy) > slop) {
-                        main.removeCallbacks(navHold)
-                        if (app.ember.browser.data.Prefs.pillGestures && abs(dy) > abs(dx) * 0.8f) {
-                            // Vertical drag starting on the right nav chevron: hand off to pill drag
-                            // (Wallet / Space fan / Save) instead of swallowing the upward swipe.
-                            navTouch = false
-                            navCrossedDir = 0
-                            navTile.spring(Spring.SCALE_X, 1f); navTile.spring(Spring.SCALE_Y, 1f)
-                            resetNavChevron()
-                            vt?.recycle(); vt = VelocityTracker.obtain().also { it.addMovement(e) }
-                        } else {
-                            moved = true
-                        }
-                    }
-                    if (navTouch) {
-                        if (!app.ember.browser.data.Prefs.pillGestures) return
-                        val maxDrag = dp(18f)
-                        navBack.translationX = (dx * 0.4f).coerceIn(-maxDrag, maxDrag)
-                        val wantDir = when {
-                            dx > dp(22f) && canForward -> 1
-                            dx < -dp(22f) && canBack -> -1
-                            else -> 0
-                        }
-                        if (wantDir != navCrossedDir) {
-                            navCrossedDir = wantDir
-                            if (wantDir != 0) Haptics.threshold(navTile)
-                            val rot = if (wantDir > 0) 0f else 180f
-                            navBack.animate().rotation(rot).setDuration(110).start()
-                        }
-                        return
-                    }
-                }
                 vt?.addMovement(e)
                 val prevFanX = fanLastX
                 fanLastX = curX; fanLastY = curY
@@ -1762,7 +1695,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     return
                 }
                 val dx = curX - sx; val dy = curY - sy
-                if (!app.ember.browser.data.Prefs.pillGestures && takeover == null) {
+                if (face != Face.IDLE && face != Face.MINI && !app.ember.browser.data.Prefs.pillGestures && takeover == null) {
                     if (!moved && hypot(dx, dy) > slop) {
                         moved = true
                         main.removeCallbacks(longPress)
@@ -1783,30 +1716,31 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     plus.cancelSpring(Spring.TY)
                     brL.cancelSpring(Spring.TX); brR.cancelSpring(Spring.TX)
                     brL.cancelSpring(Spring.SCALE_Y); brR.cancelSpring(Spring.SCALE_Y)
-                    startJelly(dragAxis, sx)
+                    if (prefs.flag("stretch") && prefs.flag("motion") && android.animation.ValueAnimator.areAnimatorsEnabled()) startJelly(dragAxis, sx)
+                    else { card.scaleX = 1f; card.scaleY = 1f }
                 }
                 if (moved && dragAxis == 1) {
                     fanArmed = false; main.removeCallbacks(fanDwell); main.removeCallbacks(fanDetentCheck)
                     applyJellyHorizontal(dx)
                     brL.hot = dx > dp(30f); brR.hot = dx < -dp(30f)
-                    val over = abs(dx) > dp(56f)
+                    val over = abs(dx) > dp(prefs.dockThreshold.toFloat()) && PillActions.enabled(if (dx < 0) "left" else "right")
                     if (over && !crossed) { crossed = true; Haptics.threshold(card) } else if (!over) crossed = false
                 } else if (moved && dragAxis == 2) {
                     brL.hot = false; brR.hot = false
                     applyJellyVertical(dy)
-                    val canFan = takeover == null && (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA) && host.islandCanSpaceFan()
-                    if (canFan && dy < -dp(72f) && fanUpVelocity() > -dp(360f)) {
+                    val canFan = prefs.flag("fan") && takeover == null && (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA) && host.islandCanSpaceFan()
+                    if (canFan && dy < -dp(96f) && fanUpVelocity() > -dp(360f)) {
                         // Pull-through detent: slow deliberate pull fires immediately, no freeze needed.
                         fanArmed = true
                         fanFire()
-                    } else if (canFan && dy < -dp(30f)) {
+                    } else if (canFan && dy < -dp(60f)) {
                         if (!fanArmed) {
                             fanArmed = true
                             Haptics.tick(card)
                             main.removeCallbacks(fanDwell)
-                            main.postDelayed(fanDwell, 150)
+                            main.postDelayed(fanDwell, if (prefs.flag("slowFan", false)) 350 else 150)
                         }
-                        if (dy < -dp(72f)) {
+                        if (dy < -dp(96f)) {
                             // Crossed detent fast: likely a Wallet flick — verify finger is still down in 110ms.
                             main.removeCallbacks(fanDetentCheck)
                             main.postDelayed(fanDetentCheck, 110)
@@ -1820,22 +1754,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 val pIdx = if (activePointerId != MotionEvent.INVALID_POINTER_ID) e.findPointerIndex(activePointerId) else 0
                 val (endX, endY) = if (pIdx >= 0) pointerRawXY(e, pIdx) else (fanLastX to fanLastY)
                 activePointerId = MotionEvent.INVALID_POINTER_ID
-                if (navTouch) {
-                    main.removeCallbacks(navHold)
-                    navTouch = false
-                    navTile.spring(Spring.SCALE_X, 1f); navTile.spring(Spring.SCALE_Y, 1f)
-                    val fired = navHoldFired; val dir = navCrossedDir
-                    navHoldFired = false; navCrossedDir = 0
-                    if (e.actionMasked == MotionEvent.ACTION_CANCEL || fired) { resetNavChevron(); return }
-                    when {
-                        dir > 0 && canForward -> { Haptics.tap(navTile); navTap(1) }
-                        dir < 0 && canBack -> { Haptics.tap(navTile); navTap(-1) }
-                        !moved && canBack -> { Haptics.tap(navTile); navTap(-1) }
-                        !moved && canForward -> { Haptics.tap(navTile); navTap(1) }
-                    }
-                    resetNavChevron()
-                    return
-                }
                 main.removeCallbacks(longPress)
                 main.removeCallbacks(fanDwell); main.removeCallbacks(fanDetentCheck)
                 fanArmed = false
@@ -1863,6 +1781,16 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     }
                     brL.hot = false; brR.hot = false
                     if (kind >= 0 && f(kind)) { Haptics.open(card); return }
+                }
+                if (face == Face.IDLE || face == Face.MINI || face == Face.MEDIA) {
+                    brL.hot = false; brR.hot = false
+                    val key = NavigationLayout.direction(dx / dp(1f), dy / dp(1f), prefs.dockThreshold, PillActions.action("down") == "save")
+                        ?: if (dy < -dp(16f) && vy < -fling && -dy > abs(dx) * 1.5f && prefs.dockThreshold == 48) "up" else null
+                    if (key != null && PillActions.enabled(key)) {
+                        Haptics.open(card)
+                        PillActions.run(host, PillActions.action(key))
+                    } else if (!moved && face != Face.IDLE) tap(e)
+                    return
                 }
                 if (!app.ember.browser.data.Prefs.pillGestures) {
                     brL.hot = false; brR.hot = false
@@ -1895,18 +1823,7 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun tap(e: MotionEvent) {
         Haptics.tap(card)
         when (face) {
-            Face.IDLE -> {
-                if (navTile.visibility == VISIBLE) {
-                    val nl = IntArray(2); navTile.getLocationOnScreen(nl)
-                    if (e.rawX >= nl[0] - dp(6f)) {
-                        if (canBack) navTap(-1)
-                        return
-                    }
-                }
-                val loc = IntArray(2); idleFav.getLocationOnScreen(loc)
-                val onLogo = e.rawX <= loc[0] + idleFav.width + dp(10f)
-                if (engineOnIdle && onLogo) { openAddress(""); host.islandEngineTap() } else openAddress(null)
-            }
+            Face.IDLE -> openAddress(null)
             Face.MINI -> {
                 val l = IntArray(2); miniTabs.getLocationOnScreen(l)
                 if (e.rawX >= l[0] - dp(10f)) host.islandOpenTabs() else setReading(false)
@@ -2013,15 +1930,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         card.invalidate()
     }
 
-    fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean, art: Bitmap? = null) {
+    fun setSite(color: Int, letter: String, icon: Bitmap?, line: CharSequence, incog: Boolean, art: Bitmap? = null, hostName: String? = null) {
         if (jellyActive && !jellyDragging) stopJellyImmediately()
         siteColor = color
         incognito = incog
         scheduleBackdrop(350)  // new page/tab: refresh the backdrop once it paints
-        // Website/search logo only in the nav bar, no rounded box (bare).
-        idleFav.set(color, letter, icon); idleFav.setArt(art)
         miniFav.set(color, letter, icon); miniFav.setArt(art)
-        idleText.show(line); miniText.text = line
+        miniText.text = line
+        easyDock.showAddress(if (prefs.flag("title")) line else NavigationLayout.addressLabel(hostName, line), incog, color, letter, icon)
         if (face == Face.IDLE) resize()
         applyColors()
         tintCard()
@@ -2199,50 +2115,18 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     }
 
     fun setTabCount(n: Int) {
+        easyDock.count(n)
         val t = if (n > 99) ":D" else n.toString()
         if (miniTabs.text.toString() == t) return
         miniTabs.text = t
         miniTabs.spring(Spring.SCALE_X, 1f, from = 0.6f, damping = 0.4f); miniTabs.spring(Spring.SCALE_Y, 1f, from = 0.6f, damping = 0.4f)
     }
 
-    /** The single nav arrow handles Back (tap/swipe left) and Forward (swipe right/hold). */
+    /** Back/forward availability, kept for the host call site; the unified
+     *  pill carries its own configurable back/forward controls now. */
     fun setNav(back: Boolean, fwd: Boolean) {
-        val wasAny = canBack || canForward
         canBack = back
         canForward = fwd
-        val show = back || fwd
-        navTile.visibility = if (show) VISIBLE else GONE
-        if (show) {
-            navBack.rotation = if (back) 180f else 0f
-            navTile.contentDescription = when {
-                back && fwd -> "Back (tap or swipe left), forward (swipe right or hold)"
-                fwd -> "Forward"
-                else -> "Back"
-            }
-        }
-        fitTitle()
-        if (show && !wasAny) navBack.spring(Spring.SCALE_X, 1f, from = 0.4f, damping = 0.45f).also { navBack.spring(Spring.SCALE_Y, 1f, from = 0.4f, damping = 0.45f) }
-    }
-
-    /**
-     * The title sits in the middle of what you see: between the logo tile and the back arrow's
-     * glyph (not the arrow's whole slot), else between the tile and the pill's end.
-     */
-    private fun textR() = if (navTile.visibility == VISIBLE) 5f + TILE_W / 2 + 16f else 18f  // the chevron glyph is ~5dp wide
-
-    private fun fitTitle() {
-        val lp = idleText.layoutParams as? FrameLayout.LayoutParams ?: return
-        val r = dpi(textR())
-        if (lp.rightMargin != r) { lp.rightMargin = r; idleText.layoutParams = lp; if (face == Face.IDLE) resize() }
-    }
-
-    /** Funky tap: the arrow darts the way it points and springs back, the tile squishes. */
-    private fun navTap(dir: Int) {
-        val a = navBack
-        a.spring(Spring.TX, 0f, from = dp(7f) * dir, damping = 0.35f)
-        navTile.spring(Spring.SCALE_X, 1f, from = 0.88f, damping = 0.4f)
-        navTile.spring(Spring.SCALE_Y, 1f, from = 0.88f, damping = 0.4f)
-        host.islandNav(dir)
     }
 
     fun setEngine(color: Int, letter: String, icon: Bitmap?) = engineBtn.set(color, letter, icon)
@@ -2457,13 +2341,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         main.removeCallbacks(longPress)
         main.removeCallbacks(fanDwell)
         main.removeCallbacks(fanDetentCheck)
-        main.removeCallbacks(navHold)
         removeCallbacks(neckFollow); neckFollowTicks = 0
         stopJellyImmediately()
         vt?.recycle(); vt = null
         activePointerId = MotionEvent.INVALID_POINTER_ID
         moved = false; crossed = false; dragAxis = 0
-        fanArmed = false; fanActive = false; navTouch = false; navHoldFired = false; navCrossedDir = 0
+        fanArmed = false; fanActive = false
         brL.hot = false; brR.hot = false
         card.spring(Spring.SCALE_X, 1f, 480f, 0.72f)
         card.spring(Spring.SCALE_Y, 1f, 480f, 0.72f)
@@ -3127,19 +3010,14 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 out.set(cardLoc[0], cardLoc[1], cardLoc[0] + card.width, cardLoc[1] + card.height)
             }
             app.ember.browser.GestureAnchor.CHEVRON -> {
-                if (navTile.visibility == VISIBLE && navTile.width > 0 && navTile.height > 0) {
-                    val nl = IntArray(2); navTile.getLocationOnScreen(nl)
-                    out.set(nl[0], nl[1], nl[0] + navTile.width, nl[1] + navTile.height)
-                } else {
-                    // Home hides navTile: spotlight the right end where the chevron appears on webpages.
-                    val w = dpi(TILE_W).coerceAtMost(card.width)
-                    out.set(
-                        cardLoc[0] + card.width - w - dpi(5f),
-                        cardLoc[1] + dpi(5f),
-                        cardLoc[0] + card.width - dpi(5f),
-                        cardLoc[1] + card.height - dpi(5f),
-                    )
-                }
+                // No fixed chevron in the unified pill: spotlight its right end.
+                val w = dpi(TILE_W).coerceAtMost(card.width)
+                out.set(
+                    cardLoc[0] + card.width - w - dpi(5f),
+                    cardLoc[1] + dpi(5f),
+                    cardLoc[0] + card.width - dpi(5f),
+                    cardLoc[1] + card.height - dpi(5f),
+                )
             }
             app.ember.browser.GestureAnchor.PLUS -> {
                 if (plus.visibility == VISIBLE && plus.width > 0 && plus.height > 0) {
@@ -3167,8 +3045,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         const val STEPPER_H = 48f
         const val TILE_H = 28f
         const val TILE_W = 60f
-        /** Title's left edge: past the logo tile plus a breath. */
-        const val TEXT_L = 5f + TILE_W + 10f
     }
 
 }

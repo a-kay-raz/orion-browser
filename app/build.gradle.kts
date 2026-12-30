@@ -34,8 +34,8 @@ android {
         applicationId = "app.ember.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 74
-        versionName = "1.1.1.48"
+        versionCode = 75
+        versionName = "1.2.0.49"
     }
 
     signingConfigs {
@@ -52,6 +52,12 @@ android {
         debug {
             applicationIdSuffix = ".dev"
             versionNameSuffix = "-dev"
+        }
+        // Separate test package (app.ember.browser.navtest) that can coexist with the .dev build.
+        create("navtest") {
+            initWith(getByName("debug"))
+            applicationIdSuffix = ".navtest"
+            versionNameSuffix = "-navtest"
         }
         release {
             isMinifyEnabled = true

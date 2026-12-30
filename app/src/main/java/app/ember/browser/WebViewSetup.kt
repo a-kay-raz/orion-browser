@@ -80,17 +80,22 @@ object WebViewSetup {
     private const val READ_TIMEOUT_MS = 10_000
     val BLOCKED_NAV_SCHEMES = setOf("file", "data", "javascript", "vbscript", "content", "blob", "about", "orion")
 
-    fun sslCertSha256(error: android.net.http.SslError): String = runCatching {
-        val cert = error.certificate?.x509Certificate ?: return@runCatching "no-cert"
-        java.security.MessageDigest.getInstance("SHA-256").digest(cert.encoded).joinToString("") { "%02x".format(it) }
-    }.getOrDefault("no-cert")
+    private fun sslCertSha256(error: android.net.http.SslError): String? = runCatching {
+        val cert = error.certificate ?: return@runCatching null
+        // Android 8–9 only expose the DER bytes in the saved certificate state.
+        val encoded = if (Build.VERSION.SDK_INT >= 29) cert.x509Certificate?.encoded
+            else android.net.http.SslCertificate.saveState(cert)?.getByteArray("x509-certificate")
+        if (encoded == null || encoded.isEmpty()) return@runCatching null
+        java.security.MessageDigest.getInstance("SHA-256").digest(encoded).joinToString("") { "%02x".format(it) }
+    }.getOrNull()
 
     fun sslBypassKey(errUrl: String, spaceId: String, incognito: Boolean, error: android.net.http.SslError): String? {
         val u = runCatching { Uri.parse(errUrl) }.getOrNull() ?: return null
         val host = u.host?.lowercase(java.util.Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
         val scheme = u.scheme?.lowercase(java.util.Locale.US) ?: "https"
         val port = if (u.port > 0) u.port else if (scheme == "http") 80 else 443
-        return "${Spaces.scopeKeyFor(spaceId, incognito)}|$scheme|$host|$port|${error.primaryError}|${sslCertSha256(error)}"
+        val fingerprint = sslCertSha256(error) ?: return null
+        return "${Spaces.scopeKeyFor(spaceId, incognito)}|$scheme|$host|$port|${error.primaryError}|$fingerprint"
     }
 
     /** Same document? Compares scheme/host/path (query and fragment can differ across redirects). */

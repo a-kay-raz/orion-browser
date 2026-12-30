@@ -375,6 +375,21 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 }
                 list += Item(j.id, j.name, j.total, j.done.get(), st, j.created, j.mime, j.uri, fast = true)
             }
+            // App-written blob and fallback files do not have DownloadManager rows.
+            if (android.os.Build.VERSION.SDK_INT >= 29) runCatching {
+                val store = android.provider.MediaStore.Downloads.EXTERNAL_CONTENT_URI
+                val columns = arrayOf("_id", "_display_name", "_size", "date_added", "mime_type")
+                val systemFiles = list.filter { it.status == DownloadManager.STATUS_SUCCESSFUL }
+                    .flatMap { listOf(it.name to it.size, it.name to it.done) }.toSet()
+                contentResolver.query(store, columns, "owner_package_name = ? AND is_pending = 0", arrayOf(packageName), null)?.use { rows ->
+                    while (rows.moveToNext()) {
+                        val id = rows.getLong(0); val name = rows.getString(1) ?: continue; val size = rows.getLong(2)
+                        if ((name to size) in systemFiles) continue
+                        list += Item(-id, name, size, size, DownloadManager.STATUS_SUCCESSFUL, rows.getLong(3) * 1000,
+                            rows.getString(4) ?: "*/*", android.content.ContentUris.withAppendedId(store, id), null)
+                    }
+                }
+            }
             list.sortByDescending { it.time }
             main.post {
                 if (g != loadGen || act.isFinishing || act.isDestroyed) return@post
@@ -499,13 +514,19 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         val ids = selected.toLongArray()
         if (ids.isEmpty()) { exitSelectMode(); return }
         val picked = allItems.filter { it.id in selected }
-        runCatching { dm.remove(*picked.filter { !it.fast }.map { it.id }.toLongArray()) }
-        for (i in picked) if (i.fast) {
-            if (i.running || i.paused) app.ember.browser.FastDownloads.cancel(this, i.id)
-            else app.ember.browser.FastDownloads.forget(this, i.id)
+        // system rows (id >= 0, not fast) go through DownloadManager, app-written
+        // MediaStore files (id < 0) through the resolver, fast jobs through the engine
+        val system = picked.filter { !it.fast && it.id >= 0 }.map { it.id }.toLongArray()
+        var n = if (system.isEmpty()) 0 else runCatching { dm.remove(*system) }.getOrDefault(0)
+        for (i in picked) when {
+            i.fast -> {
+                if (i.running || i.paused) app.ember.browser.FastDownloads.cancel(this, i.id)
+                else app.ember.browser.FastDownloads.forget(this, i.id)
+                n++
+            }
+            i.id < 0 -> i.uri?.let { uri -> n += runCatching { contentResolver.delete(uri, null, null) }.getOrDefault(0) }
         }
         ids.forEach { thumbs.remove(it); failedThumbs.remove(it) }
-        val n = ids.size
         exitSelectMode()
         toast(if (n == 1) "Deleted 1 file" else "Deleted $n files")
         reload()

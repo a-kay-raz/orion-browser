@@ -45,6 +45,17 @@ object FileNames {
         return false
     }
 
+    /** First free variant of [name] ("file (1).apk", …); throws when 999 are taken. */
+    fun available(name: String, taken: (String) -> Boolean): String {
+        if (!taken(name)) return name
+        val split = name.lastIndexOf('.').takeIf { it > 0 } ?: name.length
+        for (n in 1..999) {
+            val candidate = name.take(split) + " ($n)" + name.substring(split)
+            if (!taken(candidate)) return candidate
+        }
+        throw java.io.IOException("No free download name")
+    }
+
     fun fromDisposition(cd: String?): String? {
         if (cd.isNullOrBlank()) return null
         Regex("""filename\*\s*=\s*([\w-]+)'[^']*'([^;]+)""", RegexOption.IGNORE_CASE).find(cd)?.let { r ->

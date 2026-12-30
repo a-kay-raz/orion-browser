@@ -3,6 +3,8 @@ package app.ember.browser.ui
 import android.animation.ValueAnimator
 import android.annotation.SuppressLint
 import android.content.Context
+import app.ember.browser.R
+import app.ember.browser.data.Prefs
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.graphics.Rect
@@ -54,6 +56,8 @@ interface WalletHost {
     fun walletClose(id: Long)
     fun walletPin(id: Long)
     fun walletNew(incognito: Boolean)
+    fun walletShortcut(command: String)
+    fun walletMore(saved: Boolean, openSaved: () -> Unit)
     fun walletReorder(ids: List<Long>)
     fun walletDismissed()
     /** Every unpinned tab in [spaceId] was swiped away at once (from the gathered deck). */
@@ -77,7 +81,7 @@ interface WalletHost {
  *         past the top settle into a small pile there, like a deck. Pull down again (or Back) to stack them.
  * GATHER – hold the front card: all the others tuck in under it as one deck in the middle;
  *         swipe that deck sideways (without lifting) to close every tab. Let go and they lay out again.
- * SAVED – the bookmark button beside the bottom pill: the deck tilts back and sinks, and the
+ * SAVED – via More tab actions: the deck tilts back and sinks, and the
  *         pages saved for later are dealt out of the button as slim cards. Tap one to open it,
  *         swipe it away to forget it.
  *
@@ -90,6 +94,9 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
     private val title = TextView(ctx)
     private val subtitle = TextView(ctx)
     private val bottom = LinearLayout(ctx)
+    private val easyRow = LinearLayout(ctx)
+    private val refreshShortcuts: () -> Unit
+    private val tabCount = Kit.text(ctx, "", 13f, Palette.SOLID, Kit.BOLD)
     private val area = Area(ctx)
     private val main = Handler(Looper.getMainLooper())
 
@@ -121,10 +128,6 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     // ---- the Saved shelf
     private val stage = FrameLayout(ctx)
-    private val savedBtn = FrameLayout(ctx)
-    private val savedIcon = Kit.icon(ctx, app.ember.browser.R.drawable.ic_bookmark, Palette.INK, 19f)
-    private val savedWrap = FrameLayout(ctx)
-    private val pillWrap = FrameLayout(ctx)
     private val shelf = android.widget.ScrollView(ctx)
     private val shelfList = LinearLayout(ctx)
     private var saved: List<SavedInfo> = emptyList()
@@ -186,12 +189,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         col.addView(stage, LinearLayout.LayoutParams(-1, 0, 1f))
         addView(col, LayoutParams(-1, -1))
 
-        // bottom stack: compact Space chips above the pill (zero clutter: only "+ Space" when 1 Space exists)
-        val pillRow = LinearLayout(ctx).apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER
-            clipChildren = false; clipToPadding = false
-        }
+        // bottom stack: compact Space chips above the unified shortcut row
         bottom.orientation = LinearLayout.VERTICAL
         bottom.gravity = Gravity.CENTER_HORIZONTAL
         bottom.clipChildren = false; bottom.clipToPadding = false
@@ -203,43 +201,40 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         // (Palette.SOLID there is the navigation pill's glass tint).
         val pillBg = when (Palette.theme) { Theme.WHITE -> 0xFF111113.toInt(); Theme.GLASS -> 0xFF17171A.toInt(); else -> Palette.SOLID }
         val pillStroke = if (light) 0 else 0x2EFFFFFF
-        savedIcon.imageTintList = android.content.res.ColorStateList.valueOf(pillInk)
-        pillWrap.elevation = dp(8f)
-        pillWrap.background = GradientDrawable().apply {
-            setColor(pillBg); cornerRadius = dp(26f); setStroke(dpi(1f), pillStroke)
+        fun shell() = GradientDrawable().apply {
+            cornerRadius = dp(17f); setColor(pillBg); setStroke(dpi(1f), pillStroke)
         }
-        val pill = LinearLayout(ctx).apply {
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dpi(6f), 0, dpi(6f), 0)
-            addView(Kit.tile(ctx, app.ember.browser.R.drawable.ic_incognito, 0xFF3A2D5C.toInt(), 38f, 10f).apply {
-                contentDescription = "New incognito tab"; setOnTouchListener(squish)
-                setOnClickListener { Haptics.tap(it); host.walletNew(true) }
-            }, LinearLayout.LayoutParams(dpi(66f), dpi(38f)))
-            addView(Kit.text(ctx, "New tab", 14.5f, pillInk, Kit.FUNKY).apply {
-                gravity = Gravity.CENTER; setPadding(dpi(22f), 0, dpi(22f), 0); setOnTouchListener(squish)
-                setOnClickListener { Haptics.tap(it); host.walletNew(false) }
-            }, LinearLayout.LayoutParams(-2, -1))
-            addView(FrameLayout(ctx).apply {
-                contentDescription = "Done"; setOnTouchListener(squish)
-                addView(Kit.icon(ctx, app.ember.browser.R.drawable.ic_done_chunky, pillInk, 20f), LayoutParams(dpi(20f), dpi(20f), Gravity.CENTER))
-                setOnClickListener { Haptics.tap(it); dismiss() }
-            }, LinearLayout.LayoutParams(dpi(50f), -1))
+        val newTab = ctx.dockButton(R.drawable.ic_plus, "New tab", pillInk) { host.walletNew(false) }
+        newTab.background = shell()
+        easyRow.addView(newTab, LinearLayout.LayoutParams(dpi(54f), -1).apply { marginEnd = dpi(10f) })
+        val shortcuts = LinearLayout(ctx).apply { background = shell() }
+        fun shortcut(view: View) = shortcuts.addView(view, LinearLayout.LayoutParams(0, -1, 1f))
+        refreshShortcuts = {
+            while (shortcuts.childCount > 2) shortcuts.removeViewAt(0)
+            PillActions.walletButtons().forEachIndexed { index, id ->
+                val item = PillActions.items.getValue(id)
+                shortcuts.addView(ctx.dockButton(item.icon, item.title, pillInk) {
+                    if (id == "incognito") host.walletNew(true) else host.walletShortcut(id)
+                }, index, LinearLayout.LayoutParams(0, -1, 1f))
+            }
         }
-        pillWrap.addView(pill, LayoutParams(-2, -1))
-        pillRow.addView(pillWrap, LinearLayout.LayoutParams(-2, dpi(52f)))
-        savedWrap.elevation = dp(8f)
-        savedWrap.background = GradientDrawable().apply {
-            setColor(pillBg); cornerRadius = dp(26f); setStroke(dpi(1f), pillStroke)
+        tabCount.apply {
+            gravity = Gravity.CENTER; setTextColor(pillBg)
+            background = GradientDrawable().apply { setColor(pillInk); cornerRadius = dp(6f) }
+            importantForAccessibility = IMPORTANT_FOR_ACCESSIBILITY_NO
         }
-        savedBtn.apply {
-            contentDescription = "Saved pages"
-            addView(savedIcon, LayoutParams(dpi(19f), dpi(19f), Gravity.CENTER))
-            setOnTouchListener(squish)
-            setOnClickListener { Haptics.tap(it); if (shelfOpen) closeShelf() else openShelf() }
-        }
-        savedWrap.addView(savedBtn, LayoutParams(-1, -1))
-        pillRow.addView(savedWrap, LinearLayout.LayoutParams(dpi(52f), dpi(52f)).apply { marginStart = dpi(8f) })
-        bottom.addView(pillRow, LinearLayout.LayoutParams(-2, -2))
+        shortcut(FrameLayout(ctx).apply {
+            foreground = rippleRounded(ctx, Kit.Colors(ctx))
+            addView(tabCount, LayoutParams(dpi(26f), dpi(24f), Gravity.CENTER))
+            setOnClickListener { Haptics.tap(it); if (shelfOpen) closeShelf() else dismiss() }
+        })
+        shortcut(ctx.dockButton(R.drawable.ic_more, "More tab actions", pillInk) {
+            host.walletMore(saved.isNotEmpty() && !shelfOpen) { if (showing) openShelf() }
+        })
+        easyRow.addView(shortcuts, LinearLayout.LayoutParams(0, -1, 1f))
+        bottom.addView(easyRow, LinearLayout.LayoutParams(-1, dpi(54f)).apply {
+            marginStart = dpi(16f); marginEnd = dpi(16f)
+        })
         addView(bottom, LayoutParams(-1, -2, Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL).apply { bottomMargin = dpi(20f) })
     }
 
@@ -253,7 +248,10 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     fun setInsets(top: Int, bottomInset: Int) {
         header.setPadding(dpi(22f), dpi(16f) + top, dpi(16f), dpi(8f))
-        (bottom.layoutParams as LayoutParams).bottomMargin = dpi(20f) + bottomInset
+        (bottom.layoutParams as LayoutParams).bottomMargin = dpi(Prefs.dockGap.toFloat()) + bottomInset
+        easyRow.layoutParams.height = dpi(Prefs.dockHeight.toFloat())
+        easyRow.getChildAt(0).layoutParams.width = dpi(Prefs.dockHeight.toFloat().coerceAtLeast(48f))
+        easyRow.requestLayout()
         bottom.requestLayout()
     }
 
@@ -348,16 +346,14 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
 
     private fun updateTitles() {
         val n = cards.size
+        tabCount.text = if (n > 99) "99+" else n.toString()
+        (tabCount.parent as View).contentDescription = if (shelfOpen) "Show $n tabs" else "Return to browser, $n tabs"
         val activeSpace = spaces.firstOrNull { it.id == activeSpaceId }
         title.text = when {
             shelfOpen -> "Saved"
             spaces.size >= 2 && activeSpace != null -> activeSpace.name
             else -> "Tabs"
         }
-        // the button switches between saved pages and open tabs
-        savedIcon.setImageResource(if (shelfOpen) app.ember.browser.R.drawable.ic_tabs else app.ember.browser.R.drawable.ic_bookmark)
-        savedBtn.contentDescription = if (shelfOpen) "Open tabs" else "Saved pages"
-        savedWrap.visibility = if (saved.isEmpty() && !shelfOpen) GONE else VISIBLE
         val savedHint = if (saved.isNotEmpty()) " · ${saved.size} saved" else ""
         subtitle.text = when {
             shelfOpen -> if (saved.isEmpty()) "Nothing saved · swipe the pill down on a page" else "${saved.size} for later · tap one to open it"
@@ -573,6 +569,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         spreadAnim?.cancel(); settleAnim?.cancel(); scroller.forceFinished(true)
         showing = true; busy = false
         animate().cancel() // a dismiss still fading out must not hide this deck (its end-action is gen-guarded too)
+        refreshShortcuts()
         saved = savedPages; shelfOpen = false
         spaces = spaceChips; activeSpaceId = activeSpace
         rebuildSpaceChips()
@@ -825,6 +822,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         updateTitles()
         // the pages are dealt out of the button, one after another
         shelf.post {
+            val savedBtn = tabCount
             val b = IntArray(2); savedBtn.getLocationOnScreen(b)
             for (i in 0 until shelfList.childCount) {
                 val r = shelfList.getChildAt(i)
@@ -852,6 +850,7 @@ class Wallet(ctx: Context, private val host: WalletHost) : FrameLayout(ctx) {
         manageSpacesBtn.visibility = if (spaces.size >= 2) VISIBLE else GONE
         Haptics.tick(this)
         // the pages fly back into the button, the deck comes forward again
+        val savedBtn = tabCount
         val b = IntArray(2); savedBtn.getLocationOnScreen(b)
         val n = shelfList.childCount
         for (i in 0 until n) {

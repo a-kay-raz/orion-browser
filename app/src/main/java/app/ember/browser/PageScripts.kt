@@ -50,11 +50,9 @@ object PageScripts {
 var __emberAb=w['$AB'],__emberMedia=w['$MEDIA'],__emberScroll=w['$SCROLL'],__emberFocus=w['$FOCUS'],__emberToggleKey='$TOGGLE';
 try{delete w['$AB'];delete w['$MEDIA'];delete w['$SCROLL'];delete w['$FOCUS'];
 if(location.href.split(/[?#]/)[0]!=='file:///android_asset/home.html')delete w['$HOME']}catch(e){}
-// Names pages give downloads (<a download="…">), also for links that are never in the page (FileSaver.js).
-try{var dn=Object.create(null);Object.defineProperty(w,'${DL}n',{value:function(u){return dn[u]||''}});
-var note=function(a){if(a&&a.download&&a.href)dn[a.href]=a.download};var A=HTMLAnchorElement.prototype,ac=A.click,ad=EventTarget.prototype.dispatchEvent;
-A.click=function(){note(this);return ac.apply(this,arguments)};A.dispatchEvent=function(e){if(e&&e.type==='click')note(this);return ad.apply(this,arguments)};
-document.addEventListener('click',function(e){note(e.target&&e.target.closest&&e.target.closest('a[download]'))},true)}catch(e){}
+try{var __emberDownloadKey='$DL';
+${asset("download.js")}
+}catch(e){}
 try{
 ${asset("cosmetic.js")}
 }catch(e){}

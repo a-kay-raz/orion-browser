@@ -63,6 +63,30 @@ object Prefs {
             }
             e.commit()
         }
+        if (!p.contains("pill.v3")) {
+            val classic = !p.getBoolean("easyNavigation", true) || (!p.contains("easyNavigation") && seenVersion.isNotEmpty())
+            val history = !classic && dockSwipe == "HISTORY"
+            val horizontal = if (classic) pillGestures else dockSwipe != "OFF"
+            p.edit().putBoolean("pill.v3", true)
+                .putString("pill.buttons", if (classic) "newtab,menu" else "newtab,tabs,menu")
+                .putBoolean("pill.left", horizontal).putBoolean("pill.right", horizontal)
+                .putString("pill.leftAction", if (history) "forward" else "next")
+                .putString("pill.rightAction", if (history) "back" else "previous")
+                .putBoolean("pill.up", if (classic) pillGestures else dockUp)
+                .putBoolean("pill.fan", if (classic) pillGestures else dockUp)
+                .putBoolean("pill.down", !classic || pillGestures)
+                .putBoolean("shrinkReading", shrinkWhileReading).apply()
+        }
+        // RC1 wrote both false defaults even for a fresh install. Migrate only that
+        // paired baseline once; leave remapped swipes and legacy choices alone.
+        if (!p.contains("readingDefaults2")) {
+            val edit = p.edit().putBoolean("readingDefaults2", true)
+            if (!p.contains("pill.downAction") && !flag("down") && !shrinkWhileReading && pillGestures &&
+                !p.contains("easyNavigation")) {
+                edit.remove("pill.down").remove("shrinkReading")
+            }
+            edit.apply()
+        }
     }
 
     var searchEngine: SearchEngine
@@ -181,6 +205,33 @@ object Prefs {
         set(v) { p.edit().putBoolean("homeOnStart", v).commit() }
 
     /** The version whose "What's new" was last shown ("" = never: a fresh install skips it). */
+    // An absent key is the first launch after installing or upgrading to dual navigation.
+    fun flag(key: String, default: Boolean = true) = !::p.isInitialized || p.getBoolean("pill.$key", default)
+    fun choice(key: String, default: String) = p.getString("pill.$key", default) ?: default
+    fun setFlag(key: String, value: Boolean) = p.edit().putBoolean("pill.$key", value).apply()
+    fun setChoice(key: String, value: String) = p.edit().putString("pill.$key", value).apply()
+    fun resetPill() {
+        val edit = p.edit()
+        p.all.keys.filter { it.startsWith("pill.") && it != "pill.v3" }.forEach { edit.remove(it) }
+        edit.remove("dockHeight").remove("dockGap").remove("dockThreshold").remove("shrinkReading").apply()
+    }
+
+    var dockHeight: Int
+        get() = p.getInt("dockHeight", 42).coerceIn(38, 54)
+        set(v) = p.edit().putInt("dockHeight", v).apply()
+    var dockGap: Int
+        get() = p.getInt("dockGap", 6).coerceIn(2, 16)
+        set(v) = p.edit().putInt("dockGap", v).apply()
+    var dockSwipe: String
+        get() = p.getString("dockSwipe", "TABS") ?: "TABS"
+        set(v) = p.edit().putString("dockSwipe", v).apply()
+    var dockUp: Boolean
+        get() = p.getBoolean("dockUp", true)
+        set(v) = p.edit().putBoolean("dockUp", v).apply()
+    var dockThreshold: Int
+        get() = p.getInt("dockThreshold", 48).coerceIn(32, 72)
+        set(v) = p.edit().putInt("dockThreshold", v).apply()
+
     var seenVersion: String
         get() = p.getString("seenVersion", "") ?: ""
         set(v) = p.edit().putString("seenVersion", v).apply()
@@ -451,6 +502,16 @@ object Prefs {
             if (v == null) e.remove("pillUp") else e.putBoolean("pillUp", v)
             e.commit()
         }
+
+    /** Per-site override for making room above the island: true = always, false = never, null = auto.
+     *  Only consulted while the global [pillUp] position was never set. */
+    fun liftFor(host: String?): Boolean? = when {
+        host == null -> null
+        host in hostSet("lift") -> true
+        host in hostSet("nolift") -> false
+        else -> null
+    }
+    fun setLiftFor(host: String, v: Boolean) { toggleHost("lift", host, v); toggleHost("nolift", host, !v) }
 
     /** Text size per site, in percent (100 = the site's own). */
     fun textZoomFor(host: String?): Int = if (host == null) 100 else p.getInt("zoom_$host", 100)
