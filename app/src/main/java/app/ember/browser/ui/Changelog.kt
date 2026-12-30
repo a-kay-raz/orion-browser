@@ -19,41 +19,26 @@ object Changelog {
     private data class Entry(val icon: Int, val title: String, val desc: String)
     private data class Section(val label: String, val entries: List<Entry>)
 
-    private const val SINCE = "v1.1.1"
+    private const val SINCE = "v1.2.0"
 
     private val sections = listOf(
         Section(
-            "WHAT’S NEW",
+            "FIXES",
             listOf(
                 Entry(
-                    R.drawable.ic_palette,
-                    "Choose up to five buttons",
-                    "Drag buttons onto the pill, move them left or right, or drag them back to remove them. Even the menu is optional. Type >pill in the address bar to get back to the editor.",
+                    R.drawable.ic_pdf,
+                    "Select text in PDFs",
+                    "On Android 15 or newer, long-press any word in a PDF to select text, drag the handles, or tap All, Copy, or Share.",
                 ),
                 Entry(
                     R.drawable.ic_download,
-                    "More reliable downloads",
-                    "OSIRIS handles invoices and other files created by websites more reliably. On Android 10 or newer, it can also retry some failed downloads from GitHub and Flipkart, as well as PDFs.",
-                ),
-            ),
-        ),
-        Section(
-            "EVERYDAY BROWSING",
-            listOf(
-                Entry(
-                    R.drawable.ic_bookmark,
-                    "Swipe down to save",
-                    "A short swipe down on the pill saves the page for later. You can change what each gesture does or turn it off.",
+                    "Keep original file extensions",
+                    "Files like GitHub .md documents keep their real extension instead of saving with an extra .txt at the end.",
                 ),
                 Entry(
-                    R.drawable.ic_sparkles,
-                    "More room to read",
-                    "By default, the pill shows the page title and shrinks as you scroll down. Scroll up to bring it back. Prefer the website address? Turn off Show title instead of domain under Appearance.",
-                ),
-                Entry(
-                    R.drawable.ic_tabs,
-                    "Pick your Wallet shortcuts",
-                    "Choose up to three shortcuts for the tab switcher, such as Bookmarks, History or Downloads.",
+                    R.drawable.ic_desktop,
+                    "Desktop mode and popups",
+                    "Desktop mode stays active across link navigation, popup tabs finish initializing before handoff, and the detached + button stays centered during pill gestures.",
                 ),
             ),
         ),
@@ -84,13 +69,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "Make the pill yours", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "Polish and bug fixes", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Open Settings → Customize pill to choose the buttons and gestures you use most. Try them in the preview without leaving your page.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
+            Kit.text(act, "This update brings text selection to the built-in PDF viewer (Android 15+), keeps real file extensions on downloads, and polishes desktop mode and pill alignment.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },
