@@ -53,6 +53,8 @@ This was a static source and demo review, not a physical-device test. **Source o
 
 **1.2.0 release preparation:** Version code 32. Updated the in-app What’s new sheet and [release notes](CHANGELOG.md). Release approved after phone theme confirmation. Production packaging is blocked here by missing signing configuration. Build all three ABIs with the original signing setup, verify the signature and upgrade from 1.1.1, and confirm downloads on the signed build before publishing. No public release yet.
 
+**Post-release alignment test (`fix/plus-alignment`):** After v1.2.0 shipped, a phone screenshot showed the detached New tab button above the pill. Removed independent vertical drag and release motion from the button; the row now keeps it centered. Navtest 110/110, lint 0 errors and 120 warnings. Pending phone checks: scroll down/up repeatedly, interrupt an upward pull, switch tabs and confirm alignment at different pill heights.
+
 **Remaining priority integration:** Reconcile #1/#5/#7 in Suggestions.kt, #6/#10 in SettingsScreen.kt and shared BrowserActivity and Island changes. Test a combined build on Android before release. Counts above are per branch, not cumulative.
 
 | Rank | Improvement | Impact | Relative effort |

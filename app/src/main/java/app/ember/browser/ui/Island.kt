@@ -410,7 +410,12 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                 Haptics.long(it); PillActions.run(host, PillActions.action("plusHold")); true
             }
         }
-        addView(plus, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply { marginStart = -dpi(PILL_H) })
+        // Let the same row center the card and +, even when the pill height changes.
+        // Only animate the droplet horizontally: an interrupted pull must not leave a Y offset.
+        addView(plus, LayoutParams(dpi(PILL_H), dpi(PILL_H)).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            marginStart = -dpi(PILL_H)
+        })
         setWillNotDraw(false)
         postDelayed({ updatePlus() }, 420)  // after the window opens, so the drip is seen
         addView(brR, LayoutParams(dpi(7f), dpi(24f)).apply { marginStart = dpi(5f) })
@@ -1276,7 +1281,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             val moving = abs(card.translationX) > 0.25f ||
                 abs(card.translationY) > 0.25f ||
                 abs(plusLagX) > 0.25f ||
-                abs(plus.translationY) > 0.25f ||
                 abs(card.scaleX - 1f) > 0.003f ||
                 abs(card.scaleY - 1f) > 0.003f ||
                 jellyActive
@@ -1296,7 +1300,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             jellyBlurY = hx * dp(0.35f)
             plusLagX = if (dx > 0f) rx * 0.56f else rx * 0.42f
             plus.translationX = overPx + plusLagX
-            plus.translationY = 0f
             brL.translationX = (if (dx > 0f) rx * 0.24f else rx * 1.04f) * 0.85f
             brR.translationX = overPx + (if (dx > 0f) rx * 1.04f else rx * 0.24f) * 0.85f
             val brScale = 1f + 0.26f * hx
@@ -1319,7 +1322,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             jellyBlurY = vf * dp(2.4f)
             plusLagX = 0f
             plus.translationX = overPx
-            plus.translationY = ry * 0.28f
             invalidate()
             return
         }
@@ -1353,7 +1355,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         card.spring(Spring.SCALE_Y, 1f, 380f, 0.38f)
         card.elevation = dp(8f)
         spring(PLUS_LAG_X, 0f, 290f, 0.40f, velocity = vx * 0.12f)
-        plus.spring(Spring.TY, 0f, 290f, 0.40f, velocity = vy * 0.12f)
         brL.spring(Spring.TX, 0f, Spring.SOFT, 0.46f)
         brR.spring(Spring.TX, overPx, Spring.SOFT, 0.46f)
         brL.spring(Spring.SCALE_Y, restBrY, Spring.SOFT, 0.48f)
@@ -1527,7 +1528,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
                     card.cancelSpring(Spring.TY)
                     card.cancelSpring(Spring.SCALE_X)
                     card.cancelSpring(Spring.SCALE_Y)
-                    plus.cancelSpring(Spring.TY)
                     brL.cancelSpring(Spring.TX); brR.cancelSpring(Spring.TX)
                     brL.cancelSpring(Spring.SCALE_Y); brR.cancelSpring(Spring.SCALE_Y)
                     if (prefs.flag("stretch") && prefs.flag("motion") && android.animation.ValueAnimator.areAnimatorsEnabled()) startJelly(dragAxis, sx)
