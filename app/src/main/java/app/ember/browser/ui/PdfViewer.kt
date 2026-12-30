@@ -1,13 +1,20 @@
 package app.ember.browser.ui
 
 import android.app.Activity
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.Point
 import android.graphics.RectF
 import android.graphics.drawable.GradientDrawable
 import android.graphics.pdf.PdfRenderer
+import android.graphics.pdf.models.selection.PageSelection
+import android.graphics.pdf.models.selection.SelectionBoundary
 import android.net.Uri
 import android.os.Build
 import android.os.Handler
@@ -17,6 +24,7 @@ import android.text.Editable
 import android.text.InputType
 import android.text.TextWatcher
 import android.util.LruCache
+import android.view.GestureDetector
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.ScaleGestureDetector
@@ -39,7 +47,8 @@ import java.util.concurrent.atomic.AtomicInteger
 
 /**
  * Lightweight inline PDF viewer backed by Android's built-in [PdfRenderer] (zero extra APK bloat).
- * Pages render lazily off the UI thread, support pinch-to-zoom, and show a subtle page counter.
+ * Pages render lazily off the UI thread, support pinch-to-zoom, search and text selection on
+ * Android 15+, and show a subtle page counter.
  */
 class PdfViewer(
     act: Activity,
@@ -48,7 +57,13 @@ class PdfViewer(
     private val contentUri: Uri?,
     private val title: String,
     private val onAction: ((String) -> Unit)? = null,
+    private val onFeedback: ((String) -> Unit)? = null,
 ) : Screen(act, host) {
+
+    internal data class FittedRect(val left: Float, val top: Float, val right: Float, val bottom: Float) {
+        val width get() = right - left
+        val height get() = bottom - top
+    }
 
     companion object {
         const val MAX_RENDER_WIDTH = 1440
@@ -71,6 +86,39 @@ class PdfViewer(
             }
             return (safeW * scale).toInt().coerceAtLeast(1) to (safeH * scale).toInt().coerceAtLeast(1)
         }
+
+        /** Compute FIT_CENTER bounds for a PDF page inside a view frame. */
+        internal fun computeFittedRect(pageW: Float, pageH: Float, viewW: Float, viewH: Float): FittedRect {
+            if (pageW <= 0f || pageH <= 0f || viewW <= 0f || viewH <= 0f) {
+                return FittedRect(0f, 0f, viewW.coerceAtLeast(0f), viewH.coerceAtLeast(0f))
+            }
+            val scale = minOf(viewW / pageW, viewH / pageH)
+            val drawW = pageW * scale
+            val drawH = pageH * scale
+            val left = (viewW - drawW) * 0.5f
+            val top = (viewH - drawH) * 0.5f
+            return FittedRect(left, top, left + drawW, top + drawH)
+        }
+
+        /** Map a view-local touch point into clamped integer PDF page coordinates. */
+        internal fun clampPagePoint(x: Float, y: Float, fitted: FittedRect, pageW: Int, pageH: Int): Pair<Int, Int> {
+            val safeW = pageW.coerceAtLeast(1)
+            val safeH = pageH.coerceAtLeast(1)
+            val fw = fitted.width.coerceAtLeast(1f)
+            val fh = fitted.height.coerceAtLeast(1f)
+            val nx = ((x - fitted.left) / fw).coerceIn(0f, 1f)
+            val ny = ((y - fitted.top) / fh).coerceIn(0f, 1f)
+            return (nx * safeW).toInt().coerceIn(0, safeW) to (ny * safeH).toInt().coerceIn(0, safeH)
+        }
+
+        /** Join PdfPageTextContent chunks without duplicating trailing newlines. */
+        internal fun joinSelectedText(chunks: List<String>): String = buildString {
+            for (raw in chunks) {
+                if (raw.isEmpty()) continue
+                if (isNotEmpty() && last() != '\n' && !raw.startsWith('\n')) append('\n')
+                append(raw)
+            }
+        }.trim()
     }
 
     private val main = Handler(Looper.getMainLooper())
@@ -89,11 +137,35 @@ class PdfViewer(
         val pageH: Float,
     )
 
+    private enum class Handle { START, STOP }
+
+    private data class SelectionState(
+        val pageIndex: Int,
+        val pageW: Float,
+        val pageH: Float,
+        val startIdx: Int,
+        val stopIdx: Int,
+        val startPoint: Point?,
+        val stopPoint: Point?,
+        val rects: List<RectF>,
+        val text: String,
+    )
+
     private val searchGen = AtomicInteger(0)
     private var searchHits: List<SearchHit> = emptyList()
     private var hitsByPage: Map<Int, List<Pair<Int, SearchHit>>> = emptyMap()
     private var activeHitIdx = -1
     private val searchDebounce = Runnable { startPdfSearch(searchInput?.text?.toString().orEmpty()) }
+
+    private val selGen = AtomicInteger(0)
+    private var selection: SelectionState? = null
+    private var draggingHandle: Handle? = null
+    private var dragAnchorIdx = -1
+    private var dragAnchorPoint: Point? = null
+    private var selBusy = false
+    private var pendingDrag: (() -> Unit)? = null
+    private var selectionBar: LinearLayout? = null
+    private lateinit var gestureDetector: GestureDetector
 
     private val cache = object : LruCache<Int, Bitmap>(16 * 1024) {
         override fun sizeOf(key: Int, value: Bitmap) = value.byteCount / 1024
@@ -123,6 +195,43 @@ class PdfViewer(
         list = object : ListView(this) {
             override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
                 scaleDetector.onTouchEvent(ev)
+                if (ev.pointerCount > 1 || scaleDetector.isInProgress) {
+                    draggingHandle = null
+                }
+                if (Build.VERSION.SDK_INT >= 35 && draggingHandle != null) {
+                    parent?.requestDisallowInterceptTouchEvent(true)
+                    when (ev.actionMasked) {
+                        MotionEvent.ACTION_MOVE -> {
+                            updateDragSelection(ev.x, ev.y)
+                            return true
+                        }
+                        MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> {
+                            draggingHandle = null
+                            return true
+                        }
+                    }
+                    return true
+                }
+                if (Build.VERSION.SDK_INT >= 35 && ev.actionMasked == MotionEvent.ACTION_DOWN && ev.pointerCount == 1 && !scaleDetector.isInProgress) {
+                    val hit = hitTestSelectionHandle(ev.x, ev.y)
+                    if (hit != null) {
+                        val sel = selection!!
+                        draggingHandle = hit
+                        if (hit == Handle.START) {
+                            dragAnchorIdx = sel.stopIdx
+                            dragAnchorPoint = sel.stopPoint
+                        } else {
+                            dragAnchorIdx = sel.startIdx
+                            dragAnchorPoint = sel.startPoint
+                        }
+                        Haptics.tap(this)
+                        parent?.requestDisallowInterceptTouchEvent(true)
+                        return true
+                    }
+                }
+                if (!scaleDetector.isInProgress && ev.pointerCount == 1) {
+                    gestureDetector.onTouchEvent(ev)
+                }
                 if (scaleDetector.isInProgress || zoom > 1.02f) {
                     parent?.requestDisallowInterceptTouchEvent(true)
                 }
@@ -148,6 +257,31 @@ class PdfViewer(
             clipToPadding = false
             selector = rounded(Color.TRANSPARENT, 0f)
         }
+
+        gestureDetector = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onLongPress(e: MotionEvent) {
+                    if (scaleDetector.isInProgress || draggingHandle != null) return
+                    if (Build.VERSION.SDK_INT < 35) {
+                        onFeedback?.invoke("Text selection needs Android 15+")
+                        return
+                    }
+                    val frame = findPageFrameAt(e.x, e.y) ?: return
+                    val pageIdx = (frame.getChildAt(0) as? ImageView)?.tag as? Int ?: return
+                    Haptics.tap(frame)
+                    requestSelection(pageIdx, null, null, e.x - frame.left, e.y - frame.top, frame.width.toFloat(), frame.height.toFloat(), isDrag = false)
+                }
+
+                override fun onSingleTapConfirmed(e: MotionEvent): Boolean {
+                    if (selection != null && draggingHandle == null) {
+                        clearSelectionIfActive()
+                        return true
+                    }
+                    return false
+                }
+            },
+        )
 
         scaleDetector = ScaleGestureDetector(
             this,
@@ -187,7 +321,7 @@ class PdfViewer(
                 val img = frame.getChildAt(0) as ImageView
                 img.tag = p
                 val overlay = frame.getChildAt(1) as HighlightOverlay
-                overlay.update(hitsByPage[p], activeHitIdx)
+                overlay.update(hitsByPage[p], activeHitIdx, selection?.takeIf { it.pageIndex == p })
                 val cached = cache.get(p)
                 if (cached != null && !cached.isRecycled) {
                     img.setImageBitmap(cached)
@@ -285,6 +419,11 @@ class PdfViewer(
                     marginEnd = dpi(10f)
                 })
             }
+            selectionBar = buildSelectionBar().also {
+                root.addView(it, FrameLayout.LayoutParams(-2, dpi(44f), Gravity.TOP or Gravity.CENTER_HORIZONTAL).apply {
+                    topMargin = dpi(54f)
+                })
+            }
         }
 
         setContentView(root)
@@ -361,7 +500,39 @@ class PdfViewer(
             layoutParams = LinearLayout.LayoutParams(dpi(34f), dpi(34f))
         }
 
+    private fun buildSelectionBar(): LinearLayout {
+        val bar = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            visibility = View.GONE
+            elevation = dp(8f)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(22f)
+                setColor(c.card)
+                setStroke(dpi(1f).coerceAtLeast(1), c.line)
+            }
+            setPadding(dpi(8f), dpi(4f), dpi(6f), dpi(4f))
+        }
+        fun actionBtn(iconRes: Int, label: String, onClick: () -> Unit): LinearLayout =
+            LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dpi(10f), dpi(6f), dpi(10f), dpi(6f))
+                contentDescription = label
+                Kit.pressable(this, 0.94f)
+                addView(Kit.icon(context, iconRes, c.ink, 16f))
+                addView(Kit.text(context, label, 13f, c.ink, Kit.BOLD), LinearLayout.LayoutParams(-2, -2).apply { marginStart = dpi(6f) })
+                setOnClickListener { Haptics.tap(it); onClick() }
+            }
+        bar.addView(actionBtn(R.drawable.ic_copy, "Copy") { copySelection() })
+        bar.addView(actionBtn(R.drawable.ic_check_square, "All") { selectAllOnCurrentPage() })
+        bar.addView(actionBtn(R.drawable.ic_share, "Share") { shareSelection() })
+        bar.addView(searchIconBtn(R.drawable.ic_close, 0f, "Clear selection") { clearSelectionIfActive() })
+        return bar
+    }
+
     private fun openSearchBar() {
+        clearSelectionIfActive()
         val sb = searchBar ?: return
         sb.visibility = View.VISIBLE
         searchInput?.let { inp ->
@@ -478,12 +649,189 @@ class PdfViewer(
             val img = frame.getChildAt(0) as? ImageView ?: continue
             val pageIdx = img.tag as? Int ?: continue
             val overlay = frame.getChildAt(1) as? HighlightOverlay ?: continue
-            overlay.update(hitsByPage[pageIdx], activeHitIdx)
+            overlay.update(hitsByPage[pageIdx], activeHitIdx, selection?.takeIf { it.pageIndex == pageIdx })
         }
     }
 
-    /** Lightweight overlay drawing translucent PDF search match rects without copying page bitmaps. */
+    private fun findPageFrameAt(x: Float, y: Float): FrameLayout? {
+        for (i in 0 until list.childCount) {
+            val frame = list.getChildAt(i) as? FrameLayout ?: continue
+            if (x >= frame.left && x <= frame.right && y >= frame.top && y <= frame.bottom) return frame
+        }
+        return null
+    }
+
+    private fun findVisiblePageFrame(pageIndex: Int): FrameLayout? {
+        for (i in 0 until list.childCount) {
+            val frame = list.getChildAt(i) as? FrameLayout ?: continue
+            if ((frame.getChildAt(0) as? ImageView)?.tag == pageIndex) return frame
+        }
+        return null
+    }
+
+    private fun hitTestSelectionHandle(x: Float, y: Float): Handle? {
+        val sel = selection ?: return null
+        val frame = findVisiblePageFrame(sel.pageIndex) ?: return null
+        val overlay = frame.getChildAt(1) as? HighlightOverlay ?: return null
+        return overlay.hitTestHandle(x - frame.left, y - frame.top, dp(28f))
+    }
+
+    private fun updateDragSelection(listX: Float, listY: Float) {
+        if (Build.VERSION.SDK_INT < 35) return
+        val sel = selection ?: return
+        val frame = findVisiblePageFrame(sel.pageIndex) ?: return
+        val localX = listX - frame.left
+        // Bias slightly upward so the selected line stays visible above the user's thumb.
+        val localY = listY - frame.top - dp(12f)
+        val viewW = frame.width.toFloat()
+        val viewH = frame.height.toFloat()
+        val anchorIdx = dragAnchorIdx
+        val anchorPt = dragAnchorPoint
+        val task = { requestSelection(sel.pageIndex, anchorIdx, anchorPt, localX, localY, viewW, viewH, isDrag = true) }
+        if (selBusy) pendingDrag = task else task()
+    }
+
+    /** Shared worker call for both long-press word selection (anchorIdx == null) and handle drags. */
+    private fun requestSelection(
+        pageIndex: Int,
+        anchorIdx: Int?,
+        anchorPt: Point?,
+        localX: Float,
+        localY: Float,
+        viewW: Float,
+        viewH: Float,
+        isDrag: Boolean,
+    ) {
+        if (Build.VERSION.SDK_INT < 35) return
+        if (isDrag) selBusy = true
+        val gen = selGen.incrementAndGet()
+        io.execute {
+            val next = runCatching {
+                synchronized(renderLock) {
+                    val r = renderer ?: return@synchronized null
+                    if (closed || pageIndex < 0 || pageIndex >= r.pageCount) return@synchronized null
+                    r.openPage(pageIndex).use { p ->
+                        val pw = p.width.coerceAtLeast(1)
+                        val ph = p.height.coerceAtLeast(1)
+                        val fitted = computeFittedRect(pw.toFloat(), ph.toFloat(), viewW, viewH)
+                        val (px, py) = clampPagePoint(localX, localY, fitted, pw, ph)
+                        val moving = SelectionBoundary(Point(px, py))
+                        val start = when {
+                            !isDrag -> moving
+                            anchorIdx != null && anchorIdx >= 0 -> SelectionBoundary(anchorIdx)
+                            anchorPt != null -> SelectionBoundary(anchorPt)
+                            else -> moving
+                        }
+                        toSelectionState(pageIndex, p.selectContent(start, moving), pw.toFloat(), ph.toFloat())
+                    }
+                }
+            }.getOrNull()
+            main.post {
+                if (isDrag) selBusy = false
+                if (!closed && !act.isDestroyed && selGen.get() == gen) {
+                    if (next != null) applySelection(next)
+                    else if (!isDrag) onFeedback?.invoke("No selectable text here")
+                }
+                if (isDrag) {
+                    val queued = pendingDrag
+                    pendingDrag = null
+                    if (queued != null && draggingHandle != null && !closed && !act.isDestroyed) queued()
+                }
+            }
+        }
+    }
+
+    private fun selectAllOnCurrentPage() {
+        if (Build.VERSION.SDK_INT < 35) return
+        val pageIndex = selection?.pageIndex ?: list.firstVisiblePosition.coerceIn(0, (pageCount - 1).coerceAtLeast(0))
+        val gen = selGen.incrementAndGet()
+        io.execute {
+            val next = runCatching {
+                synchronized(renderLock) {
+                    val r = renderer ?: return@synchronized null
+                    if (closed || pageIndex < 0 || pageIndex >= r.pageCount) return@synchronized null
+                    r.openPage(pageIndex).use { p ->
+                        val pw = p.width.coerceAtLeast(1)
+                        val ph = p.height.coerceAtLeast(1)
+                        // Page.getTextContents() omits bounds; use selectContent() so highlights & handles work.
+                        val byPoints = runCatching {
+                            p.selectContent(SelectionBoundary(Point(0, 0)), SelectionBoundary(Point(pw, ph)))
+                        }.getOrNull()?.let { toSelectionState(pageIndex, it, pw.toFloat(), ph.toFloat()) }
+                        if (byPoints != null) return@synchronized byPoints
+                        val len = p.textContents.sumOf { it.text.length }
+                        if (len <= 0) return@synchronized null
+                        p.selectContent(SelectionBoundary(0), SelectionBoundary(len))
+                            ?.let { toSelectionState(pageIndex, it, pw.toFloat(), ph.toFloat()) }
+                    }
+                }
+            }.getOrNull()
+            main.post {
+                if (closed || act.isDestroyed || selGen.get() != gen) return@post
+                if (next == null) onFeedback?.invoke("No selectable text on this page")
+                else applySelection(next)
+            }
+        }
+    }
+
+    @androidx.annotation.RequiresApi(35)
+    private fun toSelectionState(pageIndex: Int, sel: PageSelection?, pageW: Float, pageH: Float): SelectionState? {
+        sel ?: return null
+        val contents = sel.selectedTextContents
+        val text = joinSelectedText(contents.map { it.text })
+        val rects = contents.flatMap { it.bounds }.filter { !it.isEmpty }
+        if (text.isEmpty() || rects.isEmpty()) return null
+        return SelectionState(
+            pageIndex = pageIndex,
+            pageW = pageW,
+            pageH = pageH,
+            startIdx = sel.start.index,
+            stopIdx = sel.stop.index,
+            startPoint = sel.start.point,
+            stopPoint = sel.stop.point,
+            rects = rects,
+            text = text,
+        )
+    }
+
+    private fun applySelection(next: SelectionState) {
+        selection = next
+        selectionBar?.visibility = View.VISIBLE
+        refreshVisibleOverlays()
+    }
+
+    /** Clears active PDF text selection if present; returns true when consumed. */
+    fun clearSelectionIfActive(): Boolean {
+        val had = selection != null || selectionBar?.visibility == View.VISIBLE
+        if (!had) return false
+        selGen.incrementAndGet()
+        pendingDrag = null
+        draggingHandle = null
+        selection = null
+        selectionBar?.visibility = View.GONE
+        refreshVisibleOverlays()
+        return true
+    }
+
+    private fun copySelection() {
+        val text = selection?.text?.takeIf { it.isNotEmpty() } ?: return
+        val cm = act.getSystemService(ClipboardManager::class.java) ?: return
+        cm.setPrimaryClip(ClipData.newPlainText("PDF text", text))
+        onFeedback?.invoke("Copied")
+        clearSelectionIfActive()
+    }
+
+    private fun shareSelection() {
+        val text = selection?.text?.takeIf { it.isNotEmpty() } ?: return
+        runCatching {
+            act.startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, text), "Share text"))
+        }.onFailure {
+            onFeedback?.invoke("Couldn't share text")
+        }
+    }
+
+    /** Lightweight overlay drawing search matches and API 35+ text selection highlights + handles. */
     private class HighlightOverlay(ctx: android.content.Context) : View(ctx) {
+        private val density = ctx.resources.displayMetrics.density
         private val normalPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x55FFD60A }
         private val activePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0x99FF9F0A.toInt() }
         private val activeStroke = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -491,30 +839,104 @@ class PdfViewer(
             style = Paint.Style.STROKE
             strokeWidth = 3f
         }
+        private val selFillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = (Palette.ACCENT and 0x00FFFFFF) or 0x55000000
+        }
+        private val handlePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Palette.ACCENT }
+        private val handleBorder = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = Color.WHITE
+            style = Paint.Style.STROKE
+            strokeWidth = 1.5f * density
+        }
         private var hits: List<Pair<Int, SearchHit>>? = null
         private var activeIdx = -1
+        private var sel: SelectionState? = null
         private val tmp = RectF()
+        private val path = Path()
+        private var startHandleCenter: Pair<Float, Float>? = null
+        private var stopHandleCenter: Pair<Float, Float>? = null
 
-        fun update(pageHits: List<Pair<Int, SearchHit>>?, active: Int) {
+        fun update(pageHits: List<Pair<Int, SearchHit>>?, active: Int, pageSelection: SelectionState? = null) {
             hits = pageHits
             activeIdx = active
+            sel = pageSelection
             invalidate()
         }
 
+        fun hitTestHandle(x: Float, y: Float, radiusPx: Float): Handle? {
+            val r2 = radiusPx * radiusPx
+            val start = startHandleCenter
+            val stop = stopHandleCenter
+            val ds = start?.let { (hx, hy) -> (x - hx) * (x - hx) + (y - hy) * (y - hy) } ?: Float.MAX_VALUE
+            val de = stop?.let { (hx, hy) -> (x - hx) * (x - hx) + (y - hy) * (y - hy) } ?: Float.MAX_VALUE
+            return when {
+                ds <= r2 && ds <= de -> Handle.START
+                de <= r2 -> Handle.STOP
+                else -> null
+            }
+        }
+
         override fun onDraw(canvas: Canvas) {
-            val list = hits ?: return
-            if (list.isEmpty() || width <= 0 || height <= 0) return
-            for ((idx, hit) in list) {
-                val sx = width.toFloat() / hit.pageW
-                val sy = height.toFloat() / hit.pageH
-                val isActive = idx == activeIdx
-                val paint = if (isActive) activePaint else normalPaint
-                for (r in hit.rects) {
-                    tmp.set(r.left * sx, r.top * sy, r.right * sx, r.bottom * sy)
-                    canvas.drawRoundRect(tmp, 4f, 4f, paint)
-                    if (isActive) canvas.drawRoundRect(tmp, 4f, 4f, activeStroke)
+            startHandleCenter = null
+            stopHandleCenter = null
+            if (width <= 0 || height <= 0) return
+
+            hits?.takeIf { it.isNotEmpty() }?.let { list ->
+                for ((idx, hit) in list) {
+                    val fitted = computeFittedRect(hit.pageW, hit.pageH, width.toFloat(), height.toFloat())
+                    val sx = fitted.width / hit.pageW
+                    val sy = fitted.height / hit.pageH
+                    val isActive = idx == activeIdx
+                    val paint = if (isActive) activePaint else normalPaint
+                    for (r in hit.rects) {
+                        tmp.set(fitted.left + r.left * sx, fitted.top + r.top * sy, fitted.left + r.right * sx, fitted.top + r.bottom * sy)
+                        canvas.drawRoundRect(tmp, 4f, 4f, paint)
+                        if (isActive) canvas.drawRoundRect(tmp, 4f, 4f, activeStroke)
+                    }
                 }
             }
+
+            sel?.let { s ->
+                if (s.rects.isEmpty()) return
+                val fitted = computeFittedRect(s.pageW, s.pageH, width.toFloat(), height.toFloat())
+                val sx = fitted.width / s.pageW
+                val sy = fitted.height / s.pageH
+                for (r in s.rects) {
+                    tmp.set(fitted.left + r.left * sx, fitted.top + r.top * sy, fitted.left + r.right * sx, fitted.top + r.bottom * sy)
+                    canvas.drawRoundRect(tmp, 3f * density, 3f * density, selFillPaint)
+                }
+                val rPx = 9f * density
+                val first = s.rects.first()
+                val last = s.rects.last()
+                val ax1 = fitted.left + first.left * sx
+                val ay1 = fitted.top + first.bottom * sy
+                val ax2 = fitted.left + last.right * sx
+                val ay2 = fitted.top + last.bottom * sy
+                startHandleCenter = drawTeardrop(canvas, ax1, ay1, rPx, isStart = true)
+                stopHandleCenter = drawTeardrop(canvas, ax2, ay2, rPx, isStart = false)
+            }
+        }
+
+        private fun drawTeardrop(canvas: Canvas, ax: Float, ay: Float, r: Float, isStart: Boolean): Pair<Float, Float> {
+            val cx = if (isStart) ax - r else ax + r
+            val cy = ay + r
+            path.reset()
+            path.addCircle(cx, cy, r, Path.Direction.CW)
+            // Corner wedge pointing cleanly to the exact text anchor corner.
+            if (isStart) {
+                path.moveTo(ax, ay)
+                path.lineTo(ax, cy)
+                path.lineTo(cx, ay)
+            } else {
+                path.moveTo(ax, ay)
+                path.lineTo(cx, ay)
+                path.lineTo(ax, cy)
+            }
+            path.close()
+            // Draw border first so fill covers internal overlap between circle and wedge.
+            canvas.drawPath(path, handleBorder)
+            canvas.drawPath(path, handlePaint)
+            return cx to cy
         }
     }
 
@@ -619,6 +1041,9 @@ class PdfViewer(
 
     override fun onDestroy() {
         closed = true
+        pendingDrag = null
+        draggingHandle = null
+        selection = null
         main.removeCallbacksAndMessages(null)
         io.shutdownNow()
         synchronized(renderLock) {

@@ -4591,7 +4591,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun buildScreen(t: Tab): app.ember.browser.ui.Screen = when {
         t.pdfFile != null || t.pdfUri != null -> app.ember.browser.ui.PdfViewer(
             this, this, t.pdfFile, t.pdfUri, t.pdfName ?: t.displayTitle,
-        ) { act -> handlePdfAction(t, act) }
+            onAction = { act -> handlePdfAction(t, act) },
+            onFeedback = { msg -> island.flash(msg) },
+        )
         t.internal == "settings" -> app.ember.browser.ui.SettingsScreen(this, this)
         t.internal == "downloads" -> app.ember.browser.ui.DownloadsScreen(this, this)
         t.internal == "bookmarks" -> app.ember.browser.ui.ListScreen(this, this, "bookmarks")
@@ -4696,7 +4698,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()
             (t?.screen as? app.ember.browser.ui.ExtStoreScreen)?.goBackIfPossible() == true -> Unit
-            (t?.screen as? app.ember.browser.ui.PdfViewer)?.closeSearchIfOpen() == true -> Unit
+            (t?.screen as? app.ember.browser.ui.PdfViewer)?.let { it.clearSelectionIfActive() || it.closeSearchIfOpen() } == true -> Unit
             (t?.screen as? app.ember.browser.ui.DownloadsScreen)?.cancelSelectIfActive() == true -> Unit
             t == null || !back(t) -> moveTaskToBack(true)
         }

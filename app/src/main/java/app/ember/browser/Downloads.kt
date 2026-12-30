@@ -88,6 +88,31 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     private fun newToken(): String = ByteArray(16).also { rnd.nextBytes(it) }.joinToString("") { "%02x".format(it) }
 
+    private fun extForMime(mime: String?): String? {
+        val map = MimeTypeMap.getSingleton()
+        return FileNames.extensionForMime(mime) { map.getExtensionFromMimeType(it) }
+    }
+
+    private fun storageMime(name: String, serverMime: String?): String {
+        val map = MimeTypeMap.getSingleton()
+        return FileNames.storageMimeFor(
+            name = name,
+            serverMime = serverMime,
+            androidMimeForExt = { map.getMimeTypeFromExtension(it) },
+            androidExtForMime = { map.getExtensionFromMimeType(it) },
+        )
+    }
+
+    private fun hasConflictingMime(name: String, serverMime: String?): Boolean {
+        val map = MimeTypeMap.getSingleton()
+        return FileNames.hasConflictingServerMime(
+            name = name,
+            serverMime = serverMime,
+            androidMimeForExt = { map.getMimeTypeFromExtension(it) },
+            androidExtForMime = { map.getExtensionFromMimeType(it) },
+        )
+    }
+
     fun start(
         web: WebView,
         url: String,
@@ -106,7 +131,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 uri.host in AttachmentTransfer.github)) {
             val disposition = contentDisposition?.takeIf { FileNames.fromDisposition(it) != null }
                 ?: uri.getQueryParameter("response-content-disposition")
-            val name = FileNames.guess(url, disposition, mime) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            val name = FileNames.guess(url, disposition, mime) { extForMime(it) }
             onWebDone?.invoke()
             ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, profileName, referer) }
             return
@@ -116,7 +141,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         val fallback = Runnable {
             if (!handled && !destroyed && !activity.isFinishing && !activity.isDestroyed) {
                 handled = true
-                val name = FileNames.guess(url, contentDisposition, mime) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+                val name = FileNames.guess(url, contentDisposition, mime) { extForMime(it) }
                 onWebDone?.invoke()
                 ui.askDownload(name) { enqueue(url, name, userAgent, mime, incognito, profileName, referer) }
             }
@@ -128,7 +153,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             if (handled || destroyed || activity.isFinishing || activity.isDestroyed) return@evaluateJavascript
             handled = true
             val pageName = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()?.takeIf { it.isNotBlank() }
-            val name = FileNames.guess(url, contentDisposition, mime, pageName) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            val name = FileNames.guess(url, contentDisposition, mime, pageName) { extForMime(it) }
             when {
                 url.startsWith("blob:") -> ui.askDownload(name, onCancel = { releaseBlob(web, url); onWebDone?.invoke() }) { fetchBlob(web, url, name, mime, onWebDone) }
                 url.startsWith("data:") -> { onWebDone?.invoke(); ui.askDownload(name) { saveDataUrl(url, name) } }
@@ -153,23 +178,34 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         runCatching {
             val dir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
             val destination = FileNames.available(name) { it in activeIds.values || File(dir, it).exists() }
-            val r = DownloadManager.Request(Uri.parse(url))
-                .setTitle(destination)
-                // the file's own type when the server only says "binary", so it opens in the right app
-                .setMimeType(MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.', "").lowercase())
-                    ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() })
-                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
-                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, destination)
+            val resolvedMime = storageMime(destination, mime)
             val cm = if (incognito) null else if (profileName != null) {
                 if (androidx.webkit.WebViewFeature.isFeatureSupported(androidx.webkit.WebViewFeature.MULTI_PROFILE)) {
                     runCatching { androidx.webkit.ProfileStore.getInstance().getProfile(profileName)?.cookieManager }.getOrNull()
                 } else null
             } else CookieManager.getInstance()
             val parsed = Uri.parse(url)
-            if (Build.VERSION.SDK_INT >= 29 && parsed.scheme == "https" && AttachmentTransfer.eligible(parsed.host, name)) {
-                val type = MimeTypeMap.getSingleton().getMimeTypeFromExtension(name.substringAfterLast('.').lowercase())
-                    ?: mime?.substringBefore(';')?.takeIf { it.isNotBlank() } ?: "application/octet-stream"
-                fallback = Retry(url, ua, type, cm)
+            // Servers like GitHub send Content-Type: text/plain for .md/.yml/.kt/etc.; DownloadManager
+            // passes that server header to MediaProvider, which appends ".txt". Save directly via
+            // MediaStore with our extension-matched MIME type so the original filename stays intact.
+            if (Build.VERSION.SDK_INT >= 29 && parsed.scheme == "https" && hasConflictingMime(destination, mime)) {
+                saveViaMediaStore(
+                    id = null,
+                    name = destination,
+                    request = Retry(url, ua, resolvedMime, cm),
+                    reason = DownloadManager.ERROR_UNKNOWN,
+                    relativePath = Environment.DIRECTORY_DOWNLOADS,
+                    startSub = "Starting",
+                )
+                return
+            }
+            val r = DownloadManager.Request(parsed)
+                .setTitle(destination)
+                .setMimeType(resolvedMime)
+                .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
+                .setDestinationInExternalPublicDir(Environment.DIRECTORY_DOWNLOADS, destination)
+            if (Build.VERSION.SDK_INT >= 29 && parsed.scheme == "https" && AttachmentTransfer.eligible(parsed.host, destination)) {
+                fallback = Retry(url, ua, resolvedMime, cm)
             }
             cm?.getCookie(url)?.let { r.addRequestHeader("Cookie", it) }
             ua?.let { r.addRequestHeader("User-Agent", it) }
@@ -282,18 +318,38 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     @androidx.annotation.RequiresApi(29)
     private fun retryAttachment(id: Long?, name: String, request: Retry, reason: Int) {
+        saveViaMediaStore(
+            id = id,
+            name = name,
+            request = request,
+            reason = reason,
+            // Keep retry output separate from the failed system row's destination.
+            relativePath = Environment.DIRECTORY_DOWNLOADS + "/OSIRIS/",
+            startSub = "Retrying in OSIRIS",
+        )
+    }
+
+    @androidx.annotation.RequiresApi(29)
+    private fun saveViaMediaStore(
+        id: Long?,
+        name: String,
+        request: Retry,
+        reason: Int,
+        relativePath: String,
+        startSub: String,
+    ) {
         val cookie = runCatching { request.cookies?.getCookie(request.url) }.getOrNull()
+        val safeMime = storageMime(name, request.mime)
         saving++
-        ui.downloadState(name, 0f, "Retrying in OSIRIS", false)
+        ui.downloadState(name, 0f, startSub, false)
         runIo {
             val resolver = activity.contentResolver
             val result = runCatching {
                 val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.MIME_TYPE, request.mime)
+                    put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.MIME_TYPE, safeMime)
                     put(MediaStore.Downloads.IS_PENDING, 1)
+                    put(MediaStore.Downloads.RELATIVE_PATH, relativePath)
                 }
-                // Keep retry output separate from the failed system row's destination.
-                values.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/OSIRIS/")
                 val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values) ?: error("No storage")
                 try {
                     var last = 0L
@@ -317,7 +373,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             uiPost {
                 saving--
                 result.onSuccess { uri ->
-                    synchronized(blobLock) { lastBlob = uri to request.mime }
+                    synchronized(blobLock) { lastBlob = uri to safeMime }
                     lastDoneName = name
                     ui.downloadState(name, 1f, "Saved to Downloads", true)
                     main.postDelayed({ if (!isActive) ui.downloadState(null, 0f, "", false) }, 4000)
@@ -369,17 +425,21 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     private var lastDoneName: String? = null
 
     private fun openDownloadedUri(uri: Uri, mime: String, name: String) {
+        val ba = activity as? BrowserActivity
         val isPdf = mime.equals("application/pdf", ignoreCase = true) || name.endsWith(".pdf", ignoreCase = true)
-        if (isPdf) {
-            val ba = activity as? BrowserActivity
-            if (ba != null) {
-                ba.openPdfUri(uri, name)
-                ui.downloadState(null, 0f, "", false)
-                return
-            }
+        if (isPdf && ba != null) {
+            ba.openPdfUri(uri, name)
+            ui.downloadState(null, 0f, "", false)
+            return
         }
+        if ((Markdown.isMarkdownMime(mime) || Markdown.isMarkdownName(name)) && ba != null) {
+            ba.openMarkdownUri(uri, name)
+            ui.downloadState(null, 0f, "", false)
+            return
+        }
+        val viewMime = if (mime == "*/*" || FileNames.isGenericMime(mime)) storageMime(name, mime) else mime
         runCatching {
-            activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, mime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
+            activity.startActivity(Intent(Intent.ACTION_VIEW).setDataAndType(uri, viewMime).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION))
         }.onFailure { ui.say("No app can open this file") }
         ui.downloadState(null, 0f, "", false)
     }
@@ -480,7 +540,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 if (size > MAX_BLOB_BYTES) return abortLocked("File exceeds 256 MB limit")
                 armTimeoutLocked()
                 return runCatching {
-                    val type = mime.substringBefore(';').ifBlank { MimeTypeMap.getSingleton().getMimeTypeFromExtension(cleanName.substringAfterLast('.', "")) ?: "application/octet-stream" }
+                    val type = storageMime(cleanName, mime)
                     if (Build.VERSION.SDK_INT >= 29) {
                         val cv = ContentValues().apply {
                             put(MediaStore.Downloads.DISPLAY_NAME, cleanName); put(MediaStore.Downloads.MIME_TYPE, type)
@@ -614,10 +674,11 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     private fun saveBytes(bytes: ByteArray, name: String, mime: String) {
         val cleanName = FileNames.clean(name) ?: "download"
+        val resolvedMime = storageMime(cleanName, mime)
         if (Build.VERSION.SDK_INT >= 29) {
             val cv = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, cleanName)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
             }
             val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: error("no storage")
             try {

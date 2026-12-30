@@ -36,4 +36,25 @@ class FileNamesTest {
         assertEquals("passwd", FileNames.clean("../../etc/passwd"))
         assertEquals("a_b_.txt", g("https://x/d", "attachment; filename=\"a:b?.txt\"", null))
     }
+    @Test fun githubMarkdownAndMismatchedMimesKeepExtension() {
+        val androidMimeForExt = mapOf("txt" to "text/plain", "zip" to "application/zip", "apk" to "application/vnd.android.package-archive", "jpeg" to "image/jpeg", "ts" to "video/mp2ts")
+        val androidExtForMime = mapOf("text/plain" to "txt", "application/zip" to "zip", "image/jpeg" to "jpg", "video/mp2ts" to "ts")
+
+        assertEquals("text/markdown", FileNames.storageMimeFor("README.md", "text/plain; charset=utf-8", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals(true, FileNames.hasConflictingServerMime("README.md", "text/plain; charset=utf-8", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals("application/octet-stream", FileNames.storageMimeFor("workflow.yml", "text/plain", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals("application/octet-stream", FileNames.storageMimeFor("notes.customext", "text/plain", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals("application/octet-stream", FileNames.storageMimeFor("index.ts", "text/plain", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals("application/vnd.android.package-archive", FileNames.storageMimeFor("app.apk", "application/zip", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals(true, FileNames.hasConflictingServerMime("app.apk", "application/zip", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals(false, FileNames.hasConflictingServerMime("app.apk", "application/octet-stream", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals(false, FileNames.hasConflictingServerMime("photo.jpeg", "image/jpeg", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals(false, FileNames.hasConflictingServerMime("notes.txt", "text/plain", androidMimeForExt::get, androidExtForMime::get))
+        assertEquals("md", FileNames.extensionForMime("text/markdown; charset=utf-8") { "markdown" })
+        assertEquals("README.md", FileNames.guess("https://x/README", null, "text/markdown") { "markdown" })
+        assertEquals(
+            "application/octet-stream",
+            FileNames.storageMimeFor("README.md", "text/plain", { null }, { if (it == "text/markdown") "markdown" else null }),
+        )
+    }
 }
