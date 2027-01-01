@@ -389,7 +389,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
         }
         app.ember.browser.ext.Extensions.onAutoUpdated = { extId -> onExtensionsChanged(extId, fromSettings = false) }
-        app.ember.browser.ext.Extensions.onActionStateChanged = { runOnUiThread { refreshPinnedToolbar() } }
+        app.ember.browser.ext.Extensions.onActionStateChanged = { refreshPinnedToolbarCoalesced() }
         app.ember.browser.ext.Extensions.onWxOpenExtPage = { ext, path ->
             runOnUiThread {
                 val open = Runnable { openExtPopup(ext, path) }
@@ -776,6 +776,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         app.ember.browser.ext.Extensions.onWxTabCreate = null
         app.ember.browser.ext.Extensions.onWxOpenExtPage = null
         app.ember.browser.ext.Extensions.onActionStateChanged = null
+        main.removeCallbacks(pinRefreshLater); pinRefreshPosted = false
         app.ember.browser.ext.Extensions.onWxExecuteInTab = null
         app.ember.browser.ext.Extensions.onWxEvalInTab = null
         app.ember.browser.ext.Extensions.onWxTabAction = null
@@ -1834,6 +1835,22 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 app.ember.browser.ext.Extensions.running(ext) &&
                 (!incog || ext.row.incognito)
         }
+    }
+
+    // Badge ticks arrive per blocked request while a feed loads under the
+    // scroll; refreshing the toolbar for each one put extension-list, icon
+    // stat and pin-row work on the main thread in the middle of the scroll.
+    // Coalesce to one trailing refresh — the count still lands, 200ms late.
+    private var pinRefreshPosted = false
+    private val pinRefreshLater = Runnable {
+        pinRefreshPosted = false
+        refreshPinnedToolbar()
+    }
+
+    private fun refreshPinnedToolbarCoalesced() {
+        if (pinRefreshPosted) return
+        pinRefreshPosted = true
+        main.postDelayed(pinRefreshLater, 200L)
     }
 
     private fun refreshPinnedToolbar() {

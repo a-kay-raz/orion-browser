@@ -97,9 +97,17 @@ object WebExtBgHost {
         }
     }
 
-    /** Reset the 5-minute idle sleep timer for [extId]. */
+    private val lastTouchAt = ConcurrentHashMap<String, Long>()
+
+    /** Reset the 5-minute idle sleep timer for [extId]. Throttled: every
+     *  webRequest stage evaluation used to post a timer reset to the main
+     *  thread, so a feed loading under the scroll queued dozens of them. */
     fun touch(extId: String) {
         val entry = hosts[extId] ?: return
+        if (entry.persistent) return
+        val now = System.currentTimeMillis()
+        if (now - (lastTouchAt[extId] ?: 0L) < 60_000L) return
+        lastTouchAt[extId] = now
         main.post { scheduleIdle(entry) }
     }
 

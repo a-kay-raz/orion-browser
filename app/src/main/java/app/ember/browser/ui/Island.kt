@@ -199,10 +199,15 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
 
         fun applySize() {
             val lp = layoutParams ?: return
-            lp.width = curW.toInt(); lp.height = curH.toInt()
-            bg.cornerRadius = if (face == Face.ACTIONS || face == Face.SHIELD) min(dp(28f), curH / 2)
+            val radius = if (face == Face.ACTIONS || face == Face.SHIELD) min(dp(28f), curH / 2)
                 else if (face.big) min(dp(Kit.R_GROUP), curH / 2)
                 else if (face == Face.IDLE && !prefs.flag("capsule", false)) min(dp(18f), curH / 2) else curH / 2
+            // The spring tail moves sub-pixel amounts for many frames;
+            // assigning layoutParams then forced a full root measure/layout
+            // (WebView included) on every one of those frames, mid-scroll.
+            if (lp.width == curW.toInt() && lp.height == curH.toInt() && bg.cornerRadius == radius) return
+            lp.width = curW.toInt(); lp.height = curH.toInt()
+            bg.cornerRadius = radius
             invalidateOutline()  // the clip must follow the new radius, not the old face's
             idleFill.radius = bg.cornerRadius; miniFill.radius = bg.cornerRadius; dlFill.radius = bg.cornerRadius
             layoutParams = lp
@@ -406,10 +411,34 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
     private fun pinWidth() = if (pinItems.isEmpty()) 0f else pinVisibleCount() * dp(PILL_H + 6f)
 
     /** Host pushes the pinned list (already filtered: running + incognito-allowed).
-     *  Rebuilds only when something actually changed — no flicker on refresh. */
+     *  A badge-only change (uBlock's blocked count ticking up as a feed loads
+     *  under the scroll) updates the existing badge in place: rebuilding the
+     *  pin row and restarting the pill resize spring on every badge tick was
+     *  main-thread layout work in the middle of the scroll, in every theme.
+     *  Only a structural change (which pins, icon, enabled) rebuilds. */
     fun setPinnedExts(items: List<PinnedExtItem>) {
-        val sig = items.joinToString("|") { "${it.id}:${it.badge}:${it.badgeColor}:${it.enabled}:${it.icon?.hashCode()}" }
-        if (sig == pinSig) { updatePinRow(); return }
+        val sig = items.joinToString("|") { "${it.id}:${it.enabled}:${it.icon?.hashCode()}" }
+        if (sig == pinSig && pinButtons.size == pinVisibleCountOf(items)) {
+            pinItems = items
+            for ((i, item) in items.take(3).withIndex()) {
+                val b = pinButtons[i]
+                b.contentDescription = item.title
+                val img = b.getChildAt(1)
+                val badge = b.getChildAt(2) as? TextView ?: continue
+                val show = item.badge.isNotBlank()
+                img.translationX = if (show) -dp(2.5f) else 0f
+                img.translationY = if (show) dp(2.5f) else 0f
+                if (show) {
+                    val text = item.badge.take(4)
+                    if (badge.text.toString() != text) badge.text = text
+                    (badge.background as? GradientDrawable)?.setColor(
+                        if (item.badgeColor != 0) item.badgeColor else 0xFFE5534B.toInt())
+                    if (badge.visibility != VISIBLE) badge.visibility = VISIBLE
+                } else if (badge.visibility != GONE) badge.visibility = GONE
+            }
+            updatePinRow()
+            return
+        }
         pinSig = sig; pinItems = items
         pinRow.removeAllViews(); pinButtons.clear(); pinBackdrops.clear()
         for (item in items.take(3)) pinRow.addView(pinButton(item))
@@ -418,6 +447,9 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         if (!face.big) resize()
         scheduleBackdrop(60)
     }
+
+    private fun pinVisibleCountOf(items: List<PinnedExtItem>) =
+        minOf(3, items.size) + if (items.size > 3) 1 else 0
 
     private fun pinButton(item: PinnedExtItem): FrameLayout {
         val b = FrameLayout(context)
@@ -440,23 +472,24 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         // with a badge it also steps down-start, clear of the counting pill.
         if (item.badge.isNotBlank()) { img.translationX = -dp(2.5f); img.translationY = dp(2.5f) }
         b.addView(img, FrameLayout.LayoutParams(dpi(16f), dpi(16f), Gravity.CENTER))
-        if (item.badge.isNotBlank()) {
-            val badge = TextView(context).apply {
-                text = item.badge.take(4); textSize = 8f; gravity = Gravity.CENTER
-                typeface = Kit.BOLD; includeFontPadding = false; setSingleLine()
-                setTextColor(Color.WHITE)
-                background = GradientDrawable().apply {
-                    cornerRadius = dp(6f)
-                    setColor(if (item.badgeColor != 0) item.badgeColor else 0xFFE5534B.toInt())
-                    setStroke(dpi(1f).coerceAtLeast(1), Palette.SOLID)
-                }
-                setPadding(dpi(2.5f), dpi(0.5f), dpi(2.5f), dpi(0.5f))
-                minWidth = dpi(13f)
+        // Always present (GONE while blank) so a badge tick updates this
+        // view in place instead of rebuilding the whole pin row.
+        val badge = TextView(context).apply {
+            text = item.badge.take(4); textSize = 8f; gravity = Gravity.CENTER
+            typeface = Kit.BOLD; includeFontPadding = false; setSingleLine()
+            setTextColor(Color.WHITE)
+            background = GradientDrawable().apply {
+                cornerRadius = dp(6f)
+                setColor(if (item.badgeColor != 0) item.badgeColor else 0xFFE5534B.toInt())
+                setStroke(dpi(1f).coerceAtLeast(1), Palette.SOLID)
             }
-            b.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
-                topMargin = dpi(2f); marginEnd = dpi(2f)
-            })
+            setPadding(dpi(2.5f), dpi(0.5f), dpi(2.5f), dpi(0.5f))
+            minWidth = dpi(13f)
+            visibility = if (item.badge.isNotBlank()) VISIBLE else GONE
         }
+        b.addView(badge, FrameLayout.LayoutParams(-2, -2, Gravity.TOP or Gravity.END).apply {
+            topMargin = dpi(2f); marginEnd = dpi(2f)
+        })
         b.contentDescription = item.title
         b.alpha = if (item.enabled) 1f else 0.35f
         b.setOnTouchListener(pressSpring)

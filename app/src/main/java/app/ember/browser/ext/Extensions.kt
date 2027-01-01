@@ -814,7 +814,12 @@ object Extensions {
 
     private fun recordDnrMatch(extId: String, ruleId: Int, rulesetId: String, tabId: Long) {
         val ext = byId[extId] ?: return
-        if (tabId > 0L) dnrBadgeCounts.merge(extId to tabId, 1, Int::plus)
+        if (tabId > 0L) {
+            dnrBadgeCounts.merge(extId to tabId, 1, Int::plus)
+            // The pinned badge count only refreshed on the next action-state
+            // change; the host coalesces this, so it stays cheap per match.
+            if (extId in dnrBadgeEnabled) onActionStateChanged?.invoke()
+        }
         val perms = ext.webExt?.permissions.orEmpty()
         if ("declarativeNetRequestFeedback" !in perms) return
         // onRuleMatchedDebug: only delivered/woken for a known listener
@@ -1707,12 +1712,32 @@ object Extensions {
         WebExtBgHost.restart(ext)
     }
 
+    // Observing stages (onSendHeaders/onCompleted/onErrorOccurred) are
+    // fire-and-forget, but each one used to be its own evaluateJavascript
+    // posted to the main thread plus a slot in the background's JS queue
+    // ahead of the next request's blocking stages. A feed loading under
+    // the scroll fires two per resource. Batch them per extension into
+    // one evaluation every 100ms; order and payloads are unchanged.
+    private val wxAsyncQueue = ConcurrentHashMap<String, ArrayDeque<String>>()
+    private val wxAsyncPosted = ConcurrentHashMap.newKeySet<String>()
+
     private fun evalWebRequestAsync(ext: LoadedExt, stage: String, details: JSONObject) {
-        val js = "__osirisWebRequest(${JSONObject.quote(stage)}, ${JSONObject.quote(details.toString())})"
-        if (!WebExtBgHost.evaluate(ext.row.id, js) { }) {
-            WebExtBgHost.ensureStarted(ext)
-            main.postDelayed({ WebExtBgHost.evaluate(ext.row.id, js) { } }, 600L)
-        }
+        val call = "__osirisWebRequest(${JSONObject.quote(stage)}, ${JSONObject.quote(details.toString())})"
+        val q = wxAsyncQueue.getOrPut(ext.row.id) { ArrayDeque() }
+        synchronized(q) { q.addLast(call) }
+        if (!wxAsyncPosted.add(ext.row.id)) return
+        main.postDelayed({
+            wxAsyncPosted.remove(ext.row.id)
+            val batch = synchronized(q) {
+                val out = q.toList(); q.clear(); out
+            }
+            if (batch.isEmpty()) return@postDelayed
+            val js = batch.joinToString(";")
+            if (!WebExtBgHost.evaluate(ext.row.id, js) { }) {
+                WebExtBgHost.ensureStarted(ext)
+                main.postDelayed({ WebExtBgHost.evaluate(ext.row.id, js) { } }, 600L)
+            }
+        }, 100L)
     }
 
     /**
