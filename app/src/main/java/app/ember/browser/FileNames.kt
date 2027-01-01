@@ -9,13 +9,75 @@ import java.net.URLDecoder
  */
 object FileNames {
     private val GENERIC = setOf("application/octet-stream", "binary/octet-stream", "application/force-download", "application/download", "application/x-download", "")
+    private val EXT_RE = Regex("^[a-z0-9]{1,12}$")
+
+    fun normalizeMime(mime: String?): String? =
+        mime?.substringBefore(';')?.trim()?.lowercase()?.takeIf { it.isNotEmpty() }
+
+    fun extensionOf(name: String): String? {
+        val dot = name.lastIndexOf('.')
+        if (dot <= 0 || dot == name.length - 1) return null
+        return name.substring(dot + 1).lowercase().takeIf { EXT_RE.matches(it) }
+    }
+
+    fun isGenericMime(mime: String?): Boolean {
+        val m = normalizeMime(mime) ?: return true
+        return m in GENERIC
+    }
+
+    fun extensionForMime(mime: String?, androidExtForMime: (String) -> String? = { null }): String? {
+        val m = normalizeMime(mime) ?: return null
+        if (m in GENERIC) return null
+        if (m == "text/markdown" || m == "text/x-markdown") return "md"
+        return androidExtForMime(m)?.lowercase()?.takeIf { it.isNotEmpty() }
+    }
+
+    /**
+     * Picks a MIME type for DownloadManager / MediaStore that will not make Android append a
+     * second extension (e.g. GitHub's README.md served as text/plain becoming README.md.txt).
+     */
+    fun storageMimeFor(
+        name: String,
+        serverMime: String?,
+        androidMimeForExt: (String) -> String? = { null },
+        androidExtForMime: (String) -> String? = { null },
+    ): String {
+        val sMime = normalizeMime(serverMime)
+        val ext = extensionOf(name) ?: return sMime ?: "application/octet-stream"
+        // Android's MimeTypeMap maps .ts to video/mp2ts; avoid mislabelling TypeScript source.
+        if (ext == "ts" && sMime?.startsWith("text/") == true) return "application/octet-stream"
+        androidMimeForExt(ext)?.lowercase()?.takeIf { it.isNotEmpty() }?.let { return it }
+        if (ext == "md" || ext == "markdown") {
+            val rev = androidExtForMime("text/markdown")?.lowercase()
+            if (rev == null || rev == ext) return "text/markdown"
+        }
+        return "application/octet-stream"
+    }
+
+    /**
+     * True when the server's MIME type disagrees with [name]'s extension in a way that causes
+     * Android's DownloadProvider / MediaProvider to append another extension (like ".md.txt").
+     */
+    fun hasConflictingServerMime(
+        name: String,
+        serverMime: String?,
+        androidMimeForExt: (String) -> String? = { null },
+        androidExtForMime: (String) -> String? = { null },
+    ): Boolean {
+        val ext = extensionOf(name) ?: return false
+        val sMime = normalizeMime(serverMime) ?: return false
+        if (sMime in GENERIC) return false
+        if (androidMimeForExt(ext)?.lowercase() == sMime) return false
+        val serverExt = androidExtForMime(sMime)?.lowercase() ?: return false
+        return serverExt != ext
+    }
 
     /** [pageName]: the page's `<a download="…">`; [extFor]: mime type → extension (MimeTypeMap on Android). */
     fun guess(url: String, disposition: String?, mime: String?, pageName: String? = null, extFor: (String) -> String? = { null }): String {
-        val m = mime?.substringBefore(';')?.trim()?.lowercase() ?: ""
+        val m = normalizeMime(mime) ?: ""
         var name = clean(pageName) ?: clean(fromDisposition(disposition)) ?: clean(fromUrl(url)) ?: "download"
         // Only add an extension when there is none; never replace one (that's the .bin bug).
-        if (!name.contains('.') && m !in GENERIC) extFor(m)?.let { name += ".$it" }
+        if (!name.contains('.') && m !in GENERIC) extensionForMime(m, extFor)?.let { name += ".$it" }
         return name
     }
 

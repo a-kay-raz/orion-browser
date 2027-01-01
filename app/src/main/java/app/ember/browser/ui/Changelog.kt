@@ -11,98 +11,39 @@ import android.widget.LinearLayout
 import app.ember.browser.R
 
 /**
- * Rich "What's new" changelog sheet shown once after an app update and reachable anytime by
- * tapping the version label at the bottom of Settings.
+ * Rich "What's new" changelog sheet shown once after an app update and reachable anytime from
+ * Settings → Updates (or by tapping the version label at the bottom of Settings).
  */
 object Changelog {
     private data class Entry(val icon: Int, val title: String, val desc: String)
     private data class Section(val label: String, val entries: List<Entry>)
 
-    private const val SINCE = "v1.1.1"
+    private const val SINCE = "v1.2.0"
 
     private val sections = listOf(
         Section(
-            "WHAT’S NEW",
+            "FIXES",
             listOf(
                 Entry(
-                    R.drawable.ic_palette,
-                    "Choose up to five buttons",
-                    "Drag buttons onto the pill, move them left or right, or drag them back to remove them. Even the menu is optional. Type >pill in the address bar to get back to the editor.",
+                    R.drawable.ic_pdf,
+                    "Select text in PDFs",
+                    "On Android 15 or newer, long-press any word in a PDF to select text, drag the handles, or tap All, Copy, or Share.",
                 ),
                 Entry(
                     R.drawable.ic_download,
-                    "More reliable downloads",
-                    "ORION handles invoices and other files created by websites more reliably. On Android 10 or newer, it can also retry some failed downloads from GitHub and Flipkart, as well as PDFs.",
-                ),
-            ),
-        ),
-        Section(
-            "EVERYDAY BROWSING",
-            listOf(
-                Entry(
-                    R.drawable.ic_bookmark,
-                    "Swipe down to save",
-                    "A short swipe down on the pill saves the page for later. You can change what each gesture does or turn it off.",
+                    "Keep original file extensions",
+                    "Files like GitHub .md documents keep their real extension instead of saving with an extra .txt at the end.",
                 ),
                 Entry(
-                    R.drawable.ic_sparkles,
-                    "More room to read",
-                    "By default, the pill shows the page title and shrinks as you scroll down. Scroll up to bring it back. Prefer the website address? Turn off Show title instead of domain under Appearance.",
-                ),
-                Entry(
-                    R.drawable.ic_tabs,
-                    "Pick your Wallet shortcuts",
-                    "Choose up to three shortcuts for the tab switcher, such as Bookmarks, History or Downloads.",
-                ),
-                Entry(
-                    R.drawable.ic_phone,
-                    "Client Hints, PiP & viewport fixes",
-                    "Stripped WebView from spoofed Sec-CH-UA brands, fixed half-cropped PiP framing, kept wide viewport enabled for mobile presets when Desktop site is off, prevented paused tabs from stealing active media notifications, and stripped tracking params on inline Copy.",
-                ),
-                Entry(
-                    R.drawable.ic_lift_up,
-                    "Lift page above pill toggle",
-                    "Added a global Lift page above pill switch in Settings that applies live while still respecting the pill position you set in the menu.",
-                ),
-                Entry(
-                    R.drawable.ic_phone,
-                    "Sticky desktop mode & live Dark pages",
-                    "Independent User Client vs. desktop viewport, canonical siteKey across subdomains (isolating *.vercel.app etc.), desktop mode inherited on new windows, and live Dark pages toggling.",
-                ),
-            ),
-        ),
-        Section(
-            "SECURITY & STABILITY",
-            listOf(
-                Entry(
-                    R.drawable.ic_extensions,
-                    "Safer extension & userscript runtime",
-                    "Userscripts (.user.js), userstyles (.user.css), and WebExtensions stay available behind the Enable extensions switch, plus null-prototype RPC payloads and strict JSON storage validation.",
-                ),
-                Entry(
-                    R.drawable.ic_settings,
-                    "Reliability & multi-activity fixes",
-                    "Adblock 0L rebuild guard, owner-scoped PWA media controls, safe Downloads cleanup, resilient Spaces JSON, and multi-touch pill guards.",
-                ),
-            ),
-        ),
-        Section(
-            "ADBLOCK & FIXES",
-            listOf(
-                Entry(
-                    R.drawable.ic_shield,
-                    "uBO scriptlet compatibility",
-                    "Defined an isolated scriptletGlobals wrapper in cosmetic.js, activating dozens more uBO scriptlets and fixing scroll-lock issues on sites like uswitch.com.",
+                    R.drawable.ic_desktop,
+                    "Desktop mode and popups",
+                    "Desktop mode stays active across link navigation, popup tabs finish initializing before handoff, and the detached + button stays centered during pill gestures.",
                 ),
             ),
         ),
     )
 
-    fun show(
-        act: Activity,
-        version: String = runCatching { act.packageManager.getPackageInfo(act.packageName, 0).versionName }.getOrNull() ?: "?",
-        onClose: () -> Unit = {},
-    ) {
+    fun show(act: Activity, version: String = runCatching { act.packageManager.getPackageInfo(act.packageName, 0).versionName }.getOrNull() ?: "?", onClose: () -> Unit = {}) {
         val col = Kit.Colors(act)
         val sky = Kit.sky()
         val s = Sheet(act, "What's new", "ORION $version · changes since $SINCE")
@@ -127,13 +68,13 @@ object Changelog {
         if (Kit.luminance(sky[1]) > 0.65) verPill.setTextColor(0xFF111113.toInt())
         badges.addView(verPill)
         badges.addView(
-            Kit.text(act, "Make the pill yours", 12f, col.soft, Kit.MEDIUM).apply {
+            Kit.text(act, "Polish and bug fixes", 12f, col.soft, Kit.MEDIUM).apply {
                 setPadding(act.dp(10f).toInt(), 0, 0, 0)
             },
         )
         hero.addView(badges)
         hero.addView(
-            Kit.text(act, "Open Settings → Customize pill to choose the buttons and gestures you use most. Try them in the preview without leaving your page.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
+            Kit.text(act, "This update brings text selection to the built-in PDF viewer (Android 15+), keeps real file extensions on downloads, and polishes desktop mode and pill alignment.", 13.5f, col.ink, Kit.MEDIUM, lines = 4).apply {
                 setLineSpacing(act.dp(2f), 1f)
             },
             LinearLayout.LayoutParams(-1, -2).apply { topMargin = act.dp(9f).toInt() },

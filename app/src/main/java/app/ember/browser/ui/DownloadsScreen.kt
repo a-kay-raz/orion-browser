@@ -768,8 +768,17 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
                 return
             }
         }
+        val mimeMap = android.webkit.MimeTypeMap.getSingleton()
+        val viewMime = if (i.mime == "*/*" || app.ember.browser.FileNames.isGenericMime(i.mime)) {
+            app.ember.browser.FileNames.storageMimeFor(
+                i.name,
+                i.mime,
+                androidMimeForExt = { mimeMap.getMimeTypeFromExtension(it) },
+                androidExtForMime = { mimeMap.getExtensionFromMimeType(it) },
+            )
+        } else i.mime
         // APK install permission, chooser, grant flags and failure reasons live in one place
-        app.ember.browser.Downloads.openFile(act, i.uri, i.name, i.mime) { toast(it) }
+        app.ember.browser.Downloads.openFile(act, i.uri, i.name, viewMime) { toast(it) }
     }
 
     private fun retry(i: Item) {
@@ -779,10 +788,17 @@ class DownloadsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             toast("Allow storage access, then try again"); return
         }
         val clean = app.ember.browser.FileNames.clean(i.name) ?: "download"
+        val mimeMap = android.webkit.MimeTypeMap.getSingleton()
+        val resolvedMime = app.ember.browser.FileNames.storageMimeFor(
+            clean,
+            i.mime.takeIf { it.isNotBlank() && it != "*/*" },
+            androidMimeForExt = { mimeMap.getMimeTypeFromExtension(it) },
+            androidExtForMime = { mimeMap.getExtensionFromMimeType(it) },
+        )
         runCatching {
             val r = DownloadManager.Request(Uri.parse(url))
                 .setTitle(clean)
-                .setMimeType(i.mime.takeIf { it.isNotBlank() && it != "*/*" })
+                .setMimeType(resolvedMime)
                 .setNotificationVisibility(DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED)
                 .setDestinationInExternalPublicDir(android.os.Environment.DIRECTORY_DOWNLOADS, clean)
             dm.enqueue(r)

@@ -595,7 +595,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 t.webView?.let { w ->
                     w.onResume()
                     w.invalidate()
-                    if (w.url.isNullOrBlank() && t.url.isNotBlank()) load(t, t.url)
+                    if (w.url.isNullOrBlank() && t.url.isNotBlank()) load(t, t.url, followingLink = true)
                 }
             }
         }
@@ -1760,7 +1760,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             "client" -> t?.let { tab ->
                 val curUrl = tab.webView?.url ?: tab.url
                 UserClient.openPickerSheet(this, tab.host) { _, chosen ->
-                    val wantDesktop = Prefs.isDesktopFor(tab.host)
+                    val wantDesktop = tab.desktop || Prefs.isDesktopFor(tab.host)
                     applyDesktop(tab, wantDesktop, tab.host)
                     val targetUrl = if (wantDesktop) desktopUrlFor(curUrl) else curUrl
                     if (targetUrl != curUrl) tab.webView?.loadUrl(targetUrl) else tab.webView?.reload()
@@ -2282,10 +2282,13 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         spaceId: String = parent?.spaceId ?: activeSpaceId,
         lazy: Boolean = false,
         scriptOpened: Boolean = false,
+        linkDesktop: Boolean = parent?.desktop == true,
     ): Tab {
         val resolvedSpace = Spaces.resolveSpaceId(spaceId, spaces)
         val t = Tab(TabIds.next(), url, incognito = incognito, parentId = parent?.id, spaceId = resolvedSpace)
         t.scriptOpened = scriptOpened
+        // Set this before select/ensureWebView, including for an initially blank popup.
+        t.desktop = linkDesktop && url != HOME_URL
         // a link opened in a new tab still grows from the page it was on
         t.trail = parent?.webView?.url?.takeIf { it.startsWith("http") && url.startsWith("http") }
         val idx = parent?.let { tabs.indexOf(it) }?.takeIf { it >= 0 }
@@ -2714,7 +2717,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             if (t.incognito && !WebViewFeature.isFeatureSupported(WebViewFeature.MULTI_PROFILE)) cacheMode = WebSettings.LOAD_NO_CACHE
         }
-        applyDesktop(t, t.desktop)
         // Passkeys / security keys (WebAuthn) through Android's Credential Manager, as a browser.
         // Only when Android granted us the origin permission: without it WebView crashes the app
         // (SecurityException from Credential Manager) the moment a site asks for a passkey.
@@ -2794,12 +2796,15 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         applyCookiePolicy(w, t.incognito, t.host, profileName)
         w.setBackgroundColor(if (Prefs.darkPages && t.url.startsWith("http")) Color.BLACK else webBackgroundColor(t.url, t.incognito))
         t.webView = w
+        // A popup may issue its first request via WebViewTransport without calling load().
+        // Apply the client only after attaching the WebView, before restore or handoff.
+        applyDesktop(t, t.desktop || Prefs.isDesktopFor(t.host))
         val saved = t.saved
         t.saved = null
         if (loadUrl) {
             // A tab that was put to sleep comes back with its history (and scroll position).
             val restored = saved != null && runCatching { w.restoreState(saved) }.getOrNull() != null && !w.url.isNullOrBlank()
-            if (!restored) load(t, t.url)
+            if (!restored) load(t, t.url, followingLink = true)
             // waking a tab up isn't a new visit path: keep the page's place in the history tree
             t.fresh = false; t.jump = true
         }
@@ -3163,7 +3168,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun webBackgroundColor(url: String?, incognito: Boolean, committed: Boolean = false): Int =
         WebViewSetup.webBackgroundColor(this, url, incognito, committed)
 
-    private fun load(t: Tab, url: String) {
+    private fun load(t: Tab, url: String, followingLink: Boolean = false) {
         if (url.startsWith(ORION_SCHEME)) { t.url = url; t.title = INTERNAL_PAGES[t.internal] ?: ""; if (t === current) showScreen(t); if (!t.incognito && t in tabs) saveTabs(); return }
         if (t.internal == "settings") main.post { refreshFromSettings() }
         // an Orion page turning into a website: its screen makes way for a WebView
@@ -3173,7 +3178,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val u = upgrade(t, url)
         w.setBackgroundColor(webBackgroundColor(u, t.incognito))
         val h = Uri.parse(u).host
-        applyDesktop(t, Prefs.isDesktopFor(h), h)
+        applyDesktop(t, DesktopNavigation.useDesktop(Prefs.isDesktopFor(h), t.desktop, followingLink && u != HOME_URL), h)
         w.settings.textZoom = Prefs.textZoomFor(h)
         // a fresh address starts at the top; reloading the restored address keeps its scroll
         if (url != t.url) t.pendingScroll = 0
@@ -3223,7 +3228,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val cur = current
         tabs.forEach { tab ->
             if (tab.host == null || Prefs.userClientFor(tab.host) == null) {
-                val wantDesktop = Prefs.isDesktopFor(tab.host)
+                val wantDesktop = tab.desktop || Prefs.isDesktopFor(tab.host)
                 val r = resolveClient(tab.host, wantDesktop)
                 val changed = tab.webView?.settings?.userAgentString != r.userAgent
                 applyDesktop(tab, wantDesktop)
@@ -4410,7 +4415,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                         return true
                     }
                     val dstHost = uri.host
-                    val wantDesktop = Prefs.isDesktopFor(dstHost)
+                    val wantDesktop = DesktopNavigation.useDesktop(Prefs.isDesktopFor(dstHost), t.desktop, followingLink = true)
                     val resolved = resolveClient(dstHost, wantDesktop)
                     if (resolved.userAgent != view.settings.userAgentString || resolved.desktopViewport != t.desktop) {
                         val nextUrl = uri.toString()
@@ -4802,9 +4807,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (!hitUrl.isNullOrBlank() && (hitUrl.startsWith("https://") || hitUrl.startsWith("http://"))) {
                 nt.expectedPopupUrl = hitUrl
             }
-            // Inherit desktop identity before WebView creation so target=_blank sends the desktop UA on its first request.
-            nt.desktop = t.desktop
-            ensureWebView(nt, loadUrl = false)
             select(nt)
             (resultMsg.obj as WebView.WebViewTransport).webView = nt.webView
             resultMsg.sendToTarget()
@@ -5495,6 +5497,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (peek != null) return
         island.rest()
         val pt = Tab(TabIds.next(), url, incognito = parent.incognito, parentId = parent.id, spaceId = parent.spaceId)
+        pt.desktop = parent.desktop
         pt.trail = parent.webView?.url?.takeIf { it.startsWith("http") }
         val w = ensureWebView(pt, loadUrl = true)
         pt.fresh = false; pt.jump = false
@@ -5505,7 +5508,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val chips = ArrayList<Triple<Int, String, () -> Unit>>()
         chips += Triple(R.drawable.ic_copy, "Copy") { copy(now()) }
         chips += Triple(R.drawable.ic_share, "Share") { share(now(), w.title) }
-        if (!pt.incognito) chips += Triple(R.drawable.ic_incognito, "Incognito") { val u = now(); peek?.leave(0); openTab(u, parent = null, incognito = true); Unit }
+        if (!pt.incognito) chips += Triple(R.drawable.ic_incognito, "Incognito") { val u = now(); peek?.leave(0); openTab(u, parent = null, incognito = true, linkDesktop = pt.desktop); Unit }
         chips += Triple(R.drawable.ic_external, "App") { openExternal(Uri.parse(now()), null) }
         chips += Triple(R.drawable.ic_download, "Download") { downloads.start(w, url, mobileUA, null, null, pt.incognito, profileName = profileNameFor(pt)) }
         val p = Peek(this, swipe, w, insetTop, insetBottom, chips, incognito = pt.incognito)
@@ -5695,7 +5698,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (link != null) {
             if (link.startsWith("http")) s.option("Open", null, R.drawable.ic_link) { load(t, link) }
             if (link.startsWith("http")) s.option("Open in background", null, R.drawable.ic_tabs) { openTab(link, parent = t, select = false) }
-            if (!t.incognito) s.option("Open in incognito tab", null, R.drawable.ic_incognito) { openTab(link, parent = null, incognito = true) }
+            if (!t.incognito) s.option("Open in incognito tab", null, R.drawable.ic_incognito) { openTab(link, parent = null, incognito = true, linkDesktop = t.desktop) }
             s.option("Open in app", null, R.drawable.ic_external) { openExternal(Uri.parse(link), null) }
             if (!downloadLink) s.option("Download link", null, R.drawable.ic_download) { save(link) }
             // the opposite of the Settings choice, right here (never external from incognito)
@@ -6053,7 +6056,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun buildScreen(t: Tab): app.ember.browser.ui.Screen = when {
         t.pdfFile != null || t.pdfUri != null -> app.ember.browser.ui.PdfViewer(
             this, this, t.pdfFile, t.pdfUri, t.pdfName ?: t.displayTitle,
-        ) { act -> handlePdfAction(t, act) }
+            onAction = { act -> handlePdfAction(t, act) },
+            onFeedback = { msg -> island.flash(msg) },
+        )
         t.internal == "settings" -> app.ember.browser.ui.SettingsScreen(this, this)
         t.internal == "downloads" -> app.ember.browser.ui.DownloadsScreen(this, this)
         t.internal == "bookmarks" -> app.ember.browser.ui.ListScreen(this, this, "bookmarks")
@@ -6175,7 +6180,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             wallet.showing -> wallet.back()
             island.face.big || island.face == Face.FLASH -> island.rest()
             (t?.screen as? app.ember.browser.ui.ExtStoreScreen)?.goBackIfPossible() == true -> Unit
-            (t?.screen as? app.ember.browser.ui.PdfViewer)?.closeSearchIfOpen() == true -> Unit
+            (t?.screen as? app.ember.browser.ui.PdfViewer)?.let { it.clearSelectionIfActive() || it.closeSearchIfOpen() } == true -> Unit
             (t?.screen as? app.ember.browser.ui.DownloadsScreen)?.cancelSelectIfActive() == true -> Unit
             t == null || !back(t) -> moveTaskToBack(true)
         }

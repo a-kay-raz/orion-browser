@@ -94,6 +94,22 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         return cm?.getCookie(url)
     }
 
+    private fun extForMime(mime: String?): String? {
+        val map = MimeTypeMap.getSingleton()
+        return FileNames.extensionForMime(mime) { map.getExtensionFromMimeType(it) }
+    }
+
+    private fun storageMime(name: String, serverMime: String?): String {
+        val map = MimeTypeMap.getSingleton()
+        return FileNames.storageMimeFor(
+            name = name,
+            serverMime = serverMime,
+            androidMimeForExt = { map.getMimeTypeFromExtension(it) },
+            androidExtForMime = { map.getExtensionFromMimeType(it) },
+        )
+    }
+
+
     /** [force] overrides the Settings download method (long-press menu); null = follow Settings.
      *  [onWebDone] fires once the page is no longer needed: at once for http/data (the ask /
      *  external hand-off follows), after the blob has been read (or failed) for blob:. */
@@ -107,7 +123,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 uri.host in AttachmentTransfer.github)) {
             val disposition = contentDisposition?.takeIf { FileNames.fromDisposition(it) != null }
                 ?: uri.getQueryParameter("response-content-disposition")
-            val name = FileNames.guess(url, disposition, mime) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            val name = FileNames.guess(url, disposition, mime) { extForMime(it) }
             onWebDone?.invoke()
             offer(url, name, userAgent, mime, incognito, profileName, force, referer)
             return
@@ -117,7 +133,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         val fallback = Runnable {
             if (!handled && !destroyed && !activity.isFinishing && !activity.isDestroyed) {
                 handled = true
-                val name = FileNames.guess(url, contentDisposition, mime) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+                val name = FileNames.guess(url, contentDisposition, mime) { extForMime(it) }
                 onWebDone?.invoke()
                 offer(url, name, userAgent, mime, incognito, profileName, force, referer)
             }
@@ -129,7 +145,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             if (handled || destroyed || activity.isFinishing || activity.isDestroyed) return@evaluateJavascript
             handled = true
             val pageName = runCatching { org.json.JSONArray("[$r]").optString(0) }.getOrNull()?.takeIf { it.isNotBlank() }
-            val name = FileNames.guess(url, contentDisposition, mime, pageName) { MimeTypeMap.getSingleton().getExtensionFromMimeType(it) }
+            val name = FileNames.guess(url, contentDisposition, mime, pageName) { extForMime(it) }
             when {
                 // blob:/data: exist only inside this page — no external app can fetch them
                 url.startsWith("blob:") -> ui.askDownload(name, onCancel = { releaseBlob(web, url); onWebDone?.invoke() }) { fetchBlob(web, url, name, mime, onWebDone) }
@@ -384,7 +400,9 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
         if (Build.VERSION.SDK_INT < 29 && !BrowserActivity.ensureStoragePermission(activity)) {
             ui.say("Allow storage access, then try again"); return
         }
-        val type = typeOf(name, mime)
+        // Extension-matched MIME (official): a conflicting server type (GitHub .md as
+        // text/plain) must not make MediaProvider append an extra extension.
+        val type = storageMime(name, mime)
         if (Build.VERSION.SDK_INT >= 33 &&
             activity.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED &&
             !Prefs.askedDownloadNotifications) {
@@ -474,13 +492,14 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
     @androidx.annotation.RequiresApi(29)
     private fun retryAttachment(failedId: Long?, url: String, name: String, mime: String,
                                 ua: String?, cookie: String?, origError: String) {
+        val safeMime = storageMime(name, mime)
         saving++
         if (activeId < 0) ui.downloadState(name, 0f, "Retrying in ORION", false)
         runIo {
             val resolver = activity.contentResolver
             val result = runCatching {
                 val values = ContentValues().apply {
-                    put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.MIME_TYPE, mime)
+                    put(MediaStore.Downloads.DISPLAY_NAME, name); put(MediaStore.Downloads.MIME_TYPE, safeMime)
                     put(MediaStore.Downloads.IS_PENDING, 1)
                     // Keep retry output separate from the failed job's destination.
                     put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/ORION/")
@@ -513,7 +532,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
                 saving--
                 result.onSuccess { uri ->
                     failedId?.let { FastDownloads.forget(activity, it) }
-                    synchronized(blobLock) { lastBlob = Triple(uri, name, mime) }
+                    synchronized(blobLock) { lastBlob = Triple(uri, name, safeMime) }
                     lastDoneId = -1L; lastDoneName = name
                     if (activeId < 0) {
                         ui.downloadState(name, 1f, "Saved to Downloads", true)
@@ -559,8 +578,8 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             job?.name ?: lastDoneName ?: "download")
     }
 
-    /** PDFs open in the in-app viewer (upstream); everything else keeps our openFile
-     *  (APK installer + grant flow, chooser only when several apps can take it). */
+    /** PDFs and Markdown open in the in-app viewers (upstream); everything else keeps
+     *  our openFile (APK installer + grant flow, chooser only when several apps can take it). */
     private fun openDownloadedUri(uri: Uri, mime: String?, name: String) {
         val isPdf = mime.equals("application/pdf", ignoreCase = true) || name.endsWith(".pdf", ignoreCase = true)
         val ba = activity as? BrowserActivity
@@ -569,7 +588,13 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             ui.downloadState(null, 0f, "", false)
             return
         }
-        openFile(activity, uri, name, mime) { ui.say(it) }
+        if ((Markdown.isMarkdownMime(mime) || Markdown.isMarkdownName(name)) && ba != null) {
+            ba.openMarkdownUri(uri, name)
+            ui.downloadState(null, 0f, "", false)
+            return
+        }
+        val viewMime = if (mime == "*/*" || FileNames.isGenericMime(mime)) storageMime(name, mime) else mime
+        openFile(activity, uri, name, viewMime) { ui.say(it) }
         ui.downloadState(null, 0f, "", false)
     }
 
@@ -701,7 +726,7 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
             if (size > MAX_BLOB_BYTES) return abortLocked("File exceeds 256 MB limit")
             val safeName = FileNames.clean(name) ?: "download"
             return runCatching {
-                val type = mime.substringBefore(';').ifBlank { MimeTypeMap.getSingleton().getMimeTypeFromExtension(safeName.substringAfterLast('.', "")) ?: "application/octet-stream" }
+                val type = storageMime(safeName, mime)
                 if (Build.VERSION.SDK_INT >= 29) {
                     val cv = ContentValues().apply {
                         put(MediaStore.Downloads.DISPLAY_NAME, safeName); put(MediaStore.Downloads.MIME_TYPE, type)
@@ -851,10 +876,11 @@ class Downloads(private val activity: Activity, private val ui: Ui) {
 
     private fun saveBytes(bytes: ByteArray, name: String, mime: String): Uri {
         val safeName = FileNames.clean(name) ?: "download"
+        val resolvedMime = storageMime(safeName, mime)
         if (Build.VERSION.SDK_INT >= 29) {
             val cv = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safeName)
-                put(MediaStore.Downloads.MIME_TYPE, mime)
+                put(MediaStore.Downloads.MIME_TYPE, resolvedMime)
                 put(MediaStore.Downloads.IS_PENDING, 1)
             }
             val uri = activity.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: error("no storage")
