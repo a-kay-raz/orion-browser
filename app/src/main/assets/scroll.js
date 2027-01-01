@@ -7,7 +7,7 @@
 function send(v,force){if(force||v!==last){last=v;try{__emberScroll.top(v)}catch(_){}}}
 function topOf(n){if((window.scrollY||0)>0)return false;while(n&&n.nodeType===1){if(n.scrollTop>0)return false;n=n.parentElement||(n.parentNode&&n.parentNode.host)||null}
 var s=document.scrollingElement;return !(s&&s.scrollTop>0)}
-var scrollRaf=0,scrollTarget=null,prevEl=null,prevY=0;
+var scrollRaf=0,scrollTarget=null,prevEl=null,prevY=0,maxEl=null,maxVal=0,maxAt=0;
 function isRootScroller(n){return !n||n===document.scrollingElement||n===document.documentElement||n===document.body}
 addEventListener('touchstart',function(e){send(topOf(e.target),true)},{capture:true,passive:true});
 addEventListener('scroll',function(e){
@@ -16,11 +16,20 @@ if(!scrollRaf)scrollRaf=requestAnimationFrame(function(){
 scrollRaf=0;
 var n=scrollTarget&&scrollTarget.isConnected?scrollTarget:document.scrollingElement;
 send(topOf(n),false);
-if(n&&(!isTop||!isRootScroller(n))&&n.scrollHeight>n.clientHeight+40&&__emberScroll.scroll){
-var y=n.scrollTop||0,max=Math.max(1,n.scrollHeight-n.clientHeight);
+if(n&&(!isTop||!isRootScroller(n))&&__emberScroll.scroll){
+var y=n.scrollTop||0;
+// scrollHeight/clientHeight force layout when the page is dirty; reading
+// them every animation frame of a fling is a hitch source on feed sites.
+// Cache the range per scroller, refresh at most twice a second, and
+// immediately when the position runs past the cached end (infinite feed).
+var now=Date.now();
+if(n!==maxEl||now-maxAt>500||y>maxVal){maxEl=n;maxAt=now;maxVal=Math.max(0,n.scrollHeight-n.clientHeight)}
+if(maxVal>40){
+var max=Math.max(1,maxVal);
 var dy=n===prevEl?(y-prevY):0;
 prevEl=n;prevY=y;
 if(Math.abs(dy)>0.5){try{__emberScroll.scroll(y,dy,Math.max(0,Math.min(1,y/max)))}catch(_){}}
+}
 }
 });
 },{capture:true,passive:true});

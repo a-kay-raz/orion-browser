@@ -55,8 +55,13 @@
   var sheet = null, styleEl = null, observer = null, on = false;
   var touched = [], originals = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;
   var written = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;  // last style attr we wrote
-  var setProps = (typeof WeakMap !== 'undefined') ? new WeakMap() : null; // props we overrode, per element
-  var queue = [], queued = (typeof WeakSet !== 'undefined') ? new WeakSet() : null, scheduled = false;
+  var setProps = (typeof WeakMap !== 'undefined') ? new WeakMap() : null; // prop -> value we overrode, per element
+  var queue = [], queueHead = 0, scheduled = false;
+  var queued = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;   // ever queued (full-body passes skip these)
+  var pending = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;  // in the queue right now (mutation dedupe)
+  var bgCache = (typeof WeakMap !== 'undefined') ? new WeakMap() : null;  // element -> its darkened opaque bg
+  var styleSnap = (typeof WeakMap !== 'undefined') ? new WeakMap() : null; // colour inline props at last fix
+  var drifted = (typeof WeakSet !== 'undefined') ? new WeakSet() : null;  // site changed non-colour inline props since
 
   function parse(c){
     if (!c) return null;
@@ -102,12 +107,48 @@
   }
   function set(el, prop, val){
     remember(el);
-    try { el.style.setProperty(prop, val, 'important'); } catch(e){ return; }
+    // Already exactly this value (a re-fix of an unchanged element): writing
+    // it again only invalidates style/paint for the subtree, mid-scroll.
+    var exact = false;
+    try { exact = el.style.getPropertyValue(prop) === val &&
+                  el.style.getPropertyPriority(prop) === 'important'; } catch(e){}
+    if (!exact) {
+      try { el.style.setProperty(prop, val, 'important'); } catch(e){ return; }
+    }
     if (setProps) {
-      var ps = setProps.get(el) || [];
-      if (ps.indexOf(prop) < 0) { ps.push(prop); setProps.set(el, ps); }
+      var ps = setProps.get(el) || {};
+      ps[prop] = val; setProps.set(el, ps);
     }
     if (written) written.set(el, el.getAttribute('style'));
+  }
+  // The inline colour inputs as they stood after our last fix of [el]. A
+  // style mutation that leaves every one of these untouched (the site
+  // animating transform/top/width while scrolling, a progress bar, a
+  // sticky header) cannot change what we would compute, so the observer
+  // skips the clone + recolour it used to do on every such frame.
+  var COLOUR_PROPS = ['background', 'background-color', 'background-image', 'color',
+    'border-color', 'border-top-color', 'box-shadow', 'text-shadow', 'fill', 'stroke'];
+  function snapStyle(el){
+    if (!styleSnap || !el.style) return;
+    var s = [];
+    for (var i = 0; i < COLOUR_PROPS.length; i++) {
+      try { s.push(el.style.getPropertyValue(COLOUR_PROPS[i]) + '|' +
+                    el.style.getPropertyPriority(COLOUR_PROPS[i])); }
+      catch(e){ s.push(''); }
+    }
+    styleSnap.set(el, s);
+  }
+  function colourUnchanged(el){
+    if (!styleSnap || !el.style) return false;
+    var s = styleSnap.get(el);
+    if (!s) return false;
+    for (var i = 0; i < COLOUR_PROPS.length; i++) {
+      try {
+        if (el.style.getPropertyValue(COLOUR_PROPS[i]) + '|' +
+            el.style.getPropertyPriority(COLOUR_PROPS[i]) !== s[i]) return false;
+      } catch(e){ return false; }
+    }
+    return true;
   }
 
   // What a background colour becomes on black, or null if it already reads fine.
@@ -123,9 +164,11 @@
 
   // Light gradients (hero washes, skeleton shimmers, button sheens): darken the stops.
   // Anything with a url() layer is a photo/sprite — left exactly as-is.
-  function fixGradient(el, cs){
-    var bi = cs.backgroundImage;
-    if (!bi || bi === 'none' || bi.indexOf('gradient') < 0 || bi.indexOf('url(') >= 0) return;
+  // Returns the write to make, or null: fix() snapshots every computed value
+  // before writing anything, so our own writes never force a style recalc
+  // that the next read in the same element then has to wait for.
+  function gradientWrite(bi){
+    if (!bi || bi === 'none' || bi.indexOf('gradient') < 0 || bi.indexOf('url(') >= 0) return null;
     var changed = false;
     var out = bi.replace(/rgba?\([^)]+\)/g, function(m){
       var c = parse(m);
@@ -134,16 +177,16 @@
       var d = darkBg(c, false) || BLACK;
       return rgba(d, c.a);
     });
-    if (changed) set(el, 'background-image', out);
+    return changed ? out : null;
   }
 
   // Inline SVG: black fills/strokes vanish on black. currentColor follows the colour
   // fix; explicit dark paint becomes light, coloured paint is left alone.
-  function fixSvg(el, cs){
+  function svgWrites(cs, writes){
     var fill = parse(cs.fill);
-    if (fill && fill.a > 0.05 && sat(fill) <= 0.28 && lum(fill) < 0.35) set(el, 'fill', '#E8E8E8');
+    if (fill && fill.a > 0.05 && sat(fill) <= 0.28 && lum(fill) < 0.35) writes.push(['fill', '#E8E8E8']);
     var stroke = parse(cs.stroke);
-    if (stroke && stroke.a > 0.05 && sat(stroke) <= 0.28 && lum(stroke) < 0.35) set(el, 'stroke', '#E8E8E8');
+    if (stroke && stroke.a > 0.05 && sat(stroke) <= 0.28 && lum(stroke) < 0.35) writes.push(['stroke', '#E8E8E8']);
   }
 
   function hasText(el){
@@ -154,10 +197,19 @@
     return false;
   }
   // The background the text actually sits on, after our darkening (page is #000).
+  // Ancestors are fixed before descendants (document order), and fix() caches
+  // each opaque element's darkened bg, so this walk is normally WeakMap hits
+  // only — it used to be up to 8 getComputedStyle calls per text element.
+  // The computed fallback stays for ancestors we never fixed (shadow hosts,
+  // elements added above an already-fixed subtree).
   function effectiveBg(el, own){
     if (own && own.a > 0.5) return own;
     var n = el.parentElement, hops = 0;
     while (n && hops++ < 8) {
+      if (bgCache) {
+        var hit = bgCache.get(n);
+        if (hit) return hit;
+      }
       try {
         var c = parse(getComputedStyle(n).backgroundColor);
         if (c && c.a > 0.5) return darkBg(c, true) || c;
@@ -169,39 +221,59 @@
 
   function fix(el){
     if (!el || el.nodeType !== 1) return;
+    if (SKIP[el.tagName]) return;  // before getComputedStyle: images/media never recoloured
     var cs;
     try { cs = getComputedStyle(el); } catch(e){ return; }
     if (!cs) return;
-    if (typeof SVGElement !== 'undefined' && el instanceof SVGElement) { fixSvg(el, cs); return; }
-    if (SKIP[el.tagName]) return;
+    // Snapshot every computed value this fix reads BEFORE writing anything:
+    // the old order wrote the background, then read colour/border/shadow off
+    // the live computed style, so each read forced the style recalc the
+    // previous write had just invalidated — per element, during scroll.
+    var writes = [];
+    if (typeof SVGElement !== 'undefined' && el instanceof SVGElement) {
+      svgWrites(cs, writes);
+      for (var i = 0; i < writes.length; i++) set(el, writes[i][0], writes[i][1]);
+      snapStyle(el);
+      return;
+    }
+    var mask = cs.webkitMaskImage || cs.maskImage;
+    var bgRaw = cs.backgroundColor, biRaw = cs.backgroundImage, fgRaw = cs.color;
+    var bcRaw = cs.borderTopColor, bwRaw = cs.borderTopWidth, posRaw = cs.position;
+    var bsRaw = cs.boxShadow, tsRaw = cs.textShadow;
 
     // mask icons: the background IS the ink — a dark one must go light, not black
-    var mask = cs.webkitMaskImage || cs.maskImage;
     if (mask && mask !== 'none') {
-      var mb = parse(cs.backgroundColor);
-      if (mb && mb.a > 0.05 && sat(mb) <= 0.28 && lum(mb) < 0.5) set(el, 'background-color', '#E8E8E8');
+      var mb = parse(bgRaw);
+      if (mb && mb.a > 0.05 && sat(mb) <= 0.28 && lum(mb) < 0.5) writes.push(['background-color', '#E8E8E8']);
+      for (var m = 0; m < writes.length; m++) set(el, writes[m][0], writes[m][1]);
+      snapStyle(el);
       if (el.shadowRoot) enqueue(el.shadowRoot);
       return;
     }
 
     // ---- background
-    var bg = parse(cs.backgroundColor), effBg = null;
+    var bg = parse(bgRaw), effBg = null;
     if (bg && bg.a > 0.05) {
       var cls = (typeof el.className === 'string') ? el.className : '';
       var card = CARD.test(cls) || el.tagName === 'HEADER' || el.tagName === 'FOOTER' ||
-                 el.tagName === 'NAV' || cs.position === 'fixed' || cs.position === 'sticky';
+                 el.tagName === 'NAV' || posRaw === 'fixed' || posRaw === 'sticky';
       var dark = (KEEP[el.tagName] && lum(bg) < 0.15) ? null : darkBg(bg, card);
-      if (dark) { set(el, 'background-color', rgba(dark, bg.a)); effBg = { r:dark.r, g:dark.g, b:dark.b, a:bg.a }; }
+      if (dark) { writes.push(['background-color', rgba(dark, bg.a)]); effBg = { r:dark.r, g:dark.g, b:dark.b, a:bg.a }; }
       else effBg = bg;
     }
-    fixGradient(el, cs);
+    if (bgCache) {
+      if (effBg && effBg.a > 0.5) bgCache.set(el, effBg);
+      else bgCache.delete(el);
+    }
+    var grad = gradientWrite(biRaw);
+    if (grad) writes.push(['background-image', grad]);
 
     // ---- text
-    var fg = parse(cs.color);
+    var fg = parse(fgRaw);
     if (fg && fg.a > 0.05) {
       var disabled = el.disabled || el.getAttribute('aria-disabled') === 'true';
       if (disabled) {
-        if (lum(fg) < 0.3) set(el, 'color', 'rgba(110,110,110,' + fg.a + ')'); // muted, still distinguishable
+        if (lum(fg) < 0.3) writes.push(['color', 'rgba(110,110,110,' + fg.a + ')']); // muted, still distinguishable
       } else {
         var fl = lum(fg), fs = sat(fg), out = null;
         if (fl < 0.35) {
@@ -218,25 +290,34 @@
             out = cur;
           }
         }
-        if (out) set(el, 'color', rgba(out, fg.a));
+        if (out) writes.push(['color', rgba(out, fg.a)]);
       }
     }
 
     // ---- borders: light neutral -> subtle; coloured kept (darkened if bright)
-    var bc = parse(cs.borderTopColor);
-    if (bc && bc.a > 0.05 && cs.borderTopWidth !== '0px') {
+    var bc = parse(bcRaw);
+    if (bc && bc.a > 0.05 && bwRaw !== '0px') {
       var bcl = lum(bc);
-      if (sat(bc) <= 0.28 && bcl > 0.12) set(el, 'border-color', 'rgba(43,43,43,' + bc.a + ')');
-      else if (sat(bc) > 0.28 && bcl > 0.4) set(el, 'border-color', rgba(toLum(bc, 0.3), bc.a));
+      if (sat(bc) <= 0.28 && bcl > 0.12) writes.push(['border-color', 'rgba(43,43,43,' + bc.a + ')']);
+      else if (sat(bc) > 0.28 && bcl > 0.4) writes.push(['border-color', rgba(toLum(bc, 0.3), bc.a)]);
     }
 
     // ---- shadows read as grey smears on black; focus outline is left alone
-    if (cs.boxShadow && cs.boxShadow !== 'none') set(el, 'box-shadow', 'none');
-    if (cs.textShadow && cs.textShadow !== 'none') set(el, 'text-shadow', 'none');
+    if (bsRaw && bsRaw !== 'none') writes.push(['box-shadow', 'none']);
+    if (tsRaw && tsRaw !== 'none') writes.push(['text-shadow', 'none']);
 
+    for (var w = 0; w < writes.length; w++) set(el, writes[w][0], writes[w][1]);
+    snapStyle(el);
     if (el.shadowRoot) enqueue(el.shadowRoot);
   }
 
+  function push(el){
+    if (pending) {
+      if (pending.has(el)) return;
+      pending.add(el);
+    }
+    queue.push(el);
+  }
   function enqueue(root){
     if (!root) return;
     var els;
@@ -244,7 +325,7 @@
     for (var i = 0; i < els.length; i++) {
       if (queued && queued.has(els[i])) continue;
       if (queued) queued.add(els[i]);
-      queue.push(els[i]);
+      push(els[i]);
     }
     schedule();
   }
@@ -253,14 +334,23 @@
     scheduled = true;
     var step = function(){
       scheduled = false;
-      if (!on) { queue.length = 0; return; }
-      // time-boxed chunk: ~8ms of work per frame keeps scrolling smooth on big DOMs
+      if (!on) { queue.length = 0; queueHead = 0; return; }
+      // Time-boxed chunk: ~4ms of work per frame. The CSS layer already
+      // painted black, so this layer is refinement — at 8ms it ate the
+      // whole frame on a 120Hz panel while a big DOM drained, which read
+      // as scroll jitter. Head index, not shift(): shifting a queue of
+      // thousands per element is O(n^2) memmove on the scroll frame.
       var start = (window.performance && performance.now) ? performance.now() : Date.now();
       var n = 0;
-      while (queue.length && n < 600) {
-        fix(queue.shift()); n++;
-        if ((n & 31) === 0 && ((window.performance && performance.now) ? performance.now() : Date.now()) - start > 8) break;
+      while (queueHead < queue.length && n < 400) {
+        var el = queue[queueHead];
+        queue[queueHead++] = null;
+        if (pending) pending.delete(el);
+        fix(el); n++;
+        if ((n & 15) === 0 && ((window.performance && performance.now) ? performance.now() : Date.now()) - start > 4) break;
       }
+      if (queueHead >= queue.length) { queue.length = 0; queueHead = 0; }
+      else if (queueHead > 1024) { queue = queue.slice(queueHead); queueHead = 0; }
       if (queue.length) schedule();
     };
     if (window.requestAnimationFrame) requestAnimationFrame(step); else setTimeout(step, 16);
@@ -270,12 +360,21 @@
   // overrides) becomes the restore point, then the element is recoloured afresh.
   function externalStyle(el){
     if (written && written.get(el) === el.getAttribute('style')) return false; // our own write
+    // Only non-colour inline props moved (transform/top/width animation
+    // while scrolling): what we computed cannot change, so no clone and no
+    // recolour. The restore point is reconciled once, in remove().
+    if (colourUnchanged(el)) {
+      if (drifted && originals && originals.has(el)) drifted.add(el);
+      if (written) written.set(el, el.getAttribute('style'));
+      return false;
+    }
     if (originals && originals.has(el)) {
-      var keep = el.cloneNode(false), ps = (setProps && setProps.get(el)) || [];
-      for (var i = 0; i < ps.length; i++) { try { keep.style.removeProperty(ps[i]); } catch(e){} }
+      var keep = el.cloneNode(false), ps = (setProps && setProps.get(el)) || {};
+      for (var prop in ps) { try { keep.style.removeProperty(prop); } catch(e){} }
       originals.set(el, keep.getAttribute('style'));
       if (setProps) setProps.delete(el);
       if (written) written.delete(el);
+      if (drifted) drifted.delete(el);
     }
     return true;
   }
@@ -292,17 +391,29 @@
       if (document.body) { fix(document.body); enqueue(document.body); }
       if (window.MutationObserver && document.body && !observer) {
         observer = new MutationObserver(function(muts){
+          var roots = [];
           for (var i = 0; i < muts.length; i++) {
             var m = muts[i];
             if (m.type === 'childList') {
               for (var j = 0; j < m.addedNodes.length; j++) {
                 var nd = m.addedNodes[j];
-                if (nd.nodeType === 1) { if (queued) queued.delete(nd); queue.push(nd); enqueue(nd); }
+                if (nd.nodeType !== 1) continue;
+                // A subtree added in pieces reports the root and its
+                // children in one batch: scanning both re-walks the same
+                // nodes with querySelectorAll on the scroll frame.
+                var covered = false;
+                for (var r = 0; r < roots.length; r++) {
+                  if (roots[r] === nd || (roots[r].contains && roots[r].contains(nd))) { covered = true; break; }
+                }
+                if (covered) continue;
+                roots.push(nd);
+                if (queued) queued.delete(nd);
+                push(nd); enqueue(nd);
               }
             } else if (m.type === 'attributes' && m.target.nodeType === 1) {
-              if (m.attributeName === 'style' && !externalStyle(m.target)) continue; // our write: no loop
+              if (m.attributeName === 'style' && !externalStyle(m.target)) continue; // our write / non-colour move
               if (queued) queued.delete(m.target);
-              queue.push(m.target);
+              push(m.target);  // deduped while already waiting
             }
           }
           schedule();
@@ -312,19 +423,28 @@
     };
     if (document.body) start();
     else document.addEventListener('DOMContentLoaded', start, { once: true });
-    // late-rendered apps: a couple of extra passes, observer covers the rest
+    // Late-rendered apps: one extra pass for nodes that landed before the
+    // observer started; the observer covers everything after that. (The
+    // old second pass at 2s re-walked the whole DOM for the seen-set.)
     setTimeout(function(){ if (on && document.body) enqueue(document.body); }, 600);
-    setTimeout(function(){ if (on && document.body) enqueue(document.body); }, 2000);
   }
 
   function remove(){
     on = false;
     if (observer) { observer.disconnect(); observer = null; }
-    queue.length = 0;
+    queue.length = 0; queueHead = 0;
     if (sheet) { document.adoptedStyleSheets = document.adoptedStyleSheets.filter(function(s){ return s !== sheet; }); sheet = null; }
     if (styleEl) { styleEl.remove(); styleEl = null; }
     for (var i = 0; i < touched.length; i++) {
       var el = touched[i], orig = originals ? originals.get(el) : null;
+      // The site moved non-colour inline props while we were on (see
+      // externalStyle): its latest style minus our overrides is the
+      // restore point, so a transform it set meanwhile is not rewound.
+      if (drifted && drifted.has(el) && setProps) {
+        var keep = el.cloneNode(false), ps = setProps.get(el) || {};
+        for (var prop in ps) { try { keep.style.removeProperty(prop); } catch(e){} }
+        orig = keep.getAttribute('style');
+      }
       try { if (orig == null) el.removeAttribute('style'); else el.setAttribute('style', orig); } catch(e){}
     }
     touched = [];
@@ -332,6 +452,10 @@
     if (written) written = new WeakMap();
     if (setProps) setProps = new WeakMap();
     if (queued) queued = new WeakSet();
+    if (pending) pending = new WeakSet();
+    if (bgCache) bgCache = new WeakMap();
+    if (styleSnap) styleSnap = new WeakMap();
+    if (drifted) drifted = new WeakSet();
   }
 
   try { Object.defineProperty(window, '__AMOLED_NAME__', { value: function(v){ if (v) apply(); else remove(); } }); } catch(e){}

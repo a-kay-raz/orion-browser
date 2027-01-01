@@ -3110,7 +3110,12 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun onPageScroll(t: Tab, w: WebView, y: Int, oldY: Int) {
         t.scrollY = y // session save reads this for sleeping tabs; live ones read the WebView
         if (t !== current || t.isHome) return
+        lastPageScrollAt = SystemClock.uptimeMillis()
         island.pageScrolled()  // pill backdrop stays live while the page moves
+        // Nothing below can act while a menu face is open, or while shrink is
+        // off and the pill is not mini: skip the contentHeight read (and the
+        // SharedPreferences lookup) on every scroll event of a fling.
+        if ((island.face.big && !island.isReading) || (!Prefs.shrinkWhileReading && !island.isReading)) return
         val contentH = w.contentHeight * resources.displayMetrics.density
         val max = (contentH - w.height).coerceAtLeast(1f)
         val p = (y / max).coerceIn(0f, 1f)
@@ -3127,7 +3132,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (island.isReading && (atBottom || y <= 0)) {
             island.setReading(false)
             lastReadToggleAt = now; readAccumPx = 0
-            updateLift()
+            scheduleLiftSettle()
             return
         }
         // Scroll events fired by (or right after) our own bar-inset resize must never toggle
@@ -3153,14 +3158,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             if (canShrink && readAccumPx > dp(56) && y > dp(140) && !atBottom) {
                 island.setReading(true)
                 lastReadToggleAt = now; readAccumPx = 0
-                updateLift()
+                scheduleLiftSettle()
             }
         } else {
             if (readAccumPx > 0) readAccumPx = 0
             if (now - lastReadToggleAt >= 450L && readAccumPx < -dp(36)) {
                 island.setReading(false)
                 lastReadToggleAt = now; readAccumPx = 0
-                updateLift()
+                scheduleLiftSettle()
             }
         }
     }
@@ -3761,11 +3766,21 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private fun readPageInfo(t: Tab, w: WebView) {
         // bg: computed body/html background (walking up past transparent layers), reported
         // to the island. Read once per load, never on scroll.
+        // Word count via a bounded text-node walk, not innerText: innerText
+        // forces layout and serialises the whole body before the slice, at
+        // commit and again at finish — a hitch if the user starts scrolling
+        // as the page lands. The walk stops at the same 120k cap and never
+        // touches layout; script/style text is skipped like innerText did.
         val js = "(function(){var m=document.querySelector('meta[name=\"theme-color\"]');" +
             "function bg(e){while(e){var c=getComputedStyle(e).backgroundColor;var n=c.match(/[\\d.]+/g);" +
             "if(n&&(n.length<4||+n[3]>0.5))return c;e=e.parentElement}return ''}" +
             "var b=bg(document.body)||bg(document.documentElement);" +
-            "var w=((document.body&&document.body.innerText)||'').slice(0,120000).split(/\\s+/).length;" +
+            "var w=0,chars=0;" +
+            "if(document.body){var tw=document.createTreeWalker(document.body,NodeFilter.SHOW_TEXT);" +
+            "var nd;while((nd=tw.nextNode())&&chars<120000){var pn=nd.parentNode;" +
+            "if(pn&&(pn.tagName==='SCRIPT'||pn.tagName==='STYLE'||pn.tagName==='NOSCRIPT'||pn.tagName==='TEMPLATE'))continue;" +
+            "var tx=nd.nodeValue||'';chars+=tx.length;" +
+            "var parts=tx.split(/\\s+/);for(var i=0;i<parts.length;i++)if(parts[i])w++;}}" +
             "var g=document.querySelector('meta[property=\"og:image\"],meta[name=\"twitter:image\"],meta[property=\"og:image:url\"]');" +
             "return JSON.stringify({c:m?m.content:'',b:b,w:w,g:g?g.content:''});})()"
         val urlAtStart = t.url
@@ -4073,6 +4088,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val y: Double; val dy: Double; val p: Double
                 synchronized(this) { y = pendY; dy = pendDy; p = pendP; pendDy = 0.0; pendPosted = false }
                 val w = t.webView ?: return@runOnUiThread
+                if (t === current) lastPageScrollAt = SystemClock.uptimeMillis()
                 island.pageScrolled()  // inner-scroller sites never fire WebView scroll
                 val d = resources.displayMetrics.density
                 onScrollDelta(t, w, (y * d).toInt(), (dy * d).toInt(), p.toFloat().coerceIn(0f, 1f))
@@ -4122,7 +4138,26 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var liftOn = false
     private var lastLiftFlipAt = 0L
     private var barInsetEndedAt = 0L
-    private val liftRetry = Runnable { updateLift() }
+    private val liftRetry = Runnable { updateLift(animated = true) }
+    // Reading-mini toggles mid-scroll must not resize the WebView mid-scroll:
+    // shrinking/expanding the pill changed barInsetPx at once, so Blink got a
+    // viewport resize (reflow + scroll-anchor jump) under the user's finger —
+    // the visible jitter/stuck step on every shrink and expand. The pill
+    // itself still shrinks immediately; only the reserved strip follows once
+    // scrolling settles, animated, behind the sliding bottom strip.
+    private var lastPageScrollAt = 0L
+    private val liftSettle = object : Runnable {
+        override fun run() {
+            val now = SystemClock.uptimeMillis()
+            if (userTouching || now - lastPageScrollAt < 350L) {
+                main.postDelayed(this, 200L)
+            } else updateLift(animated = true)
+        }
+    }
+    private fun scheduleLiftSettle() {
+        main.removeCallbacks(liftSettle)
+        main.postDelayed(liftSettle, 400L)
+    }
     private var readAccumPx = 0
     private var lastReadToggleAt = 0L
     // Real user scroll tracking: endless-loading pages (Reddit feeds etc.) generate layout-shift
@@ -4131,6 +4166,9 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
     private var lastUserTouchAt = 0L
     internal fun applyLift() = updateLift()
     private fun updateLift(animated: Boolean = false) {
+        // A direct call (tab switch, menu, Settings, settle) supersedes any
+        // pending scroll-settle deferral.
+        main.removeCallbacks(liftSettle)
         // While the keyboard is open, freeze the inset as-is so the WebView isn't resized
         // under the IME (some editors blur on every resize). Closing it re-runs this.
         if (imeOpen) return

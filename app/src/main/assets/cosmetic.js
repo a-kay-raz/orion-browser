@@ -204,9 +204,18 @@
     else if (t === 'remove-class') action.arg.split('|').forEach(function (c) { n.classList.remove(c.trim()); });
   }
 
-  var procTimer = 0, procLast = 0;
+  var procTimer = 0, procLast = 0, lastScroll = 0, procDeferSince = 0;
   function runProcedural() {
-    procTimer = 0; procLast = Date.now();
+    procTimer = 0;
+    // Procedural rules re-scan the document (querySelectorAll + textContent
+    // checks). Firing that mid-fling is a scroll hitch; wait for the scroll
+    // to settle, but never longer than ~1.2s so ads do not linger.
+    var now = Date.now();
+    if (now - lastScroll < 180) {
+      if (!procDeferSince) procDeferSince = now;
+      if (now - procDeferSince < 1200) { procTimer = setTimeout(runProcedural, 200); return; }
+    }
+    procDeferSince = 0; procLast = now;
     for (var i = 0; i < procedural.length; i++) {
       var f = procedural[i];
       try { select(f.selector).forEach(function (n) { act(n, f.action); }); } catch (e) {}
@@ -244,6 +253,14 @@
 
   function ask() {
     timer = 0;
+    // Same settle rule as procedural: scanning every added subtree and
+    // inserting hide rules forces style recalc; not during a fling.
+    var now = Date.now();
+    if (now - lastScroll < 180) {
+      if (!askDeferSince) askDeferSince = now;
+      if (now - askDeferSince < 1200) { timer = setTimeout(ask, 200); return; }
+    }
+    askDeferSince = 0;
     // Scan added subtrees here, in one batch, not inside the observer callback.
     var q = queue; queue = [];
     for (var i = 0; i < q.length; i++) if (q[i].isConnected) scan(q[i]);
@@ -253,7 +270,7 @@
   }
 
   var firstAsk = true;
-  var lastScroll = 0;
+  var askDeferSince = 0;
   function schedule() {
     if (!generic || timer) return;
     var delay = firstAsk ? 80 : (Date.now() - lastScroll < 180 ? 320 : 220);

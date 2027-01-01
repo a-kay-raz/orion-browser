@@ -81,9 +81,13 @@ ${asset("focus.js")}
      * flipping off removes it through the window toggle. The full script at document
      * start is only needed while on, to paint black before first paint (no flash).
      */
-    fun amoled(on: Boolean): String =
-        if (!on) ";"
-        else amoledTemplate.replace("__AMOLED_NAME__", AMOLED).replace("__AMOLED_ON__", "true")
+    // Built once: this ran a full-template replace on every WebView creation,
+    // settings return and fallback page commit, on the main thread.
+    private val amoledOn: String by lazy {
+        amoledTemplate.replace("__AMOLED_NAME__", AMOLED).replace("__AMOLED_ON__", "true")
+    }
+
+    fun amoled(on: Boolean): String = if (!on) ";" else amoledOn
 
     fun toggleMediaJs() = TOGGLE_MEDIA_JS_FMT.format(TOGGLE, TOGGLE)
 }

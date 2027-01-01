@@ -126,7 +126,14 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
     private var insetTop = 0
     private var insetBottom = 0
     private var insetIme = 0
-    private val fadeChip = Runnable { menuChip.animate().alpha(0.25f).setDuration(320).start() }
+    // Chip dim state: scroll events fire per frame, and restarting the
+    // alpha animator (plus re-arming the fade timer) on every one of them
+    // was main-thread churn competing with the scroll itself.
+    private var chipDimmed = false
+    private val fadeChip = Runnable {
+        chipDimmed = true
+        menuChip.animate().alpha(0.25f).setDuration(320).start()
+    }
     private val hideToast = Runnable { toastBar.animate().alpha(0f).setDuration(220).withEndAction { toastBar.visibility = View.GONE }.start() }
     private val splashTimeout = Runnable { dismissSplash() }
     private val mediaNavStop = Runnable {
@@ -572,7 +579,10 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
 
     private fun wakeChip() {
         main.removeCallbacks(fadeChip)
-        menuChip.animate().alpha(0.88f).setDuration(140).start()
+        if (chipDimmed) {
+            chipDimmed = false
+            menuChip.animate().alpha(0.88f).setDuration(140).start()
+        }
         scheduleChipFade()
     }
 
@@ -626,7 +636,13 @@ class WebAppActivity : Activity(), Downloads.Ui, MediaService.Controller {
         w.setOnScrollChangeListener { _, _, y, _, oldY ->
             if (!isPopup) {
                 val dy = y - oldY
-                if (dy > dp(8)) { main.removeCallbacks(fadeChip); menuChip.animate().alpha(0.25f).setDuration(220).start() }
+                if (dy > dp(8)) {
+                    if (!chipDimmed) {
+                        chipDimmed = true
+                        main.removeCallbacks(fadeChip)
+                        menuChip.animate().alpha(0.25f).setDuration(220).start()
+                    }
+                }
                 else if (dy < -dp(8)) wakeChip()
             }
         }
