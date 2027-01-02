@@ -34,8 +34,8 @@ android {
         applicationId = "app.ember.browser"
         minSdk = 26
         targetSdk = 35
-        versionCode = 78
-        versionName = "1.2.1.52"
+        versionCode = 79
+        versionName = "1.2.1.53"
     }
 
     signingConfigs {
