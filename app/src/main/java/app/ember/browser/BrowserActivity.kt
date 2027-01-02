@@ -1855,7 +1855,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     private fun refreshPinnedToolbar() {
         if (!::island.isInitialized) return
-        ScrollDiag.badgeRefresh()
         val tabId = current?.id ?: -1L
         island.setPinnedExts(pinnedExts().map { ext ->
             app.ember.browser.ui.PinnedExtItem(
@@ -3134,18 +3133,14 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
 
     /** Shrink the island while reading (scrolling down), bring it back on scroll up. */
     private fun onPageScroll(t: Tab, w: WebView, y: Int, oldY: Int) {
-        val diagStart = System.nanoTime()
         t.scrollY = y // session save reads this for sleeping tabs; live ones read the WebView
         if (t !== current || t.isHome) return
         lastPageScrollAt = SystemClock.uptimeMillis()
-        ScrollDiag.onScroll()
         island.pageScrolled()  // pill backdrop stays live while the page moves
         // Nothing below can act while a menu face is open, or while shrink is
         // off and the pill is not mini: skip the contentHeight read on every
         // scroll event of a fling.
-        if ((island.face.big && !island.isReading) || (!Prefs.shrinkWhileReading && !island.isReading)) {
-            ScrollDiag.mainScrollDone(diagStart); return
-        }
+        if ((island.face.big && !island.isReading) || (!Prefs.shrinkWhileReading && !island.isReading)) return
         val nowMs = SystemClock.uptimeMillis()
         if (w !== contentHCacheW || nowMs - contentHCacheAt > 500L ||
             y > contentHCache - w.height) {
@@ -3156,7 +3151,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         val max = (contentHCache - w.height).coerceAtLeast(1f)
         val p = (y / max).coerceIn(0f, 1f)
         onScrollDelta(t, w, y, y - oldY, p)
-        ScrollDiag.mainScrollDone(diagStart)
     }
 
     private fun onScrollDelta(t: Tab, w: WebView, y: Int, dy: Int, p: Float) {
@@ -4125,7 +4119,7 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
                 val y: Double; val dy: Double; val p: Double
                 synchronized(this) { y = pendY; dy = pendDy; p = pendP; pendDy = 0.0; pendPosted = false }
                 val w = t.webView ?: return@runOnUiThread
-                if (t === current) { lastPageScrollAt = SystemClock.uptimeMillis(); ScrollDiag.onScroll() }
+                if (t === current) lastPageScrollAt = SystemClock.uptimeMillis()
                 island.pageScrolled()  // inner-scroller sites never fire WebView scroll
                 val d = resources.displayMetrics.density
                 onScrollDelta(t, w, (y * d).toInt(), (dy * d).toInt(), p.toFloat().coerceIn(0f, 1f))
@@ -4248,7 +4242,6 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
         if (!animated) {
             barInsetAnim = null
             if (::bottomStrip.isInitialized) bottomStrip.translationY = 0f
-            if (barInsetPx != want) ScrollDiag.liftResize()
             barInsetPx = want
             applyInsets(insetTop, insetBottom, insetNav)
             return
@@ -4712,24 +4705,16 @@ class BrowserActivity : Activity(), IslandHost, WalletHost, Downloads.Ui, app.em
             }
             var dnrAllow = false
             val profileName = profileNameFor(t) // one Space lookup per request, shared by both stages
-            ScrollDiag.request()
-            val dnrStart = System.nanoTime()
             val dnr = app.ember.browser.ext.Extensions.interceptDnr(req, t.pageUrl, t.incognito, t.id, popupFrom, profileName)
-            ScrollDiag.dnrDone(dnrStart)
             if (dnr == app.ember.browser.ext.Extensions.DnrOutcome.Allow) dnrAllow = true
             extOutcome(dnr)?.let { return it }
-            val wrStart = System.nanoTime()
             val wr = runCatching {
                 app.ember.browser.ext.Extensions.interceptWebRequest(req, t.pageUrl, t.incognito, t.id, popupFrom, profileName)
             }.getOrDefault(app.ember.browser.ext.Extensions.DnrOutcome.None)
-            ScrollDiag.wrDone(wrStart)
             if (wr == app.ember.browser.ext.Extensions.DnrOutcome.Allow) dnrAllow = true
             extOutcome(wr)?.let { return it }
             if (dnrAllow || app.ember.browser.ext.Extensions.isAdblockSessionAllowed(t.id, t.pageUrl)) return null
-            val adStart = System.nanoTime()
-            val r = Adblock.intercept(req, t.pageUrl)
-            ScrollDiag.adDone(adStart)
-            if (r == null) return null
+            val r = Adblock.intercept(req, t.pageUrl) ?: return null
             t.blocked.incrementAndGet()
             sessionBlocked.incrementAndGet()
             return r

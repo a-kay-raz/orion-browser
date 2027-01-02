@@ -440,7 +440,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
             return
         }
         pinSig = sig; pinItems = items
-        app.ember.browser.ScrollDiag.pinRebuild()
         pinRow.removeAllViews(); pinButtons.clear(); pinBackdrops.clear()
         for (item in items.take(3)) pinRow.addView(pinButton(item))
         if (items.size > 3) pinRow.addView(pinOverflowButton(items.size - 3))
@@ -2063,7 +2062,6 @@ class Island(ctx: Context, private val host: IslandHost) : LinearLayout(ctx) {
         }
         if (backdropBusy) { backdropDirty = true; return }
         backdropBusy = true
-        app.ember.browser.ScrollDiag.backdropCapture()
         lastCaptureAt = SystemClock.uptimeMillis()
         host.islandBackdrop(this) { sample ->
             backdropBusy = false
