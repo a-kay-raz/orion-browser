@@ -529,9 +529,16 @@ object ExtMeta {
 
     fun matchPattern(pattern: String, url: String): Boolean {
         val p = pattern.trim()
+        // <all_urls> is what blocking extensions register; it runs per
+        // stage per resource, so answer from the scheme prefix instead of
+        // parsing the whole URL into a URI every time.
+        if (p == "<all_urls>") {
+            val colon = url.indexOf(':')
+            if (colon <= 0) return false
+            return url.substring(0, colon).trim().lowercase(Locale.US) in MATCH_SCHEMES
+        }
         val u = runCatching { URI(url.trim()) }.getOrNull() ?: return false
         val uScheme = u.scheme?.lowercase(Locale.US) ?: return false
-        if (p == "<all_urls>") return uScheme in MATCH_SCHEMES
         val schemeEnd = p.indexOf("://")
         if (schemeEnd <= 0) return false
         val pScheme = p.substring(0, schemeEnd).lowercase(Locale.US)

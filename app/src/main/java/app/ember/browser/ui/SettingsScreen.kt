@@ -142,6 +142,7 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
         row(R.drawable.ic_app, "Default browser", null) { makeDefault() }
         row(R.drawable.ic_globe, "Web apps", webAppsSummary()) { openWebApps() }
         row(R.drawable.ic_sparkles, "Gesture guide", "Replay the pill tour") { (act as? BrowserActivity)?.replayGestureGuide() }
+        row(R.drawable.ic_sparkles, "Scroll check", app.ember.browser.ScrollDiag.shortSummary()) { scrollCheckSheet() }
 
         // about: the ORION mark, then one quiet line
         col.addView(Kit.text(this, "ORION", 11f, c.soft, Kit.FUNKY).apply { gravity = Gravity.CENTER; letterSpacing = 0.3f },
@@ -153,6 +154,20 @@ class SettingsScreen(act: Activity, host: ScreenHost) : Screen(act, host) {
             setOnClickListener { Haptics.tap(it); Changelog.show(act) }
         }, LinearLayout.LayoutParams(-1, -2))
         scroll.post { scroll.scrollTo(0, y) }
+    }
+
+    /** Frame timing readout: scroll a page first, then read this. Reset
+     *  clears it so one clean scroll run can be measured on its own. */
+    private fun scrollCheckSheet() {
+        val sheet = Sheet(act, "Scroll check", "Scroll a long page, come back, read this")
+        sheet.add(Kit.text(act, app.ember.browser.ScrollDiag.summary(), 13.5f, c.ink, lines = 12).apply {
+            setPadding(dpi(16f), dpi(8f), dpi(16f), dpi(8f))
+            typeface = android.graphics.Typeface.MONOSPACE
+        })
+        sheet.promptButtons("Reset", "Done",
+            onCancel = { app.ember.browser.ScrollDiag.reset(); build() },
+            onOk = { })
+        sheet.show()
     }
 
     private fun appVersion(): String =

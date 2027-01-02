@@ -374,10 +374,13 @@ object Prefs {
         get() = p.getBoolean("askedMediaNotif", false)
         set(v) = p.edit().putBoolean("askedMediaNotif", v).apply()
 
-    /** The pill shrinks out of the way while you scroll down a page. */
+    /** The pill shrinks out of the way while you scroll down a page.
+     *  Cached: the scroll handler reads this on every scroll event, and a
+     *  SharedPreferences lookup is a synchronized map hit each time. */
+    @Volatile private var shrinkCache: Boolean? = null
     var shrinkWhileReading: Boolean
-        get() = p.getBoolean("shrinkReading", true)
-        set(v) { p.edit().putBoolean("shrinkReading", v).commit() }
+        get() = shrinkCache ?: p.getBoolean("shrinkReading", true).also { shrinkCache = it }
+        set(v) { shrinkCache = v; p.edit().putBoolean("shrinkReading", v).commit() }
 
     /** Allow horizontal/vertical swipe and pull gestures on the bottom pill (tap & hold remain active). */
     var pillGestures: Boolean

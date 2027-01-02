@@ -382,6 +382,11 @@ object Extensions {
     }
 
     private val actionIconCache = ConcurrentHashMap<String, android.graphics.Bitmap>()
+    // id|path -> bitmap, checked before any file stat: the badge refresh
+    // asks for the icon every 200ms while a feed loads, and canonicalFile
+    // + lastModified + length on the main thread each time was pure waste
+    // for an icon that only changes on update (reload clears this).
+    private val actionIconFast = ConcurrentHashMap<String, android.graphics.Bitmap>()
 
     /** Toolbar icon bitmap from the package (setIcon path wins, else manifest
      *  action/default icon). Null when missing/undecodable (e.g. SVG): the
@@ -391,6 +396,7 @@ object Extensions {
             ?: ext.webExt?.action?.defaultIcon ?: ext.webExt?.iconPath ?: return null
         val clean = rel.substringBefore('#').substringBefore('?').trimStart('/').replace('\\', '/')
         if (clean.isEmpty() || clean.split('/').any { it == ".." }) return null
+        actionIconFast[ext.row.id + "|" + clean]?.let { return it }
         val pkgDir = runCatching { File(File(extRoot, ext.row.id), "pkg").canonicalFile }.getOrNull() ?: return null
         val f = runCatching { File(pkgDir, clean).canonicalFile }.getOrNull() ?: return null
         if (!f.path.startsWith(pkgDir.path + File.separator) || !f.isFile) return null
@@ -405,8 +411,9 @@ object Extensions {
             android.graphics.BitmapFactory.decodeFile(f.path,
                 android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })
         }.getOrNull() ?: return null
-        if (actionIconCache.size > 32) actionIconCache.clear()
+        if (actionIconCache.size > 32) { actionIconCache.clear(); actionIconFast.clear() }
         actionIconCache[key] = bmp
+        actionIconFast[ext.row.id + "|" + clean] = bmp
         return bmp
     }
 
@@ -659,6 +666,7 @@ object Extensions {
             secMap[sec] = ext
         }
         configCache.clear()
+        actionIconFast.clear() // an update may ship a new icon at the same path
         byId = idMap
         bySecret = secMap
         loadedList = list
@@ -1581,14 +1589,16 @@ object Extensions {
 
     private fun webRequestMatches(reg: JSONObject, urlStr: String, resType: String): Boolean {
         val filter = reg.optJSONObject("filter") ?: return true
-        val urls = filter.optJSONArray("urls")?.let { a ->
-            (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
-        }.orEmpty()
-        if (urls.isNotEmpty() && urls.none { ExtMeta.matchPattern(it, urlStr) }) return false
+        // Type first: it is a plain string compare, the URL patterns parse.
+        // This runs per stage per resource while a feed loads.
         val types = filter.optJSONArray("types")?.let { a ->
             (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
         }.orEmpty()
         if (types.isNotEmpty() && resType !in types) return false
+        val urls = filter.optJSONArray("urls")?.let { a ->
+            (0 until a.length()).mapNotNull { a.optString(it).takeIf(String::isNotEmpty) }
+        }.orEmpty()
+        if (urls.isNotEmpty() && urls.none { ExtMeta.matchPattern(it, urlStr) }) return false
         return true
     }
 
