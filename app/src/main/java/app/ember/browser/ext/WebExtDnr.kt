@@ -60,10 +60,26 @@ object WebExtDnr {
         /** Longest literal run of the urlFilter: cheap pre-check before regex (most
          *  generic rules die here instead of regex-scanning every request). */
         val requiredLiteral: String? = null,
+        /** Hash of the literal's first 4 chars: gram-set pre-check before the
+         *  substring scan, so thousands of generic rules die on one hash
+         *  lookup instead of scanning the whole URL each. */
+        val literalGram: Int = 0,
+        /** urlFilter-compiled regex (bounded pattern): match on the plain
+         *  String instead of the timed CharSequence wrapper, which defeats
+         *  the regex engine's fast paths. regexFilter keeps the wrapper. */
+        val plainUrlRegex: Boolean = false,
     )
 
     /** Rules bucketed so a request only regex-checks plausible candidates, not all 30k. */
     class IndexedRules(val all: List<Rule>) {
+        val extIds: Set<String> = all.mapTo(HashSet()) { it.extId }
+        val hasLiteralRules: Boolean = all.any { it.requiredLiteral != null }
+        /** Decision cache living with this index: a rules reload builds a
+         *  fresh index, so no stale decision can outlive its rules. Only
+         *  complete scans are cached (never a deadline-cut partial). */
+        val decisionCache = object : LinkedHashMap<String, Decision>(256, 0.75f, true) {
+            override fun removeEldestEntry(eldest: MutableMap.MutableEntry<String, Decision>) = size > 2048
+        }
         val always = ArrayList<Rule>()
         val byRequestHost = HashMap<String, MutableList<Rule>>()
         val byInitiatorHost = HashMap<String, MutableList<Rule>>()
@@ -237,6 +253,9 @@ object WebExtDnr {
                 requestHeaderOps = headerOps(actMap["requestHeaders"]),
                 responseHeaderOps = headerOps(actMap["responseHeaders"]),
                 requiredLiteral = requiredLiteral,
+                literalGram = requiredLiteral?.let { gramHash(it, 0) } ?: 0,
+                plainUrlRegex = regexFilter.isNullOrEmpty() && !urlFilter.isNullOrEmpty() &&
+                    urlFilter.count { it == '*' } <= 2,
             )
         }
         return out
@@ -277,22 +296,52 @@ object WebExtDnr {
         }
         val isThirdParty = initHost != null && !sameSite(reqHost, initHost)
 
+        // extAllowed is per-extension, not per-rule: the caller's lambda
+        // parses page/site URLs, and calling it for every one of tens of
+        // thousands of candidate rules was the whole DNR cost (~39ms per
+        // request on device, burning the full budget every time).
+        val allowed = HashMap<String, Boolean>(index.extIds.size)
+        for (id in index.extIds) allowed[id] = extAllowed(id)
+        val cacheKey = buildString {
+            append(requestUrl).append('\u0001').append(resourceType).append('\u0001')
+            append(method).append('\u0001').append(tabId).append('\u0001')
+            append(initHost).append('\u0001').append(topHost).append('\u0001')
+            for (id in index.extIds) if (allowed[id] == true) append(id).append(',')
+        }
+        synchronized(index.decisionCache) { index.decisionCache[cacheKey] }?.let { return it }
         val matched = ArrayList<Rule>()
         val urlLower = requestUrl.lowercase(Locale.US)
+        val grams: Set<Int>? = if (index.hasLiteralRules && urlLower.length >= 4) {
+            val set = HashSet<Int>(urlLower.length * 2)
+            for (i in 0..urlLower.length - 4) set += gramHash(urlLower, i)
+            set
+        } else null
+        val methodLower = method?.lowercase(Locale.US)
+        var scanComplete = true
         // Hard budget: a pathological ruleset must never stall page load. On
         // expiry the best decision found so far wins; the request proceeds.
         val deadline = System.nanoTime() + 40_000_000L
         var checked = 0
         index.forEachCandidate(reqHost, initHost) { r ->
-            if (!extAllowed(r.extId)) return@forEachCandidate true
-            if ((++checked and 0xF) == 0 && System.nanoTime() > deadline) return@forEachCandidate false
-            if (r.requiredLiteral != null && r.requiredLiteral !in urlLower) return@forEachCandidate true
-            if (matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, method, tabId, deadline, topHost)) {
+            if (allowed[r.extId] != true) return@forEachCandidate true
+            if ((++checked and 0xF) == 0 && System.nanoTime() > deadline) {
+                scanComplete = false
+                return@forEachCandidate false
+            }
+            if (r.requiredLiteral != null) {
+                if (grams != null && r.literalGram !in grams) return@forEachCandidate true
+                if (r.requiredLiteral !in urlLower) return@forEachCandidate true
+            }
+            if (matchesRule(r, requestUrl, reqHost, initHost, resourceType, isThirdParty, methodLower, tabId, deadline, topHost)) {
                 matched += r
             }
             true
         }
-        if (matched.isEmpty()) return Decision.None
+        fun finish(d: Decision): Decision {
+            if (scanComplete) synchronized(index.decisionCache) { index.decisionCache[cacheKey] = d }
+            return d
+        }
+        if (matched.isEmpty()) return finish(Decision.None)
         // Highest priority first; action rank breaks ties. An invalid winner
         // (upgradeScheme on https, redirect with no usable target) falls
         // through to the next rule instead of suppressing the whole decision.
@@ -307,11 +356,11 @@ object WebExtDnr {
                 // per header in the host's applyHeaderOps), unless a stronger
                 // non-modify rule already won above.
                 val ops = modifyRules.sortedBy { it.priority }
-                return Decision.ModifyHeaders(
+                return finish(Decision.ModifyHeaders(
                     win.extId, win.id, win.rulesetId,
                     ops.flatMap { it.requestHeaderOps },
                     ops.flatMap { it.responseHeaderOps },
-                )
+                ))
             }
             // A modifyHeaders rule outranking this winner applies instead.
             if (modifyMax != null && modifyMax > win.priority) continue
@@ -346,20 +395,20 @@ object WebExtDnr {
                 }
                 ActionType.MODIFY_HEADERS -> null // handled above
             }
-            if (decision != null) return decision
+            if (decision != null) return finish(decision)
         }
         // Only modifyHeaders matched but a stronger invalid winner suppressed
         // them in the loop: they still apply.
         if (modifyRules.isNotEmpty()) {
             val ops = modifyRules.sortedBy { it.priority }
             val win = ops.last()
-            return Decision.ModifyHeaders(
+            return finish(Decision.ModifyHeaders(
                 win.extId, win.id, win.rulesetId,
                 ops.flatMap { it.requestHeaderOps },
                 ops.flatMap { it.responseHeaderOps },
-            )
+            ))
         }
-        return Decision.None
+        return finish(Decision.None)
     }
 
     /** Apply a DNR `redirect.transform` to [requestUrl]; null when unusable. */
@@ -422,7 +471,7 @@ object WebExtDnr {
         deadline: Long = System.nanoTime() + 25_000_000L,
         topHost: String? = null,
     ): Boolean {
-        val m = method?.lowercase(Locale.US)
+        val m = method // caller lowercases once per request, not per rule
         if (r.requestMethods.isNotEmpty() && (m == null || m !in r.requestMethods)) return false
         if (r.excludedRequestMethods.isNotEmpty() && m != null && m in r.excludedRequestMethods) return false
         if (r.tabIds.isNotEmpty() && tabId !in r.tabIds) return false
@@ -451,7 +500,8 @@ object WebExtDnr {
             // before the deadline is noticed.
             val ruleDeadline = minOf(deadline, System.nanoTime() + 25_000_000L)
             val hit = runCatching {
-                r.urlRegex.containsMatchIn(TimedCharSequence(requestUrl, ruleDeadline))
+                if (r.plainUrlRegex) r.urlRegex.containsMatchIn(requestUrl)
+                else r.urlRegex.containsMatchIn(TimedCharSequence(requestUrl, ruleDeadline))
             }.getOrDefault(false)
             if (!hit) return false
         }
@@ -469,7 +519,14 @@ object WebExtDnr {
     }
 
     private fun domainMatchesAny(host: String, domains: Set<String>): Boolean =
-        domains.any { d -> host == d || host.endsWith(".$d") }
+        domains.any { d ->
+            host == d || (host.length > d.length && host.endsWith(d) &&
+                host[host.length - d.length - 1] == '.')
+        }
+
+    /** 4-char gram hash; collisions only cost a substring check. */
+    private fun gramHash(s: String, at: Int): Int =
+        ((s[at].code * 31 + s[at + 1].code) * 31 + s[at + 2].code) * 31 + s[at + 3].code
 
     private val MULTI_PART_TLDS = setOf(
         "co.uk", "org.uk", "gov.uk", "ac.uk", "net.uk",

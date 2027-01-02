@@ -116,4 +116,35 @@ class WebExtDnrTest {
         val b = WebExtDnr.evaluate(rules, "https://both.example.com/x.js", "https://news.site/", "script")
         assertTrue(b is WebExtDnr.Decision.Block && b.ruleId == 5)
     }
+
+    @Test fun allowedCheckedOncePerExtensionAndDecisionCached() {
+        val json = (1..200).joinToString(",", "[", "]") { i ->
+            """{"id":$i,"priority":1,"action":{"type":"block"},
+               "condition":{"urlFilter":"*generic-literal-$i/banner*"}}"""
+        }
+        val index = WebExtDnr.IndexedRules(WebExtDnr.parseRulesJson("ext42", json))
+        var allowedCalls = 0
+        val first = WebExtDnr.evaluate(
+            index, "https://cdn.example.com/generic-literal-7/banner.js",
+            "https://news.site/", "script",
+        ) { allowedCalls++; true }
+        assertTrue(first is WebExtDnr.Decision.Block && first.ruleId == 7)
+        // Per-extension, never per-rule (200 rules, one extension).
+        assertEquals(1, allowedCalls)
+        val second = WebExtDnr.evaluate(
+            index, "https://cdn.example.com/generic-literal-7/banner.js",
+            "https://news.site/", "script",
+        ) { allowedCalls++; true }
+        assertEquals(first, second)
+        val miss = WebExtDnr.evaluate(
+            index, "https://cdn.example.com/other.js", "https://news.site/", "script",
+        ) { true }
+        assertEquals(WebExtDnr.Decision.None, miss)
+        // A disallowed extension decides nothing, cache key keeps it apart.
+        val denied = WebExtDnr.evaluate(
+            index, "https://cdn.example.com/generic-literal-7/banner.js",
+            "https://news.site/", "script",
+        ) { false }
+        assertEquals(WebExtDnr.Decision.None, denied)
+    }
 }

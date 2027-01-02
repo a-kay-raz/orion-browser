@@ -1427,12 +1427,6 @@ object Extensions {
         return dnrSessionAllow.any { it.startsWith("$tabId|") && it.endsWith("|$host") }
     }
 
-    /** True when [extId]'s allowAllRequests exception covers this tab/page. */
-    private fun isExtSessionAllowed(extId: String, tabId: Long, pageUrl: String?): Boolean {
-        val host = hostOf(pageUrl) ?: return false
-        return "$tabId|$extId|$host" in dnrSessionAllow
-    }
-
     private fun applyHeaderOps(
         base: Map<String, String>,
         ops: List<Triple<String, String?, Boolean>>,
@@ -3933,12 +3927,16 @@ object Extensions {
         val initiatorUrl = popupFrom ?: req.requestHeaders?.entries
             ?.firstOrNull { it.key.equals("Referer", true) }?.value
             ?.takeIf { it.startsWith("http") } ?: pageUrl
+        // Hosts parsed once per request: this lambda used to re-parse the
+        // page/site URL for every candidate DNR rule (tens of thousands).
+        val pageHost = hostOf(pageUrl)
+        val siteHost = hostOf(popupFrom ?: pageUrl) ?: hostOf(urlStr)
         fun judge(type: String) = WebExtDnr.evaluate(rules, urlStr, initiatorUrl, type, req.method, tabId.toInt(), topUrl = pageUrl) { extId ->
             // Another extension's allowAllRequests must not silence this one's
             // rules; only the granting extension is skipped for the frame.
             // Site access for a popup is judged on the opener site.
-            !isExtSessionAllowed(extId, tabId, pageUrl) &&
-                (byId[extId]?.let { siteAllowed(it, hostOf(popupFrom ?: pageUrl) ?: hostOf(urlStr)) } ?: false)
+            (pageHost == null || "$tabId|$extId|$pageHost" !in dnrSessionAllow) &&
+                (byId[extId]?.let { siteAllowed(it, siteHost) } ?: false)
         }
         // A popup navigation is main_frame, and $popup/$document rules are
         // encoded for exactly that type — judge those first, so an explicit
@@ -4038,8 +4036,9 @@ object Extensions {
         val rules = if (incognito) dnrRulesIncog else dnrRulesNormal
         if (rules.all.isEmpty()) return null
         if (!url.startsWith("http://", true) && !url.startsWith("https://", true)) return null
+        val siteHost = hostOf(pageUrl) ?: hostOf(url)
         val d = WebExtDnr.evaluate(rules, url, pageUrl, "main_frame") { extId ->
-            byId[extId]?.let { siteAllowed(it, hostOf(pageUrl) ?: hostOf(url)) } ?: false
+            byId[extId]?.let { siteAllowed(it, siteHost) } ?: false
         } as? WebExtDnr.Decision.Redirect ?: return null
         val target = d.targetUrl
         return target.takeIf {
